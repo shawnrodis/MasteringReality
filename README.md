@@ -36,6 +36,12 @@ the standalone app installs alongside it.
 GPL-3.0. Unsigned personal project — Windows SmartScreen may warn on
 first run ("More info" -> "Run anyway").
 
+## v0.2.3
+
+2K/4K support: the auto-scale zoom cap is raised so the editor fills
+2560x1440 and 3840x2160 windows instead of sitting small. Layout tests
+now cover ten window sizes, including 2K and 4K.
+
 ## v0.2.2
 
 Layout patch: the editor now derives every section from the actual

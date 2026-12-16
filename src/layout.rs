@@ -86,7 +86,8 @@ mod tests {
     fn layout_fits_and_never_overlaps_at_any_window_size() {
         for (w, h) in [(1280.0, 800.0), (1380.0, 900.0), (1024.0, 700.0),
                        (1600.0, 1000.0), (1280.0, 860.0), (900.0, 600.0),
-                       (1920.0, 1080.0), (1100.0, 900.0)] {
+                       (1920.0, 1080.0), (1100.0, 900.0),
+                       (2560.0, 1440.0), (3840.0, 2160.0)] {
             let layout = compute(w, h);
             let sections = layout.sections();
             for (i, s) in sections.iter().enumerate() {
@@ -109,5 +110,9 @@ mod tests {
         assert!(compute(1280.0, 800.0).scale < 1.0);
         assert!((compute(1380.0, 900.0).scale - 1.0).abs() < 0.001);
         assert!(compute(1600.0, 1000.0).scale > 1.0);
+        // 2K and 4K: scale must reach the fit values the editor's
+        // zoom clamp (max 2.6) allows, so the UI fills the window.
+        assert!((compute(2560.0, 1440.0).scale - 1.6).abs() < 0.01);
+        assert!((compute(3840.0, 2160.0).scale - 2.4).abs() < 0.01);
     }
 }

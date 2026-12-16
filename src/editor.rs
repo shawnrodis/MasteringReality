@@ -1,4 +1,4 @@
-//! Space-themed egui editor, v0.2.2 runtime-scaled layout (no scrolling): custom rotary knobs,
+//! Space-themed egui editor, v0.2.3 runtime-scaled layout (2K/4K) (no scrolling): custom rotary knobs,
 //! vertical EQ faders, meter bridge, designed two-column layout.
 //! Deep-space dark, starfield, nebula purple/violet accents.
 
@@ -570,7 +570,9 @@ pub fn create(
             let screen = ctx.screen_rect();
             let fit = (screen.width() / layout::DESIGN_W)
                 .min(screen.height() / layout::DESIGN_H);
-            let target_zoom = (ctx.zoom_factor() * fit).clamp(0.45, 1.6);
+            // Max 2.6 so 4K (3840x2160, fit 2.4) fills the window;
+            // 2K (2560x1440, fit 1.6) was already covered.
+            let target_zoom = (ctx.zoom_factor() * fit).clamp(0.45, 2.6);
             if (target_zoom - ctx.zoom_factor()).abs() > 0.005 {
                 ctx.set_zoom_factor(target_zoom);
             }
