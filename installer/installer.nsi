@@ -1,6 +1,6 @@
 ; Mastering Reality installer
 !define APP_NAME "Mastering Reality"
-!define APP_VERSION "0.1.0"
+!define APP_VERSION "0.2.0"
 !define PUBLISHER "Shawn Rodis"
 
 Name "${APP_NAME} ${APP_VERSION}"

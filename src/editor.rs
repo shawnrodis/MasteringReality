@@ -1,69 +1,287 @@
-//! Space-themed egui editor: deep-space dark, starfield, nebula metering.
+//! Space-themed egui editor, v0.2.0 redesign: custom rotary knobs,
+//! vertical EQ faders, meter bridge, designed two-column layout.
+//! Deep-space dark, starfield, nebula purple/violet accents.
 
 use crate::analysis::{load_reference, suggest_comp, suggest_eq, EQ_BANDS, EQ_FREQS};
 use crate::{updater, MasteringParams, Shared, VERSION};
 use nih_plug::prelude::*;
-use nih_plug_egui::{create_egui_editor, egui, widgets};
+use nih_plug_egui::{create_egui_editor, egui};
 use std::sync::{Arc, Mutex};
 
-const SPACE_BG: egui::Color32 = egui::Color32::from_rgb(7, 9, 22);
-const PANEL: egui::Color32 = egui::Color32::from_rgb(16, 20, 42);
+const SPACE_BG: egui::Color32 = egui::Color32::from_rgb(6, 8, 20);
+const PANEL_TOP: egui::Color32 = egui::Color32::from_rgb(24, 28, 58);
+const PANEL_BOT: egui::Color32 = egui::Color32::from_rgb(13, 16, 38);
 const NEBULA: egui::Color32 = egui::Color32::from_rgb(139, 92, 246);
-const STAR: egui::Color32 = egui::Color32::from_rgb(199, 210, 254);
+const VIOLET: egui::Color32 = egui::Color32::from_rgb(167, 139, 250);
+const STAR: egui::Color32 = egui::Color32::from_rgb(220, 226, 255);
+const MUTED: egui::Color32 = egui::Color32::from_rgb(148, 156, 205);
 const CYAN: egui::Color32 = egui::Color32::from_rgb(56, 189, 248);
 const PINK: egui::Color32 = egui::Color32::from_rgb(244, 114, 182);
+const TRACK: egui::Color32 = egui::Color32::from_rgb(38, 42, 82);
 
 fn starfield(ui: &egui::Ui) {
     let rect = ui.ctx().screen_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::background());
     painter.rect_filled(rect, 0.0, SPACE_BG);
-    // Deterministic pseudo-random stars.
     let mut seed = 0x2545F491u32;
-    for _ in 0..220 {
+    for _ in 0..260 {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let x = rect.left() + (seed % 10000) as f32 / 10000.0 * rect.width();
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let y = rect.top() + (seed % 10000) as f32 / 10000.0 * rect.height();
-        let r = 0.6 + (seed % 10) as f32 / 8.0;
-        painter.circle_filled(egui::pos2(x, y), r, STAR.gamma_multiply(0.55));
+        let r = 0.5 + (seed % 10) as f32 / 9.0;
+        painter.circle_filled(egui::pos2(x, y), r, STAR.gamma_multiply(0.5));
     }
-    // Nebula glow blobs.
-    for (fx, fy, color) in [(0.15, 0.1, NEBULA), (0.85, 0.25, PINK), (0.6, 0.9, CYAN)] {
+    for (fx, fy, color) in [(0.12, 0.06, NEBULA), (0.88, 0.2, PINK), (0.55, 0.95, CYAN)] {
         let center = egui::pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height());
-        for i in 0..6 {
-            painter.circle_filled(center, 130.0 - i as f32 * 18.0,
-                                  color.gamma_multiply(0.018));
+        for i in 0..7 {
+            painter.circle_filled(center, 150.0 - i as f32 * 20.0,
+                                  color.gamma_multiply(0.016));
         }
     }
 }
 
+/// Panel with a subtle vertical gradient, thin nebula border, and a
+/// small-caps style header with an accent tick.
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::none()
-        .fill(PANEL.gamma_multiply(0.92))
-        .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.45)))
-        .rounding(10.0)
-        .inner_margin(10.0)
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(title).color(STAR).strong().size(14.0));
-            ui.separator();
-            body(ui);
+    let frame = egui::Frame::none()
+        .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.4)))
+        .rounding(12.0)
+        .inner_margin(egui::Margin { left: 14.0, right: 14.0, top: 10.0, bottom: 12.0 });
+    let response = frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (tick, _) = ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
+            ui.painter().rect_filled(tick, 1.5, NEBULA);
+            ui.label(egui::RichText::new(title.to_uppercase())
+                .color(STAR).strong().size(12.0));
         });
-    ui.add_space(8.0);
+        ui.add_space(6.0);
+        body(ui);
+    });
+    // Gradient wash behind the content (drawn over bg, under widgets is
+    // not possible post-hoc, so use a translucent top sheen instead).
+    let rect = response.response.rect;
+    let painter = ui.painter();
+    let mut sheen = rect;
+    sheen.set_height(rect.height() * 0.45);
+    painter.rect_filled(sheen, 12.0, PANEL_TOP.gamma_multiply(0.10));
+    painter.line_segment(
+        [egui::pos2(rect.left() + 12.0, rect.top() + 0.5),
+         egui::pos2(rect.right() - 12.0, rect.top() + 0.5)],
+        egui::Stroke::new(1.0, VIOLET.gamma_multiply(0.35)));
+    ui.add_space(10.0);
 }
 
-fn meter(ui: &mut egui::Ui, label: &str, value_db: f32, min: f32, max: f32, text: String) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).color(STAR).size(11.0));
-        let frac = ((value_db - min) / (max - min)).clamp(0.0, 1.0);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(150.0, 10.0), egui::Sense::hover());
+/// Rotary knob: drag vertically (Shift = fine), double-click resets.
+/// Arc shows value, pointer line, label under, value readout under that.
+fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str, size: f32) {
+    ui.vertical_centered(|ui| {
+        ui.set_width(size + 26.0);
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(size, size), egui::Sense::click_and_drag());
+        let mut norm = param.modulated_normalized_value();
+        if response.dragged() {
+            let fine = ui.input(|i| i.modifiers.shift);
+            let speed = if fine { 0.0008 } else { 0.004 };
+            norm = (norm - response.drag_delta().y * speed).clamp(0.0, 1.0);
+            setter.begin_set_parameter(param);
+            setter.set_parameter_normalized(param, norm);
+            setter.end_set_parameter(param);
+        }
+        if response.double_clicked() {
+            setter.begin_set_parameter(param);
+            setter.set_parameter_normalized(param, param.default_normalized_value());
+            setter.end_set_parameter(param);
+            norm = param.default_normalized_value();
+        }
+        let center = rect.center();
+        let radius = size * 0.5;
         let painter = ui.painter();
-        painter.rect_filled(rect, 3.0, egui::Color32::from_rgb(30, 34, 64));
+        // Outer glow ring + body with radial-ish shading (layered circles).
+        painter.circle_filled(center, radius, egui::Color32::from_rgb(10, 12, 30));
+        painter.circle_stroke(center, radius - 0.5,
+            egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.55)));
+        painter.circle_filled(center, radius * 0.78, egui::Color32::from_rgb(30, 34, 72));
+        painter.circle_filled(
+            center - egui::vec2(radius * 0.18, radius * 0.22),
+            radius * 0.55, egui::Color32::from_rgb(44, 50, 102).gamma_multiply(0.8));
+        // Value arc: -225°..45° sweep (270°), starting bottom-left.
+        let start = std::f32::consts::FRAC_PI_4 * 3.0; // 135° in screen coords (y down)
+        let sweep = std::f32::consts::FRAC_PI_2 * 3.0; // 270°
+        let arc_r = radius - 3.0;
+        let steps = 48;
+        // Track arc.
+        for i in 0..steps {
+            let a0 = start + sweep * i as f32 / steps as f32;
+            let a1 = start + sweep * (i + 1) as f32 / steps as f32;
+            painter.line_segment(
+                [center + egui::vec2(a0.cos(), a0.sin()) * arc_r,
+                 center + egui::vec2(a1.cos(), a1.sin()) * arc_r],
+                egui::Stroke::new(3.0, TRACK));
+        }
+        // Value arc (nebula -> cyan as it rises).
+        let lit = (steps as f32 * norm) as usize;
+        for i in 0..lit {
+            let a0 = start + sweep * i as f32 / steps as f32;
+            let a1 = start + sweep * (i + 1) as f32 / steps as f32;
+            let t = i as f32 / steps as f32;
+            let color = egui::Color32::from_rgb(
+                (139.0 + (56.0 - 139.0) * t) as u8,
+                (92.0 + (189.0 - 92.0) * t) as u8,
+                (246.0 + (248.0 - 246.0) * t) as u8);
+            painter.line_segment(
+                [center + egui::vec2(a0.cos(), a0.sin()) * arc_r,
+                 center + egui::vec2(a1.cos(), a1.sin()) * arc_r],
+                egui::Stroke::new(3.0, color));
+        }
+        // Pointer.
+        let ang = start + sweep * norm;
+        let dir = egui::vec2(ang.cos(), ang.sin());
+        painter.line_segment(
+            [center + dir * radius * 0.30, center + dir * radius * 0.68],
+            egui::Stroke::new(2.5, STAR));
+        painter.circle_filled(center, 2.5, VIOLET);
+        ui.label(egui::RichText::new(label).color(MUTED).size(10.0));
+        ui.label(egui::RichText::new(param.normalized_value_to_string(norm, true))
+            .color(STAR).size(10.5).monospace());
+    });
+}
+
+/// Pill on/off toggle for a BoolParam.
+fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &str) {
+    let on = param.value();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(64.0, 22.0), egui::Sense::click());
+    if response.clicked() {
+        setter.begin_set_parameter(param);
+        setter.set_parameter(param, !on);
+        setter.end_set_parameter(param);
+    }
+    let painter = ui.painter();
+    let bg = if on { NEBULA } else { TRACK };
+    painter.rect_filled(rect, 11.0, bg);
+    let knob_cx = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
+    painter.circle_filled(egui::pos2(knob_cx, rect.center().y), 8.0, STAR);
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + if on { 6.0 } else { 24.0 }, rect.top()),
+        egui::pos2(rect.right() - if on { 24.0 } else { 6.0 }, rect.bottom()));
+    painter.text(text_rect.center(), egui::Align2::CENTER_CENTER,
+        if on { "ON" } else { "OFF" },
+        egui::FontId::proportional(9.0), STAR);
+    if !label.is_empty() {
+        ui.label(egui::RichText::new(label).color(MUTED).size(10.5));
+    }
+}
+
+/// Vertical fader for an EQ band gain (bipolar, zero at center).
+fn eq_fader(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, freq_label: &str) {
+    ui.vertical_centered(|ui| {
+        ui.set_width(52.0);
+        ui.label(egui::RichText::new(param.normalized_value_to_string(
+            param.modulated_normalized_value(), false))
+            .color(STAR).size(10.0).monospace());
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(26.0, 150.0), egui::Sense::click_and_drag());
+        let mut norm = param.modulated_normalized_value();
+        if response.dragged() || response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                norm = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+                setter.begin_set_parameter(param);
+                setter.set_parameter_normalized(param, norm);
+                setter.end_set_parameter(param);
+            }
+        }
+        if response.double_clicked() {
+            setter.begin_set_parameter(param);
+            setter.set_parameter_normalized(param, param.default_normalized_value());
+            setter.end_set_parameter(param);
+            norm = param.default_normalized_value();
+        }
+        let painter = ui.painter();
+        let cx = rect.center().x;
+        // Slot.
+        let slot = egui::Rect::from_center_size(rect.center(), egui::vec2(6.0, rect.height()));
+        painter.rect_filled(slot, 3.0, TRACK);
+        // Fill from center to value.
+        let center_y = rect.center().y;
+        let value_y = rect.bottom() - norm * rect.height();
+        let fill = egui::Rect::from_min_max(
+            egui::pos2(cx - 3.0, value_y.min(center_y)),
+            egui::pos2(cx + 3.0, value_y.max(center_y)));
+        painter.rect_filled(fill, 3.0, if norm >= 0.5 { CYAN } else { PINK });
+        // Zero line + ticks.
+        painter.line_segment(
+            [egui::pos2(rect.left(), center_y), egui::pos2(rect.right(), center_y)],
+            egui::Stroke::new(1.0, MUTED.gamma_multiply(0.7)));
+        for t in [0.0f32, 0.25, 0.75, 1.0] {
+            let y = rect.bottom() - t * rect.height();
+            painter.line_segment(
+                [egui::pos2(cx - 8.0, y), egui::pos2(cx - 5.0, y)],
+                egui::Stroke::new(1.0, MUTED.gamma_multiply(0.5)));
+            painter.line_segment(
+                [egui::pos2(cx + 5.0, y), egui::pos2(cx + 8.0, y)],
+                egui::Stroke::new(1.0, MUTED.gamma_multiply(0.5)));
+        }
+        // Thumb.
+        let thumb = egui::Rect::from_center_size(
+            egui::pos2(cx, value_y), egui::vec2(24.0, 13.0));
+        painter.rect_filled(thumb, 4.0, egui::Color32::from_rgb(46, 52, 108));
+        painter.rect_stroke(thumb, 4.0, egui::Stroke::new(1.0, VIOLET));
+        painter.line_segment(
+            [egui::pos2(thumb.left() + 4.0, value_y), egui::pos2(thumb.right() - 4.0, value_y)],
+            egui::Stroke::new(2.0, STAR));
+        ui.label(egui::RichText::new(freq_label).color(MUTED).size(10.0));
+    });
+}
+
+/// Horizontal meter bar with scale ticks.
+fn meter(ui: &mut egui::Ui, label: &str, value: f32, min: f32, max: f32,
+         text: String, width: f32) {
+    ui.horizontal(|ui| {
+        ui.add_sized([74.0, 14.0],
+            egui::Label::new(egui::RichText::new(label).color(MUTED).size(10.5)));
+        let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 12.0), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, 4.0, TRACK);
         let mut fill = rect;
         fill.set_width(rect.width() * frac);
         let color = if frac > 0.92 { PINK } else if frac > 0.75 { NEBULA } else { CYAN };
-        painter.rect_filled(fill, 3.0, color);
-        ui.label(egui::RichText::new(text).color(STAR).size(11.0).monospace());
+        painter.rect_filled(fill, 4.0, color);
+        // Scale ticks every quarter.
+        for t in [0.25f32, 0.5, 0.75] {
+            let x = rect.left() + rect.width() * t;
+            painter.line_segment(
+                [egui::pos2(x, rect.top() + 2.0), egui::pos2(x, rect.bottom() - 2.0)],
+                egui::Stroke::new(1.0, SPACE_BG.gamma_multiply(0.8)));
+        }
+        ui.label(egui::RichText::new(text).color(STAR).size(10.5).monospace());
     });
+}
+
+/// Gain-reduction bar (fills from the right, pink).
+fn gr_meter(ui: &mut egui::Ui, gr_db: f32, width: f32) {
+    let frac = (-gr_db / 12.0).clamp(0.0, 1.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 8.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, TRACK);
+    let mut fill = rect;
+    fill.set_left(rect.right() - rect.width() * frac);
+    painter.rect_filled(fill, 3.0, PINK);
+    for t in [0.25f32, 0.5, 0.75] {
+        let x = rect.left() + rect.width() * t;
+        painter.line_segment(
+            [egui::pos2(x, rect.top() + 1.0), egui::pos2(x, rect.bottom() - 1.0)],
+            egui::Stroke::new(1.0, SPACE_BG.gamma_multiply(0.8)));
+    }
+}
+
+fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(
+        egui::RichText::new(text).color(STAR).size(11.5))
+        .fill(egui::Color32::from_rgb(38, 44, 96))
+        .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.6)))
+        .rounding(8.0))
 }
 
 pub fn create(
@@ -71,7 +289,6 @@ pub fn create(
     shared: Arc<Mutex<Shared>>,
 ) -> Option<Box<dyn Editor>> {
     let editor_state = params.editor_state.clone();
-    // Update check on every opening (standalone only).
     {
         let standalone = shared.lock().map(|s| s.standalone).unwrap_or(false);
         if standalone {
@@ -94,12 +311,11 @@ pub fn create(
         move |ctx, setter, _state| {
             let mut visuals = egui::Visuals::dark();
             visuals.panel_fill = SPACE_BG;
-            visuals.window_fill = PANEL;
+            visuals.window_fill = PANEL_BOT;
             visuals.widgets.noninteractive.fg_stroke.color = STAR;
             visuals.selection.bg_fill = NEBULA;
             ctx.set_visuals(visuals);
 
-            // Screenshot result handling.
             let screenshot = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     egui::Event::Screenshot { image, .. } => Some(image.clone()),
@@ -123,15 +339,19 @@ pub fn create(
             egui::CentralPanel::default().show(ctx, |ui| {
                 starfield(ui);
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    // ---- Header ----
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("✦ MASTERING REALITY")
-                            .color(STAR).strong().size(22.0));
+                            .color(STAR).strong().size(24.0));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
                             .color(CYAN).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(
+                                "Reference match · multiband · soft clip · true-peak limit")
+                                .color(MUTED).size(10.5));
+                        });
                     });
-                    ui.label(egui::RichText::new("Reference match · multiband · soft clip · true-peak limit · LUFS auto-target")
-                        .color(STAR.gamma_multiply(0.7)).size(11.0));
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
 
                     let snap = {
                         let s = shared.lock().unwrap();
@@ -145,284 +365,320 @@ pub fn create(
                          mb_gr, input_curve, analyzed, reference, auto_eq, status,
                          update_status, standalone) = snap;
 
-                    // ---- Loudness ----
+                    // ---- Meter bridge ----
                     section(ui, "🛰 Loudness — Spotify / DistroKid", |ui| {
-                        meter(ui, "Integrated", integrated, -40.0, -6.0,
-                              format!("{integrated:.1} LUFS"));
-                        meter(ui, "Short-term", short_term, -40.0, -6.0,
-                              format!("{short_term:.1} LUFS"));
-                        meter(ui, "Momentary", momentary, -40.0, -6.0,
-                              format!("{momentary:.1} LUFS"));
-                        meter(ui, "True peak", true_peak, -12.0, 0.0,
-                              format!("{true_peak:.1} dBTP"));
-                        ui.horizontal(|ui| {
-                            ui.label("Target");
-                            ui.add(widgets::ParamSlider::for_param(&params.target_lufs, setter));
-                            if ui.button("Auto loudness").clicked() {
-                                if integrated > -60.0 {
-                                    let new_gain = (params.output_gain.value()
-                                        + (params.target_lufs.value() - integrated))
-                                        .clamp(-24.0, 24.0);
-                                    setter.begin_set_parameter(&params.output_gain);
-                                    setter.set_parameter(&params.output_gain, new_gain);
-                                    setter.end_set_parameter(&params.output_gain);
+                        ui.horizontal_top(|ui| {
+                            // Big integrated readout.
+                            ui.vertical_centered(|ui| {
+                                ui.set_width(150.0);
+                                ui.label(egui::RichText::new(
+                                    if integrated <= -70.0 { "—".to_string() }
+                                    else { format!("{integrated:.1}") })
+                                    .color(STAR).strong().size(40.0).monospace());
+                                ui.label(egui::RichText::new("LUFS INTEGRATED")
+                                    .color(MUTED).size(10.0));
+                                ui.label(egui::RichText::new(format!("True peak {true_peak:.1} dBTP"))
+                                    .color(if true_peak > -1.0 { PINK } else { CYAN })
+                                    .size(11.0).monospace());
+                            });
+                            ui.separator();
+                            ui.vertical(|ui| {
+                                meter(ui, "Integrated", integrated, -40.0, -6.0,
+                                      format!("{integrated:.1} LUFS"), 300.0);
+                                meter(ui, "Short-term", short_term, -40.0, -6.0,
+                                      format!("{short_term:.1} LUFS"), 300.0);
+                                meter(ui, "Momentary", momentary, -40.0, -6.0,
+                                      format!("{momentary:.1} LUFS"), 300.0);
+                                meter(ui, "True peak", true_peak, -12.0, 0.0,
+                                      format!("{true_peak:.1} dBTP"), 300.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_sized([74.0, 14.0], egui::Label::new(
+                                        egui::RichText::new("Limiter GR").color(MUTED).size(10.5)));
+                                    gr_meter(ui, lim_gr, 300.0);
+                                    ui.label(egui::RichText::new(format!("{lim_gr:.1} dB"))
+                                        .color(STAR).size(10.5).monospace());
+                                });
+                            });
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                knob(ui, setter, &params.target_lufs, "Target", 56.0);
+                                knob(ui, setter, &params.output_gain, "Output gain", 56.0);
+                                knob(ui, setter, &params.ceiling, "Ceiling", 56.0);
+                            });
+                            ui.vertical(|ui| {
+                                if action_button(ui, "Auto loudness").clicked() {
+                                    if integrated > -60.0 {
+                                        let new_gain = (params.output_gain.value()
+                                            + (params.target_lufs.value() - integrated))
+                                            .clamp(-24.0, 24.0);
+                                        setter.begin_set_parameter(&params.output_gain);
+                                        setter.set_parameter(&params.output_gain, new_gain);
+                                        setter.end_set_parameter(&params.output_gain);
+                                    }
                                 }
-                            }
-                            if ui.button("Reset meters").clicked() {
-                                if let Ok(mut s) = shared.lock() { s.reset_analysis = true; }
-                            }
+                                ui.add_space(6.0);
+                                if action_button(ui, "Reset meters").clicked() {
+                                    if let Ok(mut s) = shared.lock() { s.reset_analysis = true; }
+                                }
+                            });
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Output gain");
-                            ui.add(widgets::ParamSlider::for_param(&params.output_gain, setter));
-                            ui.label("Ceiling");
-                            ui.add(widgets::ParamSlider::for_param(&params.ceiling, setter));
-                        });
-                        meter(ui, "Limiter GR", -lim_gr, 0.0, 12.0,
-                              format!("{lim_gr:.1} dB"));
                     });
 
-                    // ---- Reference match ----
-                    section(ui, "🌌 Reference curve match", |ui| {
-                        ui.horizontal(|ui| {
-                            if ui.button("Load reference…").clicked() {
-                                let shared2 = shared.clone();
-                                std::thread::spawn(move || {
-                                    if let Some(path) = rfd::FileDialog::new()
-                                        .add_filter("Audio", &["mp3", "wav", "flac"])
-                                        .pick_file()
-                                    {
-                                        match load_reference(&path) {
-                                            Ok(info) => {
-                                                if let Ok(mut s) = shared2.lock() {
-                                                    s.status = format!(
-                                                        "Reference loaded: {} ({:.1} LUFS). Play your song through, then Auto match.",
-                                                        info.name, info.integrated_lufs);
-                                                    s.reference = Some(Arc::new(info));
+                    // ---- Two columns ----
+                    ui.columns(2, |cols| {
+                        // LEFT: reference match + front end + room
+                        let ui = &mut cols[0];
+                        section(ui, "🌌 Reference curve match", |ui| {
+                            ui.horizontal(|ui| {
+                                if action_button(ui, "Load reference…").clicked() {
+                                    let shared2 = shared.clone();
+                                    std::thread::spawn(move || {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("Audio", &["mp3", "wav", "flac"])
+                                            .pick_file()
+                                        {
+                                            match load_reference(&path) {
+                                                Ok(info) => {
+                                                    if let Ok(mut s) = shared2.lock() {
+                                                        s.status = format!(
+                                                            "Reference loaded: {} ({:.1} LUFS). Play your song through, then Auto match.",
+                                                            info.name, info.integrated_lufs);
+                                                        s.reference = Some(Arc::new(info));
+                                                    }
                                                 }
-                                            }
-                                            Err(e) => {
-                                                if let Ok(mut s) = shared2.lock() {
-                                                    s.status = format!("Reference load failed: {e}");
+                                                Err(e) => {
+                                                    if let Ok(mut s) = shared2.lock() {
+                                                        s.status = format!("Reference load failed: {e}");
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                });
-                            }
-                            if ui.button("Auto match EQ").clicked() {
-                                if let Some((_, ref_curve, _)) = &reference {
-                                    if analyzed {
-                                        let suggestion = suggest_eq(&input_curve, ref_curve);
-                                        if let Ok(mut s) = shared.lock() {
-                                            s.auto_eq = suggestion;
-                                            s.status = "Auto EQ dialed in. Fine-tune per band below.".into();
+                                    });
+                                }
+                                if action_button(ui, "Auto match EQ").clicked() {
+                                    if let Some((_, ref_curve, _)) = &reference {
+                                        if analyzed {
+                                            let suggestion = suggest_eq(&input_curve, ref_curve);
+                                            if let Ok(mut s) = shared.lock() {
+                                                s.auto_eq = suggestion;
+                                                s.status = "Auto EQ dialed in. Fine-tune per band below.".into();
+                                            }
+                                        } else if let Ok(mut s) = shared.lock() {
+                                            s.status = "Play your song through once first so it can be analyzed.".into();
                                         }
                                     } else if let Ok(mut s) = shared.lock() {
-                                        s.status = "Play your song through once first so it can be analyzed.".into();
+                                        s.status = "Load a reference track first.".into();
                                     }
-                                } else if let Ok(mut s) = shared.lock() {
-                                    s.status = "Load a reference track first.".into();
                                 }
-                            }
-                            ui.add(widgets::ParamSlider::for_param(&params.ab_ref, setter));
-                            ui.label("A/B reference (level-matched)");
-                        });
-                        if let Some((name, ref_curve, ref_lufs)) = &reference {
-                            ui.label(egui::RichText::new(format!(
-                                "Reference: {name} · {ref_lufs:.1} LUFS"))
-                                .color(CYAN).size(11.0));
-                            // Curve readout: input vs reference per band.
-                            for i in 0..EQ_BANDS {
+                            });
+                            ui.horizontal(|ui| {
+                                toggle(ui, setter, &params.ab_ref, "A/B reference (level-matched)");
+                            });
+                            if let Some((name, ref_curve, ref_lufs)) = &reference {
                                 ui.label(egui::RichText::new(format!(
-                                    "{:>6.0} Hz   you {:+.1}   ref {:+.1}   auto {:+.1} dB",
-                                    EQ_FREQS[i], input_curve[i], ref_curve[i], auto_eq[i]))
-                                    .color(STAR).size(11.0).monospace());
+                                    "Reference: {name} · {ref_lufs:.1} LUFS"))
+                                    .color(CYAN).size(11.0));
+                                for i in 0..EQ_BANDS {
+                                    ui.label(egui::RichText::new(format!(
+                                        "{:>6.0} Hz   you {:+.1}   ref {:+.1}   auto {:+.1} dB",
+                                        EQ_FREQS[i], input_curve[i], ref_curve[i], auto_eq[i]))
+                                        .color(MUTED).size(10.5).monospace());
+                                }
+                            } else {
+                                ui.label(egui::RichText::new(
+                                    "Load a reference (e.g. a Datalysium track), play your song through, then Auto match.")
+                                    .color(MUTED).size(11.0));
                             }
-                        } else {
-                            ui.label(egui::RichText::new(
-                                "Load a reference (e.g. a Datalysium track), play your song through, then Auto match.")
-                                .color(STAR.gamma_multiply(0.7)).size(11.0));
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("Amount");
-                            ui.add(widgets::ParamSlider::for_param(&params.eq_amount, setter));
-                        });
-                        let eq_params = [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
-                                         &params.eq5, &params.eq6, &params.eq7, &params.eq8];
-                        for (i, p) in eq_params.iter().enumerate() {
+                            ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                ui.label(format!("{:>6.0} Hz", EQ_FREQS[i]));
-                                ui.add(widgets::ParamSlider::for_param(*p, setter));
+                                knob(ui, setter, &params.eq_amount, "Amount", 64.0);
+                                ui.separator();
+                                let eq_params = [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
+                                                 &params.eq5, &params.eq6, &params.eq7, &params.eq8];
+                                let labels = ["60", "150", "400", "1k", "2.5k", "5k", "8k", "12k"];
+                                for (i, p) in eq_params.iter().enumerate() {
+                                    eq_fader(ui, setter, p, labels[i]);
+                                }
                             });
-                        }
-                    });
+                            ui.label(egui::RichText::new("Band gains in dB · drag faders · double-click resets")
+                                .color(MUTED).size(9.5));
+                        });
 
-                    // ---- Front end ----
-                    section(ui, "☄ Front end", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add(widgets::ParamSlider::for_param(&params.hpf_on, setter));
-                            ui.label("Low cut");
-                            ui.add(widgets::ParamSlider::for_param(&params.hpf_freq, setter));
+                        section(ui, "☄ Front end", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    toggle(ui, setter, &params.hpf_on, "Low cut");
+                                    knob(ui, setter, &params.hpf_freq, "Low cut", 52.0);
+                                });
+                                ui.separator();
+                                ui.vertical(|ui| {
+                                    toggle(ui, setter, &params.lowpass_on, "Low-pass (GLow)");
+                                    ui.horizontal(|ui| {
+                                        knob(ui, setter, &params.lowpass_freq, "Cut Off", 52.0);
+                                        knob(ui, setter, &params.lowpass_res, "Resonance", 52.0);
+                                        knob(ui, setter, &params.lowpass_gain, "Gain", 52.0);
+                                    });
+                                });
+                            });
                         });
-                        ui.horizontal(|ui| {
-                            ui.add(widgets::ParamSlider::for_param(&params.lowpass_on, setter));
-                            ui.label("Low-pass (GLow)");
-                            ui.add(widgets::ParamSlider::for_param(&params.lowpass_freq, setter));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Resonance");
-                            ui.add(widgets::ParamSlider::for_param(&params.lowpass_res, setter));
-                            ui.label("Gain");
-                            ui.add(widgets::ParamSlider::for_param(&params.lowpass_gain, setter));
-                        });
-                    });
 
-                    // ---- Multiband ----
-                    section(ui, "🪐 Multiband compressor", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add(widgets::ParamSlider::for_param(&params.mb_on, setter));
-                            ui.label("On");
-                            if ui.button("Auto suggest").clicked() {
-                                // Suggestions use band stats via shared status;
-                                // stats live in the audio thread, so use the
-                                // input curve as a level proxy per band pair.
-                                let pairs = [(input_curve[0], input_curve[1]),
-                                             (input_curve[2], input_curve[3]),
-                                             (input_curve[4], input_curve[5]),
-                                             (input_curve[6], input_curve[7])];
-                                let thr_params = [&params.mb1_thr, &params.mb2_thr,
-                                                  &params.mb3_thr, &params.mb4_thr];
-                                let ratio_params = [&params.mb1_ratio, &params.mb2_ratio,
-                                                    &params.mb3_ratio, &params.mb4_ratio];
+                        // Room: plain on/off only (fixed 120 Hz / -15 dB / Q 10).
+                        section(ui, "🔭 Room resonance corrector — MONITOR ONLY", |ui| {
+                            ui.horizontal(|ui| {
+                                let on = params.room_on.value();
+                                let (rect, response) = ui.allocate_exact_size(
+                                    egui::vec2(120.0, 44.0), egui::Sense::click());
+                                if response.clicked() {
+                                    setter.begin_set_parameter(&params.room_on);
+                                    setter.set_parameter(&params.room_on, !on);
+                                    setter.end_set_parameter(&params.room_on);
+                                }
+                                let painter = ui.painter();
+                                painter.rect_filled(rect, 10.0,
+                                    if on { NEBULA } else { TRACK });
+                                painter.rect_stroke(rect, 10.0,
+                                    egui::Stroke::new(1.0, VIOLET.gamma_multiply(0.7)));
+                                painter.text(rect.center(), egui::Align2::CENTER_CENTER,
+                                    if on { "ON" } else { "OFF" },
+                                    egui::FontId::proportional(18.0), STAR);
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new(
+                                        "Corrects your room while you mix/master.")
+                                        .color(STAR).size(11.0));
+                                    ui.label(egui::RichText::new(
+                                        "Auto-bypassed during offline render — never prints.")
+                                        .color(PINK).size(11.0));
+                                });
+                            });
+                        });
+
+                        // RIGHT: multiband + glue/clip + app
+                        let ui = &mut cols[1];
+                        section(ui, "🪐 Multiband compressor", |ui| {
+                            ui.horizontal(|ui| {
+                                toggle(ui, setter, &params.mb_on, "");
+                                if action_button(ui, "Auto suggest").clicked() {
+                                    let pairs = [(input_curve[0], input_curve[1]),
+                                                 (input_curve[2], input_curve[3]),
+                                                 (input_curve[4], input_curve[5]),
+                                                 (input_curve[6], input_curve[7])];
+                                    let thr_params = [&params.mb1_thr, &params.mb2_thr,
+                                                      &params.mb3_thr, &params.mb4_thr];
+                                    let ratio_params = [&params.mb1_ratio, &params.mb2_ratio,
+                                                        &params.mb3_ratio, &params.mb4_ratio];
+                                    for band in 0..4 {
+                                        let mut stats = crate::analysis::BandStats::default();
+                                        stats.peak_db = -6.0 + pairs[band].0.max(pairs[band].1);
+                                        stats.rms_db = stats.peak_db - 12.0;
+                                        let (thr, ratio, _, _) = suggest_comp(&stats, band);
+                                        setter.begin_set_parameter(thr_params[band]);
+                                        setter.set_parameter(thr_params[band], thr);
+                                        setter.end_set_parameter(thr_params[band]);
+                                        setter.begin_set_parameter(ratio_params[band]);
+                                        setter.set_parameter(ratio_params[band], ratio);
+                                        setter.end_set_parameter(ratio_params[band]);
+                                    }
+                                    if let Ok(mut s) = shared.lock() {
+                                        s.status = "Multiband settings suggested. Fine-tune below.".into();
+                                    }
+                                }
+                            });
+                            let labels = ["Low", "Low-mid", "High-mid", "High"];
+                            let thr_params = [&params.mb1_thr, &params.mb2_thr, &params.mb3_thr, &params.mb4_thr];
+                            let ratio_params = [&params.mb1_ratio, &params.mb2_ratio, &params.mb3_ratio, &params.mb4_ratio];
+                            ui.horizontal_top(|ui| {
                                 for band in 0..4 {
-                                    let mut stats = crate::analysis::BandStats::default();
-                                    stats.peak_db = -6.0 + pairs[band].0.max(pairs[band].1);
-                                    stats.rms_db = stats.peak_db - 12.0;
-                                    let (thr, ratio, _, _) = suggest_comp(&stats, band);
-                                    setter.begin_set_parameter(thr_params[band]);
-                                    setter.set_parameter(thr_params[band], thr);
-                                    setter.end_set_parameter(thr_params[band]);
-                                    setter.begin_set_parameter(ratio_params[band]);
-                                    setter.set_parameter(ratio_params[band], ratio);
-                                    setter.end_set_parameter(ratio_params[band]);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(egui::RichText::new(labels[band])
+                                            .color(STAR).strong().size(11.0));
+                                        knob(ui, setter, thr_params[band], "Threshold", 48.0);
+                                        knob(ui, setter, ratio_params[band], "Ratio", 48.0);
+                                        gr_meter(ui, mb_gr[band], 64.0);
+                                        ui.label(egui::RichText::new(
+                                            format!("GR {:.1} dB", mb_gr[band]))
+                                            .color(MUTED).size(9.5).monospace());
+                                    });
+                                    if band < 3 { ui.separator(); }
                                 }
-                                if let Ok(mut s) = shared.lock() {
-                                    s.status = "Multiband settings suggested. Fine-tune below.".into();
-                                }
-                            }
-                        });
-                        let labels = ["Low", "Low-mid", "High-mid", "High"];
-                        let thr_params = [&params.mb1_thr, &params.mb2_thr, &params.mb3_thr, &params.mb4_thr];
-                        let ratio_params = [&params.mb1_ratio, &params.mb2_ratio, &params.mb3_ratio, &params.mb4_ratio];
-                        for band in 0..4 {
-                            ui.horizontal(|ui| {
-                                ui.label(labels[band]);
-                                ui.add(widgets::ParamSlider::for_param(thr_params[band], setter));
-                                ui.add(widgets::ParamSlider::for_param(ratio_params[band], setter));
                             });
-                            meter(ui, "  GR", -mb_gr[band], 0.0, 12.0,
-                                  format!("{:.1} dB", mb_gr[band]));
+                        });
+
+                        section(ui, "🌠 Glue bus + soft clip", |ui| {
+                            ui.horizontal(|ui| {
+                                toggle(ui, setter, &params.bus_on, "Glue compressor");
+                                if action_button(ui, "Auto suggest").clicked() {
+                                    let thr = (integrated + 2.0).clamp(-40.0, -6.0);
+                                    setter.begin_set_parameter(&params.bus_thr);
+                                    setter.set_parameter(&params.bus_thr, thr);
+                                    setter.end_set_parameter(&params.bus_thr);
+                                    setter.begin_set_parameter(&params.bus_ratio);
+                                    setter.set_parameter(&params.bus_ratio, 2.0);
+                                    setter.end_set_parameter(&params.bus_ratio);
+                                }
+                            });
+                            ui.horizontal_top(|ui| {
+                                knob(ui, setter, &params.bus_thr, "Threshold", 56.0);
+                                knob(ui, setter, &params.bus_ratio, "Ratio", 56.0);
+                                knob(ui, setter, &params.bus_attack, "Attack", 56.0);
+                                knob(ui, setter, &params.bus_release, "Release", 56.0);
+                                knob(ui, setter, &params.clip_drive, "Soft clip drive", 64.0);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add_sized([64.0, 14.0], egui::Label::new(
+                                    egui::RichText::new("Glue GR").color(MUTED).size(10.5)));
+                                gr_meter(ui, bus_gr, 260.0);
+                                ui.label(egui::RichText::new(format!("{bus_gr:.1} dB"))
+                                    .color(STAR).size(10.5).monospace());
+                            });
+                        });
+
+                        if standalone {
+                            section(ui, "🚀 App", |ui| {
+                                if !update_status.is_empty() {
+                                    ui.label(egui::RichText::new(&update_status).color(CYAN).size(11.0));
+                                }
+                                ui.horizontal(|ui| {
+                                    if action_button(ui, "Check for updates").clicked() {
+                                        let shared2 = shared.clone();
+                                        std::thread::spawn(move || {
+                                            let msg = match updater::fetch_latest() {
+                                                Ok(info) if updater::is_newer(&info.version, VERSION) =>
+                                                    format!("Version {} is available. Use Reinstall / patch to install it.", info.version),
+                                                Ok(_) => "You're up to date.".to_string(),
+                                                Err(e) => format!("Update check failed: {e}"),
+                                            };
+                                            if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
+                                        });
+                                    }
+                                    if action_button(ui, "Reinstall / patch").clicked() {
+                                        let shared2 = shared.clone();
+                                        std::thread::spawn(move || {
+                                            let msg = match updater::fetch_latest() {
+                                                Ok(info) if updater::is_newer(VERSION, &info.version) =>
+                                                    "Latest release is older than this copy — not downgrading.".to_string(),
+                                                Ok(info) => match updater::download_and_launch(&info) {
+                                                    Ok(()) => "Installer launched — close this app to finish.".to_string(),
+                                                    Err(e) => format!("Reinstall failed: {e}"),
+                                                },
+                                                Err(e) => format!("Reinstall failed: {e}"),
+                                            };
+                                            if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
+                                        });
+                                    }
+                                    if action_button(ui, "Screenshot").clicked() {
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                                    }
+                                });
+                            });
                         }
                     });
-
-                    // ---- Glue + clip ----
-                    section(ui, "🌠 Glue bus + soft clip", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add(widgets::ParamSlider::for_param(&params.bus_on, setter));
-                            ui.label("Glue compressor");
-                            if ui.button("Auto suggest").clicked() {
-                                let thr = (integrated + 2.0).clamp(-40.0, -6.0);
-                                setter.begin_set_parameter(&params.bus_thr);
-                                setter.set_parameter(&params.bus_thr, thr);
-                                setter.end_set_parameter(&params.bus_thr);
-                                setter.begin_set_parameter(&params.bus_ratio);
-                                setter.set_parameter(&params.bus_ratio, 2.0);
-                                setter.end_set_parameter(&params.bus_ratio);
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Threshold");
-                            ui.add(widgets::ParamSlider::for_param(&params.bus_thr, setter));
-                            ui.label("Ratio");
-                            ui.add(widgets::ParamSlider::for_param(&params.bus_ratio, setter));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Attack");
-                            ui.add(widgets::ParamSlider::for_param(&params.bus_attack, setter));
-                            ui.label("Release");
-                            ui.add(widgets::ParamSlider::for_param(&params.bus_release, setter));
-                        });
-                        meter(ui, "Glue GR", -bus_gr, 0.0, 12.0, format!("{bus_gr:.1} dB"));
-                        ui.horizontal(|ui| {
-                            ui.label("Soft clip drive");
-                            ui.add(widgets::ParamSlider::for_param(&params.clip_drive, setter));
-                        });
-                    });
-
-                    // ---- Room ----
-                    section(ui, "🔭 Room resonance corrector — MONITOR ONLY", |ui| {
-                        ui.label(egui::RichText::new(
-                            "Corrects your room while you mix/master. Auto-bypassed during offline render — never prints.")
-                            .color(PINK).size(11.0));
-                        ui.horizontal(|ui| {
-                            ui.add(widgets::ParamSlider::for_param(&params.room_on, setter));
-                            ui.label("On");
-                            ui.label("Freq");
-                            ui.add(widgets::ParamSlider::for_param(&params.room_freq, setter));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Gain");
-                            ui.add(widgets::ParamSlider::for_param(&params.room_gain, setter));
-                            ui.label("Q");
-                            ui.add(widgets::ParamSlider::for_param(&params.room_q, setter));
-                        });
-                    });
-
-                    // ---- App (standalone) ----
-                    if standalone {
-                        section(ui, "🚀 App", |ui| {
-                            if !update_status.is_empty() {
-                                ui.label(egui::RichText::new(&update_status).color(CYAN).size(11.0));
-                            }
-                            ui.horizontal(|ui| {
-                                if ui.button("Check for updates").clicked() {
-                                    let shared2 = shared.clone();
-                                    std::thread::spawn(move || {
-                                        let msg = match updater::fetch_latest() {
-                                            Ok(info) if updater::is_newer(&info.version, VERSION) =>
-                                                format!("Version {} is available. Use Reinstall / patch to install it.", info.version),
-                                            Ok(_) => "You're up to date.".to_string(),
-                                            Err(e) => format!("Update check failed: {e}"),
-                                        };
-                                        if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
-                                    });
-                                }
-                                if ui.button("Reinstall / patch").clicked() {
-                                    let shared2 = shared.clone();
-                                    std::thread::spawn(move || {
-                                        let msg = match updater::fetch_latest() {
-                                            Ok(info) if updater::is_newer(VERSION, &info.version) =>
-                                                "Latest release is older than this copy — not downgrading.".to_string(),
-                                            Ok(info) => match updater::download_and_launch(&info) {
-                                                Ok(()) => "Installer launched — close this app to finish.".to_string(),
-                                                Err(e) => format!("Reinstall failed: {e}"),
-                                            },
-                                            Err(e) => format!("Reinstall failed: {e}"),
-                                        };
-                                        if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
-                                    });
-                                }
-                                if ui.button("Screenshot").clicked() {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-                                }
-                            });
-                        });
-                    }
 
                     if !status.is_empty() {
                         ui.label(egui::RichText::new(&status).color(CYAN).size(11.0));
                     }
+                    ui.label(egui::RichText::new(
+                        "Knobs: drag vertically · Shift for fine · double-click resets")
+                        .color(MUTED).size(9.5));
                 });
             });
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

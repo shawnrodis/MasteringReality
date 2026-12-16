@@ -35,3 +35,10 @@ the standalone app installs alongside it.
 
 GPL-3.0. Unsigned personal project — Windows SmartScreen may warn on
 first run ("More info" -> "Run anyway").
+
+## v0.2.0
+
+Editor redesign: custom rotary knobs (drag vertically, Shift for fine,
+double-click resets), vertical EQ faders, meter bridge with big LUFS
+readout, two-column layout. Room resonance corrector is now a plain
+on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
