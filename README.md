@@ -42,3 +42,30 @@ Editor redesign: custom rotary knobs (drag vertically, Shift for fine,
 double-click resets), vertical EQ faders, meter bridge with big LUFS
 readout, two-column layout. Room resonance corrector is now a plain
 on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
+
+## Manual
+
+1. Load a reference track (**Load reference…**).
+2. Play your song through once — the plugin analyzes its tonal curve
+   and loudness live.
+3. Hit **Auto Match EQ**, then set **Amount** and fine-tune the band
+   faders. Cyan curve = reference, violet = your track, pink = your
+   track after the auto correction.
+4. **Multiband + Glue**: hit **Auto suggest**, then fine-tune the
+   knobs. The GR strip in the loudness bridge shows every compressor
+   (multiband bands, Glue, Limiter) with peak-hold — a little movement
+   is glue, constant deep GR is squashing.
+5. Add **Soft Clip Drive** for perceived loudness if needed.
+6. Hit **Auto Loudness**: gain is set to hit -14 LUFS integrated
+   (Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP.
+7. **A/B** against the reference (level-matched) to check your work.
+
+- **Front End**: low cut (30 Hz default) + low-pass (GLow replacement:
+  Gain / Cut Off / Resonance, wide open by default), with a live
+  response curve.
+- **Room Corrector**: one button, monitor-only 120 Hz notch,
+  auto-bypassed during offline render — never prints.
+- **Standalone**: Screenshot to Downloads, Check for updates,
+  Reinstall / patch.
+- **Knobs**: drag vertically, Shift for fine, double-click resets.
+  The same manual is in the plugin (? Manual button).

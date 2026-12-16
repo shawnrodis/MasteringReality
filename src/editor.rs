@@ -361,6 +361,102 @@ fn curve_graph(ui: &mut egui::Ui, input: &[f32; EQ_BANDS],
         egui::FontId::proportional(10.0), VIOLET);
 }
 
+/// Compressor activity strip: one mini GR bar per compressor with
+/// numeric readout and peak-hold tick, so it's obvious at a glance
+/// which compressor is hitting and by how much.
+fn gr_strip(ui: &mut egui::Ui, items: &[(&str, f32)], peaks: &mut [f32; 6]) {
+    ui.horizontal_top(|ui| {
+        for (i, (label, gr)) in items.iter().enumerate() {
+            // Peak hold with slow decay.
+            peaks[i] = peaks[i].max(*gr);
+            peaks[i] += 0.02; // decay toward 0 (gr is negative dB)
+            if peaks[i] > 0.0 { peaks[i] = 0.0; }
+            ui.vertical_centered(|ui| {
+                ui.set_width(58.0);
+                let frac = (-gr / 12.0).clamp(0.0, 1.0);
+                let peak_frac = (-peaks[i] / 12.0).clamp(0.0, 1.0);
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(16.0, 54.0), egui::Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(rect, 3.0, TRACK);
+                let mut fill = rect;
+                fill.set_top(rect.bottom() - rect.height() * frac);
+                let color = if frac > 0.5 { PINK } else if frac > 0.2 { NEBULA } else { CYAN };
+                painter.rect_filled(fill, 3.0, color);
+                let py = rect.bottom() - rect.height() * peak_frac;
+                painter.line_segment(
+                    [egui::pos2(rect.left() - 2.0, py), egui::pos2(rect.right() + 2.0, py)],
+                    egui::Stroke::new(2.0, STAR));
+                ui.label(egui::RichText::new(*label).color(MUTED).size(9.0));
+                ui.label(egui::RichText::new(format!("{gr:.1}"))
+                    .color(if *gr < -0.5 { PINK } else { STAR })
+                    .size(10.0).monospace());
+            });
+        }
+    });
+}
+
+/// Live front-end response curve (low cut + low-pass), moves with knobs.
+fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
+                  lp_on: bool, lp_freq: f32, lp_res: f32) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 74.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(9, 11, 30));
+    painter.rect_stroke(rect, 8.0,
+        egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+    let resp_db = |f: f32| -> f32 {
+        let mut db = 0.0f32;
+        if hpf_on {
+            let r = f / hpf_freq.max(5.0);
+            db += 10.0 * (r.powi(4) / (1.0 + r.powi(4))).log10();
+        }
+        if lp_on {
+            let r = f / lp_freq.max(100.0);
+            // 4th-order-ish rolloff with a resonance bump near cutoff.
+            db += -10.0 * (1.0 + r.powi(8)).log10();
+            let bump = (lp_res - 0.707).max(0.0) * 2.2
+                * (-((f.ln() - lp_freq.ln()).powi(2)) / 0.08).exp();
+            db += bump;
+        }
+        db
+    };
+    let mut pts = Vec::new();
+    for i in 0..=72 {
+        let t = i as f32 / 72.0;
+        let f = (20f32.ln() + t * (20000f32.ln() - 20f32.ln())).exp();
+        let db = resp_db(f).clamp(-36.0, 8.0);
+        let x = rect.left() + 6.0 + t * (rect.width() - 12.0);
+        let y = rect.top() + 8.0 + (8.0 - db) / 44.0 * (rect.height() - 16.0);
+        pts.push(egui::pos2(x, y));
+    }
+    for w in pts.windows(2) {
+        let quad = vec![w[0], w[1],
+            egui::pos2(w[1].x, rect.bottom() - 4.0),
+            egui::pos2(w[0].x, rect.bottom() - 4.0)];
+        painter.add(egui::Shape::convex_polygon(
+            quad, NEBULA.gamma_multiply(0.16), egui::Stroke::NONE));
+        painter.line_segment([w[0], w[1]], egui::Stroke::new(2.0, VIOLET));
+    }
+    painter.text(egui::pos2(rect.left() + 10.0, rect.bottom() - 10.0),
+        egui::Align2::LEFT_CENTER, "20 Hz",
+        egui::FontId::proportional(8.5), MUTED);
+    painter.text(egui::pos2(rect.right() - 10.0, rect.bottom() - 10.0),
+        egui::Align2::RIGHT_CENTER, "20 kHz",
+        egui::FontId::proportional(8.5), MUTED);
+}
+
+const MANUAL: &[(&str, &str)] = &[
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Hit Auto Match EQ, then set Amount and fine-tune the band faders.\n4. Multiband + Glue: hit Auto suggest, then fine-tune the knobs. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Hit Auto Loudness: gain is set to hit -14 LUFS integrated (Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP.\n7. A/B against the reference (level-matched) to check your work."),
+    ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
+    ("Reference Match", "Cyan curve is the reference, violet is your track, pink is your track after the auto correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
+    ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
+    ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. Auto suggest gets you close; knobs are yours after."),
+    ("Room Corrector", "One button. Corrects your room (120 Hz notch) while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce."),
+    ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
+    ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
+];
+
 fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(
         egui::RichText::new(text).color(STAR).size(11.5))
@@ -430,6 +526,12 @@ pub fn create(
                             .color(STAR).strong().size(24.0));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
                             .color(CYAN).size(12.0));
+                        let manual_id = egui::Id::new("mr_manual_open");
+                        let mut manual_open = ctx.data(|d| d.get_temp::<bool>(manual_id)).unwrap_or(false);
+                        if action_button(ui, if manual_open { "✕ Manual" } else { "? Manual" }).clicked() {
+                            manual_open = !manual_open;
+                            ctx.data_mut(|d| d.insert_temp(manual_id, manual_open));
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(egui::RichText::new(
                                 "Reference match · multiband · soft clip · true-peak limit")
@@ -437,6 +539,20 @@ pub fn create(
                         });
                     });
                     ui.add_space(8.0);
+                    if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("mr_manual_open"))).unwrap_or(false) {
+                        section(ui, "📖 Manual — how to use Mastering Reality", |ui| {
+                            ui.columns(2, |cols| {
+                                for (i, (head, body)) in MANUAL.iter().enumerate() {
+                                    let ui = &mut cols[i % 2];
+                                    ui.label(egui::RichText::new(*head)
+                                        .color(VIOLET).strong().size(12.0));
+                                    ui.label(egui::RichText::new(*body)
+                                        .color(STAR).size(11.0));
+                                    ui.add_space(8.0);
+                                }
+                            });
+                        });
+                    }
 
                     let snap = {
                         let s = shared.lock().unwrap();
@@ -505,6 +621,20 @@ pub fn create(
                                 if action_button(ui, "Reset meters").clicked() {
                                     if let Ok(mut s) = shared.lock() { s.reset_analysis = true; }
                                 }
+                            });
+                            ui.separator();
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new("COMPRESSORS HITTING (GR dB)")
+                                    .color(MUTED).size(9.5));
+                                let peak_id = egui::Id::new("mr_gr_peaks");
+                                let mut peaks = ctx.data(|d| d.get_temp::<[f32; 6]>(peak_id))
+                                    .unwrap_or([0.0; 6]);
+                                gr_strip(ui, &[
+                                    ("MB Low", mb_gr[0]), ("MB L-Mid", mb_gr[1]),
+                                    ("MB H-Mid", mb_gr[2]), ("MB High", mb_gr[3]),
+                                    ("Glue", bus_gr), ("Limiter", lim_gr),
+                                ], &mut peaks);
+                                ctx.data_mut(|d| d.insert_temp(peak_id, peaks));
                             });
                         });
                     });
@@ -609,6 +739,10 @@ pub fn create(
                                     });
                                 });
                             });
+                            ui.add_space(4.0);
+                            frontend_curve(ui, params.hpf_on.value(), params.hpf_freq.value(),
+                                params.lowpass_on.value(), params.lowpass_freq.value(),
+                                params.lowpass_res.value());
                         });
 
                         // Room: plain on/off only (fixed 120 Hz / -15 dB / Q 10).
@@ -795,7 +929,7 @@ pub fn create(
                         .color(MUTED).size(9.5));
                 });
             });
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
         },
     )
 }
