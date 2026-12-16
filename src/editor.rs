@@ -266,9 +266,9 @@ pub fn create(
                             ui.add(widgets::ParamSlider::for_param(&params.hpf_freq, setter));
                         });
                         ui.horizontal(|ui| {
-                            ui.add(widgets::ParamSlider::for_param(&params.allpass_on, setter));
-                            ui.label("All-pass phase rotation");
-                            ui.add(widgets::ParamSlider::for_param(&params.allpass_freq, setter));
+                            ui.add(widgets::ParamSlider::for_param(&params.lowpass_on, setter));
+                            ui.label("Low-pass (GLow)");
+                            ui.add(widgets::ParamSlider::for_param(&params.lowpass_freq, setter));
                         });
                     });
 

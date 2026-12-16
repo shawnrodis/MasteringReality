@@ -18,7 +18,8 @@ to you.
   band dynamics, every value fine-tunable.
 - **Glue bus compressor**, **soft clipper** (perceived loudness, never
   hard clipping), **true-peak limiter**.
-- **30 Hz low cut** and **all-pass phase rotation** for the low end.
+- **30 Hz low cut** (high-pass) and an adjustable **low-pass filter**
+  (GLow replacement, default open like the "All Pass" preset).
 - **Room resonance corrector** — monitor-only notch filters (default
   120 Hz / -15 dB / Q 10) that auto-bypass during offline render so the
   correction never prints.

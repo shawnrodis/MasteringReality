@@ -1,5 +1,5 @@
 //! Mastering Reality — all-in-one mastering plugin.
-//! Chain: HPF -> all-pass -> reference-match EQ -> multiband comp ->
+//! Chain: HPF -> low-pass -> reference-match EQ -> multiband comp ->
 //! glue bus comp -> soft clip -> true-peak limiter -> loudness gain ->
 //! room correction (monitor only, auto-bypassed on offline render).
 
@@ -44,10 +44,10 @@ pub struct MasteringParams {
     pub hpf_freq: FloatParam,
     #[id = "hpf_on"]
     pub hpf_on: BoolParam,
-    #[id = "allpass_freq"]
-    pub allpass_freq: FloatParam,
-    #[id = "allpass_on"]
-    pub allpass_on: BoolParam,
+    #[id = "lowpass_freq"]
+    pub lowpass_freq: FloatParam,
+    #[id = "lowpass_on"]
+    pub lowpass_on: BoolParam,
     #[id = "eq_amount"]
     pub eq_amount: FloatParam,
     #[id = "eq1"] pub eq1: FloatParam,
@@ -100,8 +100,9 @@ impl Default for MasteringParams {
             editor_state: nih_plug_egui::EguiState::from_size(920, 860),
             hpf_freq: hz_param("Low cut", 30.0, 10.0, 120.0),
             hpf_on: BoolParam::new("Low cut on", true),
-            allpass_freq: hz_param("All-pass freq", 120.0, 40.0, 400.0),
-            allpass_on: BoolParam::new("All-pass on", true),
+            // GLow replacement: low-pass, default open (his "All Pass" preset)
+            lowpass_freq: hz_param("Low-pass freq", 20000.0, 1000.0, 22000.0),
+            lowpass_on: BoolParam::new("Low-pass on", true),
             eq_amount: FloatParam::new("Match amount", 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_unit(" %")
                 .with_value_to_string(formatters::v2s_f32_percentage(0)),
@@ -162,7 +163,7 @@ pub struct MasteringReality {
     shared: Arc<Mutex<Shared>>,
     sr: f32,
     hpf: StereoBiquad,
-    allpass: [StereoBiquad; 2],
+    lowpass: [StereoBiquad; 2],
     eq: [StereoBiquad; EQ_BANDS],
     // multiband crossovers: per band a chain of stereo biquads
     mb_filters: Vec<Vec<StereoBiquad>>,
@@ -188,7 +189,7 @@ impl Default for MasteringReality {
             })),
             sr: 48000.0,
             hpf: StereoBiquad::new(),
-            allpass: [StereoBiquad::new(), StereoBiquad::new()],
+            lowpass: [StereoBiquad::new(), StereoBiquad::new()],
             eq: [StereoBiquad::new(); EQ_BANDS],
             mb_filters: vec![vec![], vec![], vec![], vec![]],
             mb_comp: [Compressor::new(), Compressor::new(), Compressor::new(), Compressor::new()],
@@ -210,8 +211,8 @@ impl MasteringReality {
         let sr = self.sr;
         let p = &self.params;
         for b in &mut self.hpf.0 { b.highpass(sr, p.hpf_freq.value(), 0.707); }
-        for stage in &mut self.allpass {
-            for b in &mut stage.0 { b.allpass(sr, p.allpass_freq.value(), 0.707); }
+        for stage in &mut self.lowpass {
+            for b in &mut stage.0 { b.lowpass(sr, p.lowpass_freq.value(), 0.707); }
         }
         let fine = p.eq_gains();
         let (auto, amount) = {
@@ -281,7 +282,7 @@ impl Plugin for MasteringReality {
     }
     fn reset(&mut self) {
         self.hpf.reset();
-        self.allpass.iter_mut().for_each(|s| s.reset());
+        self.lowpass.iter_mut().for_each(|s| s.reset());
         self.eq.iter_mut().for_each(|s| s.reset());
         self.mb_comp.iter_mut().for_each(|c| c.reset());
         self.bus_comp.reset();
@@ -343,8 +344,8 @@ impl Plugin for MasteringReality {
             if p.hpf_on.value() {
                 for ch in 0..2 { x[ch] = self.hpf.0[ch].process(x[ch]); }
             }
-            if p.allpass_on.value() {
-                for stage in &mut self.allpass {
+            if p.lowpass_on.value() {
+                for stage in &mut self.lowpass {
                     for ch in 0..2 { x[ch] = stage.0[ch].process(x[ch]); }
                 }
             }
