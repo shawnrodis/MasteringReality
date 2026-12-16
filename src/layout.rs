@@ -78,6 +78,53 @@ pub fn compute(win_w: f32, win_h: f32) -> Layout {
     }
 }
 
+/// ---- Content budgets (design space) ----
+/// Section rects fitting is not enough: inner content must fit too
+/// (v0.2.2 screenshot: High band, Drive, Ceiling, 5 EQ faders clipped
+/// because content exceeded section widths). Editor uses these same
+/// constants; tests assert needed <= available for every section.
+pub const ITEM_SPACING: f32 = 6.0;
+pub const SECTION_PAD: f32 = 24.0; // left+right inner margin
+pub const SEPARATOR_W: f32 = 12.0;
+pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
+
+pub struct Budget { pub name: &'static str, pub needed: f32, pub available: f32 }
+
+pub fn content_budgets() -> [Budget; 8] {
+    let l = compute(DESIGN_W, DESIGN_H);
+    let inner = |r: Rect| r.w - SECTION_PAD;
+    [
+        // Bridge: readout + meters + 3 knobs + buttons + GR strip
+        Budget { name: "bridge width", available: inner(l.bridge), needed:
+            130.0 + (74.0 + ITEM_SPACING + 190.0 + ITEM_SPACING + 62.0)
+            + 3.0 * knob_cell(56.0) + 118.0
+            + (6.0 * 54.0 + 5.0 * ITEM_SPACING)
+            + 4.0 * SEPARATOR_W + 8.0 * ITEM_SPACING },
+        // Left: Amount knob + separator + 8 EQ faders
+        Budget { name: "left width", available: inner(l.left), needed:
+            knob_cell(80.0) + SEPARATOR_W + 8.0 * 38.0 + 10.0 * ITEM_SPACING },
+        // Multiband: 4 band cells
+        Budget { name: "multiband width", available: inner(l.mid_top), needed:
+            4.0 * 100.0 + 3.0 * ITEM_SPACING },
+        // Glue knobs row
+        Budget { name: "glue width", available: inner(l.mid_bottom), needed:
+            4.0 * knob_cell(50.0) + knob_cell(58.0) + 4.0 * ITEM_SPACING },
+        // Glue GR row
+        Budget { name: "glue GR width", available: inner(l.mid_bottom), needed:
+            64.0 + ITEM_SPACING + 280.0 + ITEM_SPACING + 50.0 },
+        // Front end: low-cut column + separator + 3 GLow knobs
+        Budget { name: "front end width", available: inner(l.right_top), needed:
+            78.0 + SEPARATOR_W + (3.0 * knob_cell(44.0) + 2.0 * ITEM_SPACING)
+            + 3.0 * ITEM_SPACING },
+        // Room: power button + text
+        Budget { name: "room width", available: inner(l.right_mid), needed:
+            96.0 + ITEM_SPACING + 216.0 },
+        // App buttons row
+        Budget { name: "app width", available: inner(l.right_bottom), needed:
+            132.0 + ITEM_SPACING + 142.0 },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +149,15 @@ mod tests {
             }
             assert!(layout.manual.inside(w, h), "manual outside {w}x{h}");
             assert!(layout.scale > 0.0);
+        }
+    }
+
+    #[test]
+    fn section_content_fits_inside_sections() {
+        for b in content_budgets() {
+            assert!(b.needed <= b.available,
+                "{}: content {:.0}px exceeds section inner {:.0}px",
+                b.name, b.needed, b.available);
         }
     }
 

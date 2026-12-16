@@ -101,11 +101,17 @@ fn section_at(ui: &mut egui::Ui, rect: egui::Rect, title: &str,
     });
 }
 
+/// Fixed-size centered cell. NEVER use vertical_centered for control
+/// cells inside horizontal layouts: it expands to the available width.
+fn cell<R>(ui: &mut egui::Ui, w: f32, h: f32, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(egui::vec2(w, h),
+        egui::Layout::top_down(egui::Align::Center), body).inner
+}
+
 /// Rotary knob: drag vertically (Shift = fine), double-click resets.
 /// Arc shows value, pointer line, label under, value readout under that.
 fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str, size: f32) {
-    ui.vertical_centered(|ui| {
-        ui.set_width(size + 26.0);
+    cell(ui, layout::knob_cell(size), size + 40.0, |ui| {
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(size, size), egui::Sense::click_and_drag());
         let mut norm = param.modulated_normalized_value();
@@ -219,8 +225,7 @@ fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &st
 
 /// Vertical fader for an EQ band gain (bipolar, zero at center).
 fn eq_fader(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, freq_label: &str, width: f32, height: f32) {
-    ui.vertical_centered(|ui| {
-        ui.set_width(width);
+    cell(ui, width, height + 40.0, |ui| {
         ui.label(egui::RichText::new(param.normalized_value_to_string(
             param.modulated_normalized_value(), false))
             .color(STAR).size(10.0).monospace());
@@ -400,8 +405,7 @@ fn gr_strip(ui: &mut egui::Ui, items: &[(&str, f32)], peaks: &mut [f32; 6]) {
             peaks[i] = peaks[i].max(*gr);
             peaks[i] += 0.02; // decay toward 0 (gr is negative dB)
             if peaks[i] > 0.0 { peaks[i] = 0.0; }
-            ui.vertical_centered(|ui| {
-                ui.set_width(58.0);
+            cell(ui, 54.0, 92.0, |ui| {
                 let frac = (-gr / 12.0).clamp(0.0, 1.0);
                 let peak_frac = (-peaks[i] / 12.0).clamp(0.0, 1.0);
                 let (rect, _) = ui.allocate_exact_size(
@@ -632,8 +636,7 @@ pub fn create(
                 section_at(ui, rect(lay.bridge),
                     "🛰 Loudness — Spotify / DistroKid", |ui| {
                     ui.horizontal_top(|ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.set_width(130.0);
+                        cell(ui, 130.0, 104.0, |ui| {
                             ui.label(egui::RichText::new(
                                 if integrated <= -70.0 { "—".to_string() }
                                 else { format!("{integrated:.1}") })
@@ -649,17 +652,17 @@ pub fn create(
                         ui.separator();
                         ui.vertical(|ui| {
                             meter(ui, "Integrated", integrated, -40.0, -6.0,
-                                  if integrated <= -69.0 { "-- LUFS".into() } else { format!("{integrated:.1} LUFS") }, 210.0);
+                                  if integrated <= -69.0 { "-- LUFS".into() } else { format!("{integrated:.1} LUFS") }, 190.0);
                             meter(ui, "Short-term", short_term, -40.0, -6.0,
-                                  if short_term <= -69.0 { "-- LUFS".into() } else { format!("{short_term:.1} LUFS") }, 210.0);
+                                  if short_term <= -69.0 { "-- LUFS".into() } else { format!("{short_term:.1} LUFS") }, 190.0);
                             meter(ui, "Momentary", momentary, -40.0, -6.0,
-                                  if momentary <= -69.0 { "-- LUFS".into() } else { format!("{momentary:.1} LUFS") }, 210.0);
+                                  if momentary <= -69.0 { "-- LUFS".into() } else { format!("{momentary:.1} LUFS") }, 190.0);
                             meter(ui, "True peak", true_peak, -12.0, 0.0,
-                                  if true_peak <= -69.0 { "-- dBTP".into() } else { format!("{true_peak:.1} dBTP") }, 210.0);
+                                  if true_peak <= -69.0 { "-- dBTP".into() } else { format!("{true_peak:.1} dBTP") }, 190.0);
                             ui.horizontal(|ui| {
                                 ui.add_sized([74.0, 14.0], egui::Label::new(
                                     egui::RichText::new("Limiter GR").color(MUTED).size(10.5)));
-                                gr_meter(ui, lim_gr, 210.0);
+                                gr_meter(ui, lim_gr, 190.0);
                                 ui.label(egui::RichText::new(format!("{lim_gr:.1} dB"))
                                     .color(STAR).size(10.5).monospace());
                             });
@@ -760,16 +763,16 @@ pub fn create(
                     }
                     ui.add_space(4.0);
                     curve_graph(ui, &input_curve,
-                        reference.as_ref().map(|(_, c, _, _, _)| c), &auto_eq, 210.0);
+                        reference.as_ref().map(|(_, c, _, _, _)| c), &auto_eq, 190.0);
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
-                        knob(ui, setter, &params.eq_amount, "Amount", 84.0);
+                        knob(ui, setter, &params.eq_amount, "Amount", 80.0);
                         ui.separator();
                         let eq_params = [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
                                          &params.eq5, &params.eq6, &params.eq7, &params.eq8];
                         let labels = ["60", "150", "400", "1k", "2.5k", "5k", "8k", "12k"];
                         for (i, p) in eq_params.iter().enumerate() {
-                            eq_fader(ui, setter, p, labels[i], 40.0, 240.0);
+                            eq_fader(ui, setter, p, labels[i], 38.0, 240.0);
                         }
                     });
                     ui.label(egui::RichText::new("Band gains in dB · drag faders · double-click resets")
@@ -827,13 +830,12 @@ pub fn create(
                     let ratio_params = [&params.mb1_ratio, &params.mb2_ratio, &params.mb3_ratio, &params.mb4_ratio];
                     ui.horizontal_top(|ui| {
                         for band in 0..4 {
-                            ui.vertical_centered(|ui| {
-                                ui.set_width(104.0);
+                            cell(ui, 100.0, 240.0, |ui| {
                                 ui.label(egui::RichText::new(labels[band])
                                     .color(STAR).strong().size(11.0));
-                                knob(ui, setter, thr_params[band], "Threshold", 62.0);
-                                knob(ui, setter, ratio_params[band], "Ratio", 62.0);
-                                gr_meter(ui, mb_gr[band], 80.0);
+                                knob(ui, setter, thr_params[band], "Threshold", 58.0);
+                                knob(ui, setter, ratio_params[band], "Ratio", 58.0);
+                                gr_meter(ui, mb_gr[band], 76.0);
                                 ui.label(egui::RichText::new(
                                     format!("GR {:.1} dB", mb_gr[band]))
                                     .color(MUTED).size(9.5).monospace());
@@ -868,11 +870,11 @@ pub fn create(
                     });
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
-                        knob(ui, setter, &params.bus_thr, "Threshold", 54.0);
-                        knob(ui, setter, &params.bus_ratio, "Ratio", 54.0);
-                        knob(ui, setter, &params.bus_attack, "Attack", 54.0);
-                        knob(ui, setter, &params.bus_release, "Release", 54.0);
-                        knob(ui, setter, &params.clip_drive, "Soft clip drive", 64.0);
+                        knob(ui, setter, &params.bus_thr, "Threshold", 50.0);
+                        knob(ui, setter, &params.bus_ratio, "Ratio", 50.0);
+                        knob(ui, setter, &params.bus_attack, "Attack", 50.0);
+                        knob(ui, setter, &params.bus_release, "Release", 50.0);
+                        knob(ui, setter, &params.clip_drive, "Soft clip drive", 58.0);
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -892,17 +894,19 @@ pub fn create(
                 section_at(ui, rect(lay.right_top),
                     "☄ Front end", |ui| {
                     ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
+                        ui.allocate_ui_with_layout(egui::vec2(78.0, 96.0),
+                            egui::Layout::top_down(egui::Align::Center), |ui| {
                             toggle(ui, setter, &params.hpf_on, "Low cut");
-                            knob(ui, setter, &params.hpf_freq, "Low cut", 46.0);
+                            knob(ui, setter, &params.hpf_freq, "Low cut", 44.0);
                         });
                         ui.separator();
-                        ui.vertical(|ui| {
+                        ui.allocate_ui_with_layout(egui::vec2(222.0, 96.0),
+                            egui::Layout::top_down(egui::Align::Center), |ui| {
                             toggle(ui, setter, &params.lowpass_on, "Low-pass (GLow)");
                             ui.horizontal_top(|ui| {
-                                knob(ui, setter, &params.lowpass_freq, "Cut Off", 46.0);
-                                knob(ui, setter, &params.lowpass_res, "Resonance", 46.0);
-                                knob(ui, setter, &params.lowpass_gain, "Gain", 46.0);
+                                knob(ui, setter, &params.lowpass_freq, "Cut Off", 44.0);
+                                knob(ui, setter, &params.lowpass_res, "Resonance", 44.0);
+                                knob(ui, setter, &params.lowpass_gain, "Gain", 44.0);
                             });
                         });
                     });
@@ -954,7 +958,8 @@ pub fn create(
                             if on { "● ENGAGED" } else { "OFF" },
                             egui::FontId::proportional(10.0),
                             if on { VIOLET } else { MUTED });
-                        ui.vertical(|ui| {
+                        ui.allocate_ui_with_layout(egui::vec2(216.0, 96.0),
+                            egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.label(egui::RichText::new(
                                 "Corrects your room while you mix/master.")
                                 .color(STAR).size(11.0));

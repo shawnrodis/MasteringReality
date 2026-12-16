@@ -64,8 +64,34 @@ pub fn download_and_launch(info: &ReleaseInfo) -> Result<(), String> {
     }
     let path = std::env::temp_dir().join(format!("MasteringReality-Setup-{}.exe", info.version));
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-    std::process::Command::new(&path).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    launch_elevated(&path)
+}
+
+/// Launch the installer elevated: it installs to Program Files /
+/// Common Files\\VST3, so a plain spawn fails with os error 740
+/// ("requires elevation"). PowerShell Start-Process -Verb RunAs
+/// raises the UAC prompt; declining it makes PowerShell exit
+/// non-zero, which we report plainly.
+fn launch_elevated(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let quoted = format!("'{}'", path.display().to_string().replace('\'', "''"));
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command",
+                   &format!("Start-Process -FilePath {quoted} -Verb RunAs")])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("installer was not launched — the Windows permission (UAC) prompt was declined.".into())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new(path).spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 /// The real Downloads folder (registry-resolved on Windows, since it
