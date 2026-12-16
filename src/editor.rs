@@ -480,6 +480,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. Auto suggest gets you close; knobs are yours after."),
     ("Room Corrector", "One button. Corrects your room (120 Hz notch) while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce."),
     ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
+    ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
 
@@ -489,6 +490,74 @@ fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
         .fill(egui::Color32::from_rgb(44, 46, 50))
         .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.6)))
         .rounding(8.0))
+}
+
+fn float_params(params: &MasteringParams) -> Vec<(&'static str, &FloatParam)> {
+    vec![
+        ("hpf_freq", &params.hpf_freq), ("lowpass_freq", &params.lowpass_freq),
+        ("lowpass_res", &params.lowpass_res), ("lowpass_gain", &params.lowpass_gain),
+        ("eq_amount", &params.eq_amount),
+        ("eq1", &params.eq1), ("eq2", &params.eq2), ("eq3", &params.eq3), ("eq4", &params.eq4),
+        ("eq5", &params.eq5), ("eq6", &params.eq6), ("eq7", &params.eq7), ("eq8", &params.eq8),
+        ("mb1_thr", &params.mb1_thr), ("mb1_ratio", &params.mb1_ratio),
+        ("mb2_thr", &params.mb2_thr), ("mb2_ratio", &params.mb2_ratio),
+        ("mb3_thr", &params.mb3_thr), ("mb3_ratio", &params.mb3_ratio),
+        ("mb4_thr", &params.mb4_thr), ("mb4_ratio", &params.mb4_ratio),
+        ("bus_thr", &params.bus_thr), ("bus_ratio", &params.bus_ratio),
+        ("bus_attack", &params.bus_attack), ("bus_release", &params.bus_release),
+        ("clip_drive", &params.clip_drive), ("ceiling", &params.ceiling),
+        ("target_lufs", &params.target_lufs), ("output_gain", &params.output_gain),
+        ("room_freq", &params.room_freq), ("room_gain", &params.room_gain),
+        ("room_q", &params.room_q),
+    ]
+}
+
+fn bool_params(params: &MasteringParams) -> Vec<(&'static str, &BoolParam)> {
+    vec![
+        ("hpf_on", &params.hpf_on), ("lowpass_on", &params.lowpass_on),
+        ("mb_on", &params.mb_on), ("bus_on", &params.bus_on),
+        ("room_on", &params.room_on), ("ab_ref", &params.ab_ref),
+    ]
+}
+
+fn apply_preset(setter: &ParamSetter, params: &MasteringParams, preset: &crate::presets::Preset) {
+    // Reset to defaults first so unspecified values don't leak across.
+    for (_, param) in float_params(params) {
+        setter.begin_set_parameter(param);
+        setter.set_parameter_normalized(param, param.default_normalized_value());
+        setter.end_set_parameter(param);
+    }
+    for (_, param) in bool_params(params) {
+        setter.begin_set_parameter(param);
+        setter.set_parameter(param, param.default_value());
+        setter.end_set_parameter(param);
+    }
+    for (id, param) in float_params(params) {
+        if let Some(v) = preset.values.get(id) {
+            setter.begin_set_parameter(param);
+            setter.set_parameter(param, *v);
+            setter.end_set_parameter(param);
+        }
+    }
+    for (id, param) in bool_params(params) {
+        if let Some(v) = preset.bools.get(id) {
+            setter.begin_set_parameter(param);
+            setter.set_parameter(param, *v);
+            setter.end_set_parameter(param);
+        }
+    }
+}
+
+fn capture_preset(params: &MasteringParams, name: &str) -> crate::presets::Preset {
+    crate::presets::Preset {
+        name: name.to_string(),
+        genre: "User".to_string(),
+        factory: false,
+        values: float_params(params).iter()
+            .map(|(id, p)| (id.to_string(), p.value())).collect(),
+        bools: bool_params(params).iter()
+            .map(|(id, p)| (id.to_string(), p.value())).collect(),
+    }
 }
 
 pub fn create(
@@ -588,6 +657,20 @@ pub fn create(
                 // ---- Header (36) ----
                 ui.allocate_ui_at_rect(rect(lay.header), |ui| {
                     ui.horizontal_centered(|ui| {
+                        // Small orbit mark — quiet space nod.
+                        let (orbit, _) = ui.allocate_exact_size(
+                            egui::vec2(34.0, 24.0), egui::Sense::hover());
+                        {
+                            let painter = ui.painter();
+                            let c = orbit.center();
+                            painter.circle_filled(c, 5.0, NEBULA);
+                            for i in 0..28 {
+                                let a = std::f32::consts::TAU * i as f32 / 28.0;
+                                let pt = c + egui::vec2(a.cos() * 15.0, a.sin() * 6.0);
+                                painter.circle_filled(pt, 1.0, MUTED.gamma_multiply(0.8));
+                            }
+                            painter.circle_filled(c + egui::vec2(15.0, 0.0), 2.0, STAR);
+                        }
                         ui.label(egui::RichText::new("MASTERING REALITY")
                             .color(STAR).strong().size(21.0));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
@@ -598,18 +681,116 @@ pub fn create(
                             manual_open = !manual_open;
                             ctx.data_mut(|d| d.insert_temp(manual_id, manual_open));
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(
-                                "Reference match · multiband · soft clip · true-peak limit · LUFS auto-target")
-                                .color(MUTED).size(10.5));
+                        // Preset browser: prev/next + grouped selector
+                        // + save/delete user presets.
+                        ui.separator();
+                        let presets_id = egui::Id::new("mr_presets");
+                        let current_id = egui::Id::new("mr_preset_current");
+                        let mut all_presets = ctx.data(|d| d.get_temp::<Vec<crate::presets::Preset>>(presets_id))
+                            .unwrap_or_else(|| {
+                                let mut v = crate::presets::factory_presets();
+                                v.extend(crate::presets::list_user_presets());
+                                v
+                            });
+                        let mut current = ctx.data(|d| d.get_temp::<String>(current_id))
+                            .unwrap_or_else(|| "Default / Flat".to_string());
+                        let idx = all_presets.iter().position(|p| p.name == current).unwrap_or(0);
+                        if action_button(ui, "◀").clicked() && !all_presets.is_empty() {
+                            let next = (idx + all_presets.len() - 1) % all_presets.len();
+                            apply_preset(setter, &params, &all_presets[next].clone());
+                            current = all_presets[next].name.clone();
+                        }
+                        egui::ComboBox::from_id_salt("mr_preset_combo")
+                            .width(300.0)
+                            .selected_text(format!("{} — {}", all_presets[idx].genre, current))
+                            .show_ui(ui, |ui| {
+                                let mut last_genre = String::new();
+                                for preset in all_presets.clone() {
+                                    if preset.genre != last_genre {
+                                        ui.label(egui::RichText::new(preset.genre.to_uppercase())
+                                            .color(NEBULA).strong().size(10.0));
+                                        last_genre = preset.genre.clone();
+                                    }
+                                    if ui.selectable_label(preset.name == current,
+                                            &preset.name).clicked() {
+                                        apply_preset(setter, &params, &preset);
+                                        current = preset.name.clone();
+                                    }
+                                }
+                            });
+                        if action_button(ui, "▶").clicked() && !all_presets.is_empty() {
+                            let next = (idx + 1) % all_presets.len();
+                            apply_preset(setter, &params, &all_presets[next].clone());
+                            current = all_presets[next].name.clone();
+                        }
+                        if action_button(ui, "Save preset…").clicked() {
+                            ctx.data_mut(|d| d.insert_temp(
+                                egui::Id::new("mr_preset_save_open"), true));
+                        }
+                        let is_user = all_presets[idx].factory == false;
+                        if ui.add_enabled(is_user,
+                                egui::Button::new("Delete")).clicked() {
+                            match crate::presets::delete_user_preset(&current) {
+                                Ok(()) => {
+                                    if let Ok(mut s) = shared.lock() {
+                                        s.status = format!("Deleted preset '{current}'.");
+                                    }
+                                    all_presets.retain(|p| p.name != current);
+                                    current = "Default / Flat".to_string();
+                                }
+                                Err(e) => {
+                                    if let Ok(mut s) = shared.lock() {
+                                        s.status = format!("Delete failed: {e}");
+                                    }
+                                }
+                            }
+                        }
+                        ctx.data_mut(|d| {
+                            d.insert_temp(presets_id, all_presets);
+                            d.insert_temp(current_id, current);
                         });
                     });
                 });
 
+                if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("mr_preset_save_open"))).unwrap_or(false) {
+                    let name_id = egui::Id::new("mr_preset_save_name");
+                    let mut name = ctx.data(|d| d.get_temp::<String>(name_id)).unwrap_or_default();
+                    egui::Window::new("Save preset")
+                        .collapsible(false).resizable(false)
+                        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                        .show(ctx, |ui| {
+                            ui.label("Preset name:");
+                            ui.text_edit_singleline(&mut name);
+                            ui.horizontal(|ui| {
+                                if action_button(ui, "Save").clicked() && !name.trim().is_empty() {
+                                    let preset = capture_preset(&params, name.trim());
+                                    let msg = match crate::presets::save_user_preset(&preset) {
+                                        Ok(_) => format!("Saved preset '{}' to Documents/Mastering Reality/Presets.", preset.name),
+                                        Err(e) => format!("Save failed: {e}"),
+                                    };
+                                    if let Ok(mut s) = shared.lock() { s.status = msg; }
+                                    // Refresh list + select the new preset.
+                                    let mut v = crate::presets::factory_presets();
+                                    v.extend(crate::presets::list_user_presets());
+                                    ctx.data_mut(|d| {
+                                        d.insert_temp(egui::Id::new("mr_presets"), v);
+                                        d.insert_temp(egui::Id::new("mr_preset_current"), preset.name.clone());
+                                        d.insert_temp(egui::Id::new("mr_preset_save_open"), false);
+                                    });
+                                }
+                                if action_button(ui, "Cancel").clicked() {
+                                    ctx.data_mut(|d| d.insert_temp(
+                                        egui::Id::new("mr_preset_save_open"), false));
+                                }
+                            });
+                        });
+                    ctx.data_mut(|d| d.insert_temp(name_id, name));
+                }
+
                 if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("mr_manual_open"))).unwrap_or(false) {
                     // Manual replaces the main area (no scrolling).
                     section_at(ui, rect(lay.manual),
-                        "📖 Manual — how to use Mastering Reality", |ui| {
+                        "Manual — how to use Mastering Reality", |ui| {
                         ui.columns(2, |cols| {
                             for (i, (head, body)) in MANUAL.iter().enumerate() {
                                 let ui = &mut cols[i % 2];
@@ -627,7 +808,7 @@ pub fn create(
 
                 // ---- Meter bridge (158) ----
                 section_at(ui, rect(lay.bridge),
-                    "🛰 Loudness — Spotify / DistroKid", |ui| {
+                    "Loudness — Spotify / DistroKid", |ui| {
                     ui.horizontal_top(|ui| {
                         cell(ui, 130.0, 104.0, |ui| {
                             ui.label(egui::RichText::new(
@@ -701,7 +882,7 @@ pub fn create(
 
                 // LEFT: reference match (full height)
                 section_at(ui, rect(lay.left),
-                    "🌌 Reference curve match", |ui| {
+                    "01 · Reference Match", |ui| {
                     ui.horizontal(|ui| {
                         if action_button(ui, "Load reference…").clicked() {
                             let shared2 = shared.clone();
@@ -774,7 +955,7 @@ pub fn create(
 
                 // MIDDLE: multiband 330 + glue 302
                 section_at(ui, rect(lay.mid_top),
-                    "🪐 Multiband compressor", |ui| {
+                    "02 · Multiband Compressor", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.mb_on, "");
                         if action_button(ui, "Auto suggest").clicked() {
@@ -838,7 +1019,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.mid_bottom),
-                    "🌠 Glue bus + soft clip", |ui| {
+                    "03 · Glue + Soft Clip", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.bus_on, "Glue compressor");
                         if action_button(ui, "Auto suggest").clicked() {
@@ -885,7 +1066,7 @@ pub fn create(
 
                 // RIGHT: front end 254 + room 170 + app 200
                 section_at(ui, rect(lay.right_top),
-                    "☄ Front end", |ui| {
+                    "04 · Front End", |ui| {
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(egui::vec2(78.0, 96.0),
                             egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -910,7 +1091,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.right_mid),
-                    "🔭 Room corrector — MONITOR ONLY", |ui| {
+                    "05 · Room Corrector — Monitor Only", |ui| {
                     ui.horizontal(|ui| {
                         let on = params.room_on.value();
                         let (rect, response) = ui.allocate_exact_size(
@@ -962,7 +1143,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.right_bottom),
-                    "🚀 App", |ui| {
+                    "App", |ui| {
                     if standalone {
                         if !update_status.is_empty() {
                             ui.label(egui::RichText::new(&update_status).color(CYAN).size(11.0));

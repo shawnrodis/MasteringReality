@@ -7,6 +7,7 @@ mod analysis;
 mod dsp;
 mod editor;
 mod layout;
+mod presets;
 mod loudness;
 mod updater;
 
