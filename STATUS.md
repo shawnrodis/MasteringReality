@@ -8,3 +8,4 @@
 - 21:24 EST — CI success with final chain. Installer verified: PE32 NSIS, 5,347,269 bytes; standalone + VST3 PE32+ x86-64. Publishing v0.1.0.
 - 21:24 EST — v0.1.0 PUBLISHED. Release asset download-back verified (PE32 NSIS, 5,347,269 bytes). Awaiting Shawn DAW test.
 - 16:57 EST — v0.2.0 UI redesign started: custom knobs, vertical EQ faders, room on/off button only, high-end layout.
+- 17:05 EST — v0.2.0 two-column build CI green; applying Shawn's mockup: three columns, curve graph, metallic knobs, glowing room power button.

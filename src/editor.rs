@@ -101,10 +101,25 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str
         painter.circle_filled(center, radius, egui::Color32::from_rgb(10, 12, 30));
         painter.circle_stroke(center, radius - 0.5,
             egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.55)));
-        painter.circle_filled(center, radius * 0.78, egui::Color32::from_rgb(30, 34, 72));
+        // Metallic body: dark gunmetal with a brushed highlight sweep.
+        painter.circle_filled(center, radius * 0.78, egui::Color32::from_rgb(22, 24, 44));
+        painter.circle_stroke(center, radius * 0.78,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 128, 190)));
         painter.circle_filled(
-            center - egui::vec2(radius * 0.18, radius * 0.22),
-            radius * 0.55, egui::Color32::from_rgb(44, 50, 102).gamma_multiply(0.8));
+            center - egui::vec2(radius * 0.20, radius * 0.26),
+            radius * 0.50, egui::Color32::from_rgb(86, 94, 150).gamma_multiply(0.55));
+        painter.circle_filled(
+            center + egui::vec2(radius * 0.24, radius * 0.30),
+            radius * 0.42, egui::Color32::from_rgb(8, 10, 26).gamma_multiply(0.7));
+        // Tick marks around the dial.
+        for i in 0..=10 {
+            let a = std::f32::consts::FRAC_PI_4 * 3.0
+                + std::f32::consts::FRAC_PI_2 * 3.0 * i as f32 / 10.0;
+            let dir = egui::vec2(a.cos(), a.sin());
+            painter.line_segment(
+                [center + dir * (radius + 2.0), center + dir * (radius + 5.0)],
+                egui::Stroke::new(1.0, MUTED.gamma_multiply(0.65)));
+        }
         // Value arc: -225°..45° sweep (270°), starting bottom-left.
         let start = std::f32::consts::FRAC_PI_4 * 3.0; // 135° in screen coords (y down)
         let sweep = std::f32::consts::FRAC_PI_2 * 3.0; // 270°
@@ -276,6 +291,76 @@ fn gr_meter(ui: &mut egui::Ui, gr_db: f32, width: f32) {
     }
 }
 
+/// Reference vs your-track curve graph (log frequency, dB).
+fn curve_graph(ui: &mut egui::Ui, input: &[f32; EQ_BANDS],
+               reference: Option<&[f32; EQ_BANDS]>, auto: &[f32; EQ_BANDS]) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 150.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(9, 11, 30));
+    painter.rect_stroke(rect, 8.0,
+        egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+    let x_of = |f: f32| {
+        let t = (f.ln() - 40f32.ln()) / (16000f32.ln() - 40f32.ln());
+        rect.left() + 8.0 + t.clamp(0.0, 1.0) * (rect.width() - 16.0)
+    };
+    let y_of = |db: f32| {
+        let t = ((db + 18.0) / 24.0).clamp(0.0, 1.0);
+        rect.bottom() - 14.0 - t * (rect.height() - 28.0)
+    };
+    // Grid.
+    for f in [50.0f32, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
+        let x = x_of(f);
+        painter.line_segment([egui::pos2(x, rect.top() + 6.0),
+                              egui::pos2(x, rect.bottom() - 14.0)],
+            egui::Stroke::new(1.0, TRACK.gamma_multiply(0.55)));
+        painter.text(egui::pos2(x, rect.bottom() - 7.0), egui::Align2::CENTER_CENTER,
+            if f >= 1000.0 { format!("{}k", f / 1000.0) } else { format!("{f:.0}") },
+            egui::FontId::proportional(8.5), MUTED);
+    }
+    for db in [-12.0f32, -6.0, 0.0, 6.0] {
+        let y = y_of(db);
+        painter.line_segment([egui::pos2(rect.left() + 8.0, y),
+                              egui::pos2(rect.right() - 8.0, y)],
+            egui::Stroke::new(1.0, TRACK.gamma_multiply(0.55)));
+    }
+    let draw_curve = |curve: &[f32; EQ_BANDS], color: egui::Color32, fill: bool| {
+        let pts: Vec<egui::Pos2> = (0..EQ_BANDS)
+            .map(|i| egui::pos2(x_of(EQ_FREQS[i]), y_of(curve[i]))).collect();
+        if fill {
+            for w in pts.windows(2) {
+                let quad = vec![w[0], w[1],
+                    egui::pos2(w[1].x, rect.bottom() - 14.0),
+                    egui::pos2(w[0].x, rect.bottom() - 14.0)];
+                painter.add(egui::Shape::convex_polygon(
+                    quad, color.gamma_multiply(0.13), egui::Stroke::NONE));
+            }
+        }
+        for w in pts.windows(2) {
+            painter.line_segment([w[0], w[1]], egui::Stroke::new(2.0, color));
+        }
+        for pt in &pts {
+            painter.circle_filled(*pt, 3.0, color);
+            painter.circle_stroke(*pt, 3.0, egui::Stroke::new(1.0, STAR));
+        }
+    };
+    if let Some(r) = reference {
+        draw_curve(r, CYAN, true);
+    }
+    draw_curve(input, VIOLET, true);
+    // Auto correction as a dashed-ish pink overlay (offset from input).
+    let corrected: [f32; EQ_BANDS] = std::array::from_fn(|i| input[i] + auto[i]);
+    if auto.iter().any(|v| v.abs() > 0.05) {
+        draw_curve(&corrected, PINK, false);
+    }
+    painter.text(egui::pos2(rect.left() + 12.0, rect.top() + 12.0),
+        egui::Align2::LEFT_CENTER, "— Reference",
+        egui::FontId::proportional(10.0), CYAN);
+    painter.text(egui::pos2(rect.left() + 12.0, rect.top() + 26.0),
+        egui::Align2::LEFT_CENTER, "— Your track",
+        egui::FontId::proportional(10.0), VIOLET);
+}
+
 fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(
         egui::RichText::new(text).color(STAR).size(11.5))
@@ -425,7 +510,7 @@ pub fn create(
                     });
 
                     // ---- Two columns ----
-                    ui.columns(2, |cols| {
+                    ui.columns(3, |cols| {
                         // LEFT: reference match + front end + room
                         let ui = &mut cols[0];
                         section(ui, "🌌 Reference curve match", |ui| {
@@ -490,8 +575,11 @@ pub fn create(
                                     .color(MUTED).size(11.0));
                             }
                             ui.add_space(4.0);
+                            curve_graph(ui, &input_curve,
+                                reference.as_ref().map(|(_, c, _)| c), &auto_eq);
+                            ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                knob(ui, setter, &params.eq_amount, "Amount", 64.0);
+                                knob(ui, setter, &params.eq_amount, "Amount", 76.0);
                                 ui.separator();
                                 let eq_params = [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
                                                  &params.eq5, &params.eq6, &params.eq7, &params.eq8];
@@ -504,6 +592,7 @@ pub fn create(
                                 .color(MUTED).size(9.5));
                         });
 
+                        let ui = &mut cols[2];
                         section(ui, "☄ Front end", |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
@@ -527,21 +616,44 @@ pub fn create(
                             ui.horizontal(|ui| {
                                 let on = params.room_on.value();
                                 let (rect, response) = ui.allocate_exact_size(
-                                    egui::vec2(120.0, 44.0), egui::Sense::click());
+                                    egui::vec2(84.0, 84.0), egui::Sense::click());
                                 if response.clicked() {
                                     setter.begin_set_parameter(&params.room_on);
                                     setter.set_parameter(&params.room_on, !on);
                                     setter.end_set_parameter(&params.room_on);
                                 }
                                 let painter = ui.painter();
-                                painter.rect_filled(rect, 10.0,
-                                    if on { NEBULA } else { TRACK });
-                                painter.rect_stroke(rect, 10.0,
-                                    egui::Stroke::new(1.0, VIOLET.gamma_multiply(0.7)),
-                                    egui::StrokeKind::Inside);
-                                painter.text(rect.center(), egui::Align2::CENTER_CENTER,
-                                    if on { "ON" } else { "OFF" },
-                                    egui::FontId::proportional(18.0), STAR);
+                                let c = rect.center();
+                                if on {
+                                    for i in 0..4 {
+                                        painter.circle_filled(c, 40.0 - i as f32 * 3.0,
+                                            NEBULA.gamma_multiply(0.10));
+                                    }
+                                }
+                                painter.circle_filled(c, 32.0,
+                                    egui::Color32::from_rgb(18, 20, 46));
+                                painter.circle_stroke(c, 32.0, egui::Stroke::new(2.5,
+                                    if on { VIOLET } else { MUTED.gamma_multiply(0.6) }));
+                                // Power symbol: arc + stem.
+                                let col = if on { STAR } else { MUTED };
+                                for i in 0..24 {
+                                    let a0 = -std::f32::consts::FRAC_PI_2 + 0.6
+                                        + (std::f32::consts::TAU - 1.2) * i as f32 / 24.0;
+                                    let a1 = -std::f32::consts::FRAC_PI_2 + 0.6
+                                        + (std::f32::consts::TAU - 1.2) * (i + 1) as f32 / 24.0;
+                                    painter.line_segment(
+                                        [c + egui::vec2(a0.cos(), a0.sin()) * 15.0,
+                                         c + egui::vec2(a1.cos(), a1.sin()) * 15.0],
+                                        egui::Stroke::new(3.0, col));
+                                }
+                                painter.line_segment(
+                                    [c + egui::vec2(0.0, -20.0), c + egui::vec2(0.0, -4.0)],
+                                    egui::Stroke::new(3.0, col));
+                                painter.text(egui::pos2(c.x, rect.bottom() - 2.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    if on { "● ENGAGED" } else { "OFF" },
+                                    egui::FontId::proportional(10.0),
+                                    if on { VIOLET } else { MUTED });
                                 ui.vertical(|ui| {
                                     ui.label(egui::RichText::new(
                                         "Corrects your room while you mix/master.")
@@ -553,7 +665,7 @@ pub fn create(
                             });
                         });
 
-                        // RIGHT: multiband + glue/clip + app
+                        // MIDDLE: multiband + glue/clip; app under room (right)
                         let ui = &mut cols[1];
                         section(ui, "🪐 Multiband compressor", |ui| {
                             ui.horizontal(|ui| {
@@ -633,6 +745,7 @@ pub fn create(
                             });
                         });
 
+                        let ui = &mut cols[2];
                         if standalone {
                             section(ui, "🚀 App", |ui| {
                                 if !update_status.is_empty() {
