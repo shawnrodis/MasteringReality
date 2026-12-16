@@ -38,7 +38,7 @@ first run ("More info" -> "Run anyway").
 
 ## v0.2.1
 
-Layout fix: fixed pixel-budget editor (1380x900), everything visible at once, no scrolling, no overlap. v0.2.0 overflowed in the DAW.
+Layout fix: fixed pixel-budget editor (1380x900), everything visible at once, no scrolling, no overlap. v0.2.0 overflowed in the DAW. Compressor Auto suggest is now reference-aware: with a reference loaded, multiband/glue suggestions move your band dynamics toward the reference's (gentle, capped, fine-tunable); without one, behavior is unchanged.
 
 ## v0.2.0
 

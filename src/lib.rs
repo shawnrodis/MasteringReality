@@ -28,6 +28,8 @@ pub struct Shared {
     pub mb_gr: [f32; 4],
     pub input_curve: [f32; EQ_BANDS],
     pub input_analyzed: bool,
+    /// Per-multiband input dynamics (rms_db, peak_db), published live.
+    pub input_band_dynamics: [(f32, f32); 4],
     pub reference: Option<Arc<ReferenceInfo>>,
     pub auto_eq: [f32; EQ_BANDS],
     pub status: String,
@@ -412,6 +414,10 @@ impl Plugin for MasteringReality {
             s.limiter_gr = self.limiter.gr_db;
             s.bus_gr = self.bus_comp.gr_db;
             for i in 0..4 { s.mb_gr[i] = self.mb_comp[i].gr_db; }
+            for i in 0..4 {
+                let st = &self.mb_stats[i];
+                s.input_band_dynamics[i] = (st.rms_db, st.peak_db);
+            }
             if self.spectrum.frames > 4 {
                 s.input_curve = self.spectrum.normalized();
                 s.input_analyzed = true;

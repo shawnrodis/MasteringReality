@@ -2,7 +2,7 @@
 //! vertical EQ faders, meter bridge, designed two-column layout.
 //! Deep-space dark, starfield, nebula purple/violet accents.
 
-use crate::analysis::{load_reference, suggest_comp, suggest_eq, EQ_BANDS, EQ_FREQS};
+use crate::analysis::{load_reference, suggest_comp, suggest_comp_ref, suggest_eq, BandStats, EQ_BANDS, EQ_FREQS};
 use crate::{updater, MasteringParams, Shared, VERSION};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui};
@@ -474,7 +474,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Hit Auto Match EQ, then set Amount and fine-tune the band faders.\n4. Multiband + Glue: hit Auto suggest, then fine-tune the knobs. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Hit Auto Loudness: gain is set to hit -14 LUFS integrated (Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP.\n7. A/B against the reference (level-matched) to check your work."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Hit Auto Match EQ, then set Amount and fine-tune the band faders.\n4. Multiband + Glue: hit Auto suggest, then fine-tune the knobs. With a reference loaded, suggestions also move your dynamics toward the reference's. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Hit Auto Loudness: gain is set to hit -14 LUFS integrated (Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP.\n7. A/B against the reference (level-matched) to check your work."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Cyan curve is the reference, violet is your track, pink is your track after the auto correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -552,11 +552,12 @@ pub fn create(
                 (s.momentary, s.short_term, s.integrated, s.true_peak,
                  s.limiter_gr, s.bus_gr, s.mb_gr, s.input_curve,
                  s.input_analyzed,
-                 s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs)),
+                 s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs, r.band_dynamics, r.true_peak_db)),
+                 s.input_band_dynamics,
                  s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone)
             };
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
-                 mb_gr, input_curve, analyzed, reference, auto_eq, status,
+                 mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
                  update_status, standalone) = snap;
 
             // Fixed pixel budget, window 1380x900, NO scrolling:
@@ -719,7 +720,7 @@ pub fn create(
                             });
                         }
                         if action_button(ui, "Auto match EQ").clicked() {
-                            if let Some((_, ref_curve, _)) = &reference {
+                            if let Some((_, ref_curve, _, _, _)) = &reference {
                                 if analyzed {
                                     let suggestion = suggest_eq(&input_curve, ref_curve);
                                     if let Ok(mut s) = shared.lock() {
@@ -735,7 +736,7 @@ pub fn create(
                         }
                         toggle(ui, setter, &params.ab_ref, "A/B (level-matched)");
                     });
-                    if let Some((name, _ref_curve, ref_lufs)) = &reference {
+                    if let Some((name, _ref_curve, ref_lufs, _, _)) = &reference {
                         ui.label(egui::RichText::new(format!(
                             "Reference: {name} · {ref_lufs:.1} LUFS"))
                             .color(CYAN).size(11.0));
@@ -746,7 +747,7 @@ pub fn create(
                     }
                     ui.add_space(4.0);
                     curve_graph(ui, &input_curve,
-                        reference.as_ref().map(|(_, c, _)| c), &auto_eq, 210.0);
+                        reference.as_ref().map(|(_, c, _, _, _)| c), &auto_eq, 210.0);
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
                         knob(ui, setter, &params.eq_amount, "Amount", 84.0);
@@ -777,10 +778,21 @@ pub fn create(
                             let ratio_params = [&params.mb1_ratio, &params.mb2_ratio,
                                                 &params.mb3_ratio, &params.mb4_ratio];
                             for band in 0..4 {
-                                let mut stats = crate::analysis::BandStats::default();
-                                stats.peak_db = -6.0 + pairs[band].0.max(pairs[band].1);
-                                stats.rms_db = stats.peak_db - 12.0;
-                                let (thr, ratio, _, _) = suggest_comp(&stats, band);
+                                // Real measured band dynamics once analyzed;
+                                // curve-based estimate before that.
+                                let mut stats = BandStats::default();
+                                if analyzed && input_dyn[band].0 > -69.0 {
+                                    stats.rms_db = input_dyn[band].0;
+                                    stats.peak_db = input_dyn[band].1;
+                                } else {
+                                    stats.peak_db = -6.0 + pairs[band].0.max(pairs[band].1);
+                                    stats.rms_db = stats.peak_db - 12.0;
+                                }
+                                let (thr, ratio, _, _) = match &reference {
+                                    Some((_, _, _, ref_dyn, _)) =>
+                                        suggest_comp_ref(&stats, ref_dyn[band], band),
+                                    None => suggest_comp(&stats, band),
+                                };
                                 setter.begin_set_parameter(thr_params[band]);
                                 setter.set_parameter(thr_params[band], thr);
                                 setter.end_set_parameter(thr_params[band]);
@@ -789,7 +801,11 @@ pub fn create(
                                 setter.end_set_parameter(ratio_params[band]);
                             }
                             if let Ok(mut s) = shared.lock() {
-                                s.status = "Multiband settings suggested. Fine-tune below.".into();
+                                s.status = if reference.is_some() {
+                                            "Multiband suggested toward the reference dynamics. Fine-tune below.".into()
+                                        } else {
+                                            "Multiband settings suggested. Fine-tune below.".into()
+                                        };
                             }
                         }
                     });
@@ -818,12 +834,22 @@ pub fn create(
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.bus_on, "Glue compressor");
                         if action_button(ui, "Auto suggest").clicked() {
-                            let thr = (integrated + 2.0).clamp(-40.0, -6.0);
+                            // Reference-aware: nudge by crest-factor difference
+                            // (true peak minus integrated) vs the reference.
+                            let (thr, ratio) = match &reference {
+                                Some((_, _, ref_lufs, _, ref_peak)) if integrated > -60.0 => {
+                                    let diff = ((true_peak - integrated)
+                                        - (ref_peak - ref_lufs)).clamp(-8.0, 8.0);
+                                    (((integrated + 2.0) - diff * 0.4).clamp(-40.0, -6.0),
+                                     (2.0 + diff * 0.12).clamp(1.2, 4.5))
+                                }
+                                _ => ((integrated + 2.0).clamp(-40.0, -6.0), 2.0),
+                            };
                             setter.begin_set_parameter(&params.bus_thr);
                             setter.set_parameter(&params.bus_thr, thr);
                             setter.end_set_parameter(&params.bus_thr);
                             setter.begin_set_parameter(&params.bus_ratio);
-                            setter.set_parameter(&params.bus_ratio, 2.0);
+                            setter.set_parameter(&params.bus_ratio, ratio);
                             setter.end_set_parameter(&params.bus_ratio);
                         }
                     });

@@ -105,6 +105,9 @@ pub struct ReferenceInfo {
     pub name: String,
     pub curve: [f32; EQ_BANDS],
     pub integrated_lufs: f32,
+    /// Per-multiband dynamics (rms_db, peak_db) at crossovers 120/800/4000.
+    pub band_dynamics: [(f32, f32); 4],
+    pub true_peak_db: f32,
     pub samples: Arc<Vec<[f32; 2]>>,
     pub sample_rate: f32,
 }
@@ -165,7 +168,40 @@ pub fn load_reference(path: &std::path::Path) -> Result<ReferenceInfo, String> {
         spec.push(0.5 * (frame[0] + frame[1]), sr);
         loud.process(*frame);
     }
+    // Per-band dynamics through the same crossovers as the multiband.
+    let band_dynamics = {
+        use crate::dsp::Biquad;
+        let cross = [120.0f32, 800.0, 4000.0];
+        let mut lp = [Biquad::new(), Biquad::new(), Biquad::new()];
+        let mut hp = [Biquad::new(), Biquad::new(), Biquad::new()];
+        for i in 0..3 {
+            lp[i].lowpass(sr, cross[i], 0.707);
+            hp[i].highpass(sr, cross[i], 0.707);
+        }
+        let mut stats = [BandStats::default(); 4];
+        for frame in &samples {
+            let mono = 0.5 * (frame[0] + frame[1]);
+            let low = lp[0].process(mono);
+            let rest1 = hp[0].process(mono);
+            let lowmid = lp[1].process(rest1);
+            let rest2 = hp[1].process(rest1);
+            let highmid = lp[2].process(rest2);
+            let high = hp[2].process(rest2);
+            for (i, v) in [low, lowmid, highmid, high].iter().enumerate() {
+                stats[i].push(*v);
+            }
+        }
+        std::array::from_fn(|i| {
+            let st = &stats[i];
+            let rms = if st.count > 0 {
+                (10.0 * (st.sum_sq / st.count as f64 + 1e-12).log10()) as f32
+            } else { -70.0 };
+            (rms, st.peak_db)
+        })
+    };
     Ok(ReferenceInfo {
+        band_dynamics,
+        true_peak_db: loud.true_peak_db,
         name: path.file_name().map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "reference".into()),
         curve: spec.normalized(),
@@ -219,4 +255,20 @@ pub fn suggest_comp(stats: &BandStats, band: usize) -> (f32, f32, f32, f32) {
         _ => (3.0, 100.0),    // high: faster
     };
     (threshold, ratio, attack, release)
+}
+
+/// Reference-aware suggestion: start from the user's own dynamics, then
+/// nudge threshold/ratio so the band's crest factor moves toward the
+/// reference's. Gentle and capped; still fine-tunable after.
+pub fn suggest_comp_ref(user: &BandStats, reference: (f32, f32), band: usize)
+    -> (f32, f32, f32, f32)
+{
+    let (thr, ratio, attack, release) = suggest_comp(user, band);
+    let user_crest = user.peak_db - user.rms_db;
+    let ref_crest = reference.1 - reference.0;
+    let diff = (user_crest - ref_crest).clamp(-8.0, 8.0);
+    // User more dynamic than reference -> compress a bit more, and vice versa.
+    let thr = (thr - diff * 0.4).clamp(-40.0, -3.0);
+    let ratio = (ratio + diff * 0.12).clamp(1.2, 4.5);
+    (thr, ratio, attack, release)
 }

@@ -12,3 +12,4 @@
 - 17:08 EST — Shawn loves the mockup live displays; added GR strip with peak-hold in bridge, live front-end response curve, in-plugin Manual panel + README manual, 33ms repaint.
 - 17:13 EST — v0.2.0 PUBLISHED. Installer 5,300,550 B PE32 NSIS, download-back verified. Awaiting Shawn screenshot/DAW test.
 - 17:27 EST — v0.2.0 layout BROKEN in Shawn's DAW (overflow/overlap, 'Unusable'); he wants no scrolling. Root cause: bridge + column content wider than window, egui doesn't clip. v0.2.1: fixed 1380x900 pixel-budget layout, exact rects, ScrollArea removed.
+- 17:30 EST — Shawn approved reference-aware compressor auto-suggest folded into v0.2.1: reference per-band dynamics (120/800/4000 crossovers) + crest-factor nudges, capped; no-reference behavior unchanged. Manual updated.
