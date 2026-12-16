@@ -1,7 +1,6 @@
 # Mastering Reality
 
-All-in-one mastering plugin (VST3 + standalone), space-themed, named as a
-nod to the band Reality Shift. Built to replace a whole mastering chain
+All-in-one mastering plugin (VST3 + standalone), charcoal hardware-console look with a quiet space nod, named for the band Reality Shift. Built to replace a whole mastering chain
 with one window — and to auto-dial the settings, leaving the fine-tuning
 to you.
 
@@ -88,3 +87,20 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
   Reinstall / patch.
 - **Knobs**: drag vertically, Shift for fine, double-click resets.
   The same manual is in the plugin (? Manual button).
+
+- **Presets for all major genres** — header browser (prev/next,
+  genre-grouped dropdown, save/delete). Factory library: Default/Flat,
+  Spotify Ready, Metal + subgenres (Progressive, Slam, Deathcore,
+  Death Metal, Technical Death Metal, Thrash, Black Metal, Doom/Sludge,
+  Metalcore, Djent, Groove, Power, Symphonic, Nu Metal), Hardcore,
+  Rock, Pop, Hip-Hop, EDM/Electronic, Country, Jazz, Classical,
+  Acoustic/Folk, R&B/Soul, Punk, Indie, Cinematic/Orchestral,
+  Podcast/Spoken Word. User presets are JSON files in
+  `Documents/Mastering Reality/Presets` and capture every parameter
+  (room corrector included). Preset = starting point; reference =
+  target: Auto Match overrides preset EQ (Amount blends), Auto Suggest
+  nudges compression from the preset. Loading a reference alone
+  changes nothing.
+- **Advisor (optional)** — local Ollama panel (localhost:11434, model
+  selectable/persisted). Off by default, contacts Ollama only when you
+  ask, never changes parameters. Unreachable Ollama just says so.

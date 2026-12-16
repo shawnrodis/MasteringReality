@@ -37,6 +37,9 @@ pub struct Shared {
     pub reset_analysis: bool,
     pub update_status: String,
     pub standalone: bool,
+    /// Ollama advisor (optional, off by default): answer text + busy.
+    pub advisor_answer: String,
+    pub advisor_busy: bool,
 }
 
 impl Default for Shared {
@@ -49,6 +52,7 @@ impl Default for Shared {
             input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
             reset_analysis: false, update_status: String::new(), standalone: false,
+            advisor_answer: String::new(), advisor_busy: false,
         }
     }
 }

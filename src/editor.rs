@@ -480,6 +480,8 @@ const MANUAL: &[(&str, &str)] = &[
     ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. Auto suggest gets you close; knobs are yours after."),
     ("Room Corrector", "One button. Corrects your room (120 Hz notch) while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce."),
     ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
+    ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Auto Match overrides the preset's EQ band gains (Amount blends how much). Auto Suggest nudges compressor settings from wherever the preset put them. Nothing changes unless you press those buttons."),
+    ("Advisor (optional)", "The Advisor panel talks to a local Ollama (localhost:11434) only when you open it and ask — off by default, no polling, no startup cost. It reads the measurements and suggests tweaks in plain language; it never changes parameters itself. If Ollama isn't running it just says so; everything else works without it."),
     ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
@@ -675,6 +677,12 @@ pub fn create(
                             .color(STAR).strong().size(21.0));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
                             .color(CYAN).size(12.0));
+                        let advisor_id = egui::Id::new("mr_advisor_open");
+                        let mut advisor_open = ctx.data(|d| d.get_temp::<bool>(advisor_id)).unwrap_or(false);
+                        if action_button(ui, if advisor_open { "✕ Advisor" } else { "Advisor" }).clicked() {
+                            advisor_open = !advisor_open;
+                            ctx.data_mut(|d| d.insert_temp(advisor_id, advisor_open));
+                        }
                         let manual_id = egui::Id::new("mr_manual_open");
                         let mut manual_open = ctx.data(|d| d.get_temp::<bool>(manual_id)).unwrap_or(false);
                         if action_button(ui, if manual_open { "✕ Manual" } else { "? Manual" }).clicked() {
@@ -785,6 +793,105 @@ pub fn create(
                             });
                         });
                     ctx.data_mut(|d| d.insert_temp(name_id, name));
+                }
+
+                if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("mr_advisor_open"))).unwrap_or(false) {
+                    // Optional Ollama advisor overlay. Contacts Ollama
+                    // ONLY when Ask is pressed; zero impact otherwise.
+                    section_at(ui, rect(lay.manual),
+                        "Advisor — local Ollama (optional)", |ui| {
+                        let model_id = egui::Id::new("mr_advisor_model");
+                        let mut model = ctx.data(|d| d.get_temp::<String>(model_id))
+                            .unwrap_or_else(|| {
+                                std::fs::read_to_string(crate::presets::user_preset_dir()
+                                    .parent().unwrap().join("advisor-model.txt"))
+                                    .map(|t| t.trim().to_string())
+                                    .unwrap_or_else(|_| "llama3.1".to_string())
+                            });
+                        let q_id = egui::Id::new("mr_advisor_question");
+                        let mut question = ctx.data(|d| d.get_temp::<String>(q_id)).unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Model:").color(MUTED).size(11.0));
+                            ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(&mut model));
+                            ui.label(egui::RichText::new(
+                                "Local Ollama at localhost:11434. Advisor only advises — it never changes settings.")
+                                .color(MUTED).size(11.0));
+                        });
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Your question (or leave blank for a general read):")
+                            .color(MUTED).size(11.0));
+                        ui.add_sized([900.0, 60.0],
+                            egui::TextEdit::multiline(&mut question).hint_text(
+                                "e.g. Why does the low end feel boomy? What should I tweak first?"));
+                        ui.add_space(6.0);
+                        let (busy, answer) = {
+                            let sh = shared.lock().unwrap();
+                            (sh.advisor_busy, sh.advisor_answer.clone())
+                        };
+                        if ui.add_enabled(!busy, egui::Button::new(
+                                if busy { "Asking…" } else { "Ask advisor" })).clicked() {
+                            // Persist model choice.
+                            let dir = crate::presets::user_preset_dir();
+                            if let Some(parent) = dir.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                                let _ = std::fs::write(parent.join("advisor-model.txt"), &model);
+                            }
+                            let preset_name = ctx.data(|d| d.get_temp::<String>(
+                                egui::Id::new("mr_preset_current")))
+                                .unwrap_or_else(|| "Default / Flat".into());
+                            let settings: Vec<String> = float_params(&params).iter()
+                                .map(|(id, p)| format!("{id}={:.2}", p.value())).collect();
+                            let curve_diff: Vec<String> = match &reference {
+                                Some((_, rc, _, _, _)) => (0..EQ_BANDS)
+                                    .map(|i| format!("{:.0}Hz:{:+.1}dB", EQ_FREQS[i], input_curve[i] - rc[i]))
+                                    .collect(),
+                                None => vec!["no reference loaded".into()],
+                            };
+                            let prompt = format!(
+                                "You are a mastering advisor inside the Mastering Reality plugin.                                  Explain in plain language and suggest concrete tweaks. Do not claim you changed anything.\n                                 Preset: {preset_name}. Reference: {}.\n                                 Integrated {integrated:.1} LUFS (target {:.1}), true peak {true_peak:.1} dBTP,                                  limiter GR {lim_gr:.1} dB, glue GR {bus_gr:.1} dB, multiband GR {:?}.\n                                 Curve difference vs reference per band: {}.\n                                 Current settings: {}.\nQuestion: {}",
+                                reference.as_ref().map(|(n, _, _, _, _)| n.as_str()).unwrap_or("none"),
+                                params.target_lufs.value(), mb_gr,
+                                curve_diff.join(", "), settings.join(", "),
+                                if question.trim().is_empty() { "Give a general read of this master and the top tweaks." } else { question.trim() });
+                            if let Ok(mut sh) = shared.lock() {
+                                sh.advisor_busy = true;
+                                sh.advisor_answer = "Asking local Ollama…".into();
+                            }
+                            let shared2 = shared.clone();
+                            let model2 = model.clone();
+                            std::thread::spawn(move || {
+                                let answer = match ureq::post("http://localhost:11434/api/generate")
+                                    .timeout(std::time::Duration::from_secs(120))
+                                    .send_json(serde_json::json!({
+                                        "model": model2, "prompt": prompt, "stream": false }))
+                                {
+                                    Ok(resp) => resp.into_json::<serde_json::Value>()
+                                        .ok()
+                                        .and_then(|v| v.get("response")
+                                            .and_then(|r| r.as_str()).map(|t| t.to_string()))
+                                        .unwrap_or_else(|| "Ollama replied without text.".into()),
+                                    Err(_) => "Ollama not reachable at localhost:11434 — advisor is optional, everything else works.".into(),
+                                };
+                                if let Ok(mut sh) = shared2.lock() {
+                                    sh.advisor_answer = answer;
+                                    sh.advisor_busy = false;
+                                }
+                            });
+                        }
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                            ui.label(egui::RichText::new(if answer.is_empty() {
+                                    "Ask a question and the advisor will read the measurements and suggest tweaks."
+                                } else { &answer })
+                                .color(STAR).size(13.0));
+                        });
+                        ctx.data_mut(|d| {
+                            d.insert_temp(model_id, model);
+                            d.insert_temp(q_id, question);
+                        });
+                    });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                    return;
                 }
 
                 if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("mr_manual_open"))).unwrap_or(false) {
@@ -915,7 +1022,7 @@ pub fn create(
                                     let suggestion = suggest_eq(&input_curve, ref_curve);
                                     if let Ok(mut s) = shared.lock() {
                                         s.auto_eq = suggestion;
-                                        s.status = "Auto EQ dialed in. Fine-tune per band below.".into();
+                                        s.status = "Reference match applied over preset EQ (Amount blends it). Fine-tune per band below.".into();
                                     }
                                 } else if let Ok(mut s) = shared.lock() {
                                     s.status = "Play your song through once first so it can be analyzed.".into();
