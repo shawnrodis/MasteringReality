@@ -36,6 +36,15 @@ the standalone app installs alongside it.
 GPL-3.0. Unsigned personal project — Windows SmartScreen may warn on
 first run ("More info" -> "Run anyway").
 
+## v0.2.2
+
+Layout patch: the editor now derives every section from the actual
+window size and auto-scales (zoom) to fit smaller windows/DAW scaling
+instead of overflowing — everything visible, no scrolling, at any
+window size. Layout math is unit-tested headlessly at several window
+sizes in CI. Silence now shows empty meters and "--" readouts instead
+of full pink bars at 0.0.
+
 ## v0.2.1
 
 Layout fix: fixed pixel-budget editor (1380x900), everything visible at once, no scrolling, no overlap. v0.2.0 overflowed in the DAW. Compressor Auto suggest is now reference-aware: with a reference loaded, multiband/glue suggestions move your band dynamics toward the reference's (gentle, capped, fine-tunable); without one, behavior is unchanged.

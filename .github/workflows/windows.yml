@@ -11,6 +11,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Layout tests (headless, multiple window sizes)
+        run: cargo test --lib layout
       - name: Build plugin + standalone
         run: |
           cargo build --release --lib

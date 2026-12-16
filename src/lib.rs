@@ -6,6 +6,7 @@
 mod analysis;
 mod dsp;
 mod editor;
+mod layout;
 mod loudness;
 mod updater;
 
@@ -17,7 +18,6 @@ use std::sync::{Arc, Mutex};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Default)]
 pub struct Shared {
     pub momentary: f32,
     pub short_term: f32,
@@ -36,6 +36,20 @@ pub struct Shared {
     pub reset_analysis: bool,
     pub update_status: String,
     pub standalone: bool,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        // Silence reads -70 (empty meters, "--" readouts), never 0.0.
+        Self {
+            momentary: -70.0, short_term: -70.0, integrated: -70.0,
+            true_peak: -70.0, limiter_gr: 0.0, bus_gr: 0.0,
+            mb_gr: [0.0; 4], input_curve: [0.0; EQ_BANDS],
+            input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
+            reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
+            reset_analysis: false, update_status: String::new(), standalone: false,
+        }
+    }
 }
 
 #[derive(Params)]

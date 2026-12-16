@@ -1,8 +1,9 @@
-//! Space-themed egui editor, v0.2.1 fixed-budget layout (no scrolling): custom rotary knobs,
+//! Space-themed egui editor, v0.2.2 runtime-scaled layout (no scrolling): custom rotary knobs,
 //! vertical EQ faders, meter bridge, designed two-column layout.
 //! Deep-space dark, starfield, nebula purple/violet accents.
 
 use crate::analysis::{load_reference, suggest_comp, suggest_comp_ref, suggest_eq, BandStats, EQ_BANDS, EQ_FREQS};
+use crate::layout;
 use crate::{updater, MasteringParams, Shared, VERSION};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui};
@@ -78,6 +79,7 @@ fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
 fn section_at(ui: &mut egui::Ui, rect: egui::Rect, title: &str,
               body: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_at_rect(rect, |ui| {
+        ui.set_clip_rect(rect);
         ui.set_min_size(rect.size());
         ui.set_max_size(rect.size());
         let frame = egui::Frame::none()
@@ -560,23 +562,32 @@ pub fn create(
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
                  update_status, standalone) = snap;
 
-            // Fixed pixel budget, window 1380x900, NO scrolling:
-            // header 36 + bridge 158 + main 640 + footer 22 + padding.
+            // Auto-scale: zoom so the 1380x900 design always fits the
+            // REAL window (standalone/DAW/DPI), instead of overflowing.
+            // Layout rects are then derived from the actual window size
+            // (layout::compute, unit-tested) — no assumed pixels, no
+            // scrolling, everything visible.
+            let screen = ctx.screen_rect();
+            let fit = (screen.width() / layout::DESIGN_W)
+                .min(screen.height() / layout::DESIGN_H);
+            let target_zoom = (ctx.zoom_factor() * fit).clamp(0.45, 1.6);
+            if (target_zoom - ctx.zoom_factor()).abs() > 0.005 {
+                ctx.set_zoom_factor(target_zoom);
+            }
             egui::CentralPanel::default()
-                .frame(egui::Frame::none().inner_margin(egui::Margin::same(10)))
+                .frame(egui::Frame::none())
                 .show(ctx, |ui| {
                 starfield(ui);
                 let full = ui.max_rect();
-                let x0 = full.left();
-                let y0 = full.top();
-                let w = full.width();
-                let rect = |x: f32, y: f32, rw: f32, rh: f32| {
-                    egui::Rect::from_min_size(egui::pos2(x0 + x, y0 + y), egui::vec2(rw, rh))
+                let lay = layout::compute(full.width(), full.height());
+                let rect = |r: layout::Rect| {
+                    egui::Rect::from_min_size(
+                        egui::pos2(full.left() + r.x, full.top() + r.y),
+                        egui::vec2(r.w, r.h))
                 };
-                debug_assert!(w >= 1300.0, "editor narrower than design: {w}");
 
                 // ---- Header (36) ----
-                ui.allocate_ui_at_rect(rect(0.0, 0.0, w, 36.0), |ui| {
+                ui.allocate_ui_at_rect(rect(lay.header), |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.label(egui::RichText::new("✦ MASTERING REALITY")
                             .color(STAR).strong().size(24.0));
@@ -598,7 +609,7 @@ pub fn create(
 
                 if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("mr_manual_open"))).unwrap_or(false) {
                     // Manual replaces the main area (no scrolling).
-                    section_at(ui, rect(0.0, 42.0, w, 820.0),
+                    section_at(ui, rect(lay.manual),
                         "📖 Manual — how to use Mastering Reality", |ui| {
                         ui.columns(2, |cols| {
                             for (i, (head, body)) in MANUAL.iter().enumerate() {
@@ -616,7 +627,7 @@ pub fn create(
                 }
 
                 // ---- Meter bridge (158) ----
-                section_at(ui, rect(0.0, 42.0, w, 158.0),
+                section_at(ui, rect(lay.bridge),
                     "🛰 Loudness — Spotify / DistroKid", |ui| {
                     ui.horizontal_top(|ui| {
                         ui.vertical_centered(|ui| {
@@ -627,20 +638,22 @@ pub fn create(
                                 .color(STAR).strong().size(40.0).monospace());
                             ui.label(egui::RichText::new("LUFS INTEGRATED")
                                 .color(MUTED).size(10.0));
-                            ui.label(egui::RichText::new(format!("True peak {true_peak:.1} dBTP"))
+                            ui.label(egui::RichText::new(
+                                if true_peak <= -69.0 { "True peak -- dBTP".to_string() }
+                                else { format!("True peak {true_peak:.1} dBTP") })
                                 .color(if true_peak > -1.0 { PINK } else { CYAN })
                                 .size(11.0).monospace());
                         });
                         ui.separator();
                         ui.vertical(|ui| {
                             meter(ui, "Integrated", integrated, -40.0, -6.0,
-                                  format!("{integrated:.1} LUFS"), 210.0);
+                                  if integrated <= -69.0 { "-- LUFS".into() } else { format!("{integrated:.1} LUFS") }, 210.0);
                             meter(ui, "Short-term", short_term, -40.0, -6.0,
-                                  format!("{short_term:.1} LUFS"), 210.0);
+                                  if short_term <= -69.0 { "-- LUFS".into() } else { format!("{short_term:.1} LUFS") }, 210.0);
                             meter(ui, "Momentary", momentary, -40.0, -6.0,
-                                  format!("{momentary:.1} LUFS"), 210.0);
+                                  if momentary <= -69.0 { "-- LUFS".into() } else { format!("{momentary:.1} LUFS") }, 210.0);
                             meter(ui, "True peak", true_peak, -12.0, 0.0,
-                                  format!("{true_peak:.1} dBTP"), 210.0);
+                                  if true_peak <= -69.0 { "-- dBTP".into() } else { format!("{true_peak:.1} dBTP") }, 210.0);
                             ui.horizontal(|ui| {
                                 ui.add_sized([74.0, 14.0], egui::Label::new(
                                     egui::RichText::new("Limiter GR").color(MUTED).size(10.5)));
@@ -688,10 +701,8 @@ pub fn create(
                     });
                 });
 
-                // ---- Main columns (640): 520 + 460 + 360, gaps 10 ----
-                let main_y = 208.0;
                 // LEFT: reference match (full height)
-                section_at(ui, rect(0.0, main_y, 520.0, 640.0),
+                section_at(ui, rect(lay.left),
                     "🌌 Reference curve match", |ui| {
                     ui.horizontal(|ui| {
                         if action_button(ui, "Load reference…").clicked() {
@@ -764,7 +775,7 @@ pub fn create(
                 });
 
                 // MIDDLE: multiband 330 + glue 302
-                section_at(ui, rect(530.0, main_y, 460.0, 330.0),
+                section_at(ui, rect(lay.mid_top),
                     "🪐 Multiband compressor", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.mb_on, "");
@@ -829,7 +840,7 @@ pub fn create(
                     });
                 });
 
-                section_at(ui, rect(530.0, main_y + 338.0, 460.0, 302.0),
+                section_at(ui, rect(lay.mid_bottom),
                     "🌠 Glue bus + soft clip", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.bus_on, "Glue compressor");
@@ -876,7 +887,7 @@ pub fn create(
                 });
 
                 // RIGHT: front end 254 + room 170 + app 200
-                section_at(ui, rect(1000.0, main_y, 360.0, 254.0),
+                section_at(ui, rect(lay.right_top),
                     "☄ Front end", |ui| {
                     ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
@@ -899,7 +910,7 @@ pub fn create(
                         params.lowpass_res.value());
                 });
 
-                section_at(ui, rect(1000.0, main_y + 262.0, 360.0, 170.0),
+                section_at(ui, rect(lay.right_mid),
                     "🔭 Room corrector — MONITOR ONLY", |ui| {
                     ui.horizontal(|ui| {
                         let on = params.room_on.value();
@@ -952,7 +963,7 @@ pub fn create(
                     });
                 });
 
-                section_at(ui, rect(1000.0, main_y + 440.0, 360.0, 200.0),
+                section_at(ui, rect(lay.right_bottom),
                     "🚀 App", |ui| {
                     if standalone {
                         if !update_status.is_empty() {
@@ -1003,7 +1014,7 @@ pub fn create(
                 });
 
                 // ---- Footer status (22) ----
-                ui.allocate_ui_at_rect(rect(0.0, 854.0, w, 22.0), |ui| {
+                ui.allocate_ui_at_rect(rect(lay.footer), |ui| {
                     if !status.is_empty() {
                         ui.label(egui::RichText::new(&status).color(CYAN).size(11.0));
                     }
