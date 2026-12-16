@@ -1,4 +1,4 @@
-//! Space-themed egui editor, v0.2.3 runtime-scaled layout (2K/4K) (no scrolling): custom rotary knobs,
+//! Space-themed egui editor, v0.2.2 runtime-scaled layout (2K/4K patched) (no scrolling): custom rotary knobs,
 //! vertical EQ faders, meter bridge, designed two-column layout.
 //! Deep-space dark, starfield, nebula purple/violet accents.
 
