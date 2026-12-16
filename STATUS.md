@@ -13,3 +13,4 @@
 - 17:13 EST — v0.2.0 PUBLISHED. Installer 5,300,550 B PE32 NSIS, download-back verified. Awaiting Shawn screenshot/DAW test.
 - 17:27 EST — v0.2.0 layout BROKEN in Shawn's DAW (overflow/overlap, 'Unusable'); he wants no scrolling. Root cause: bridge + column content wider than window, egui doesn't clip. v0.2.1: fixed 1380x900 pixel-budget layout, exact rects, ScrollArea removed.
 - 17:30 EST — Shawn approved reference-aware compressor auto-suggest folded into v0.2.1: reference per-band dynamics (120/800/4000 crossovers) + crest-factor nudges, capped; no-reference behavior unchanged. Manual updated.
+- 17:34 EST — v0.2.1 PUBLISHED (layout fix + reference-aware auto-suggest). CI green both commits; installer 5,289,449 B PE32 NSIS, download-back verified. Layout verified by construction only — Shawn screenshot is ground truth.
