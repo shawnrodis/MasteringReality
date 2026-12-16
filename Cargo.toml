@@ -1,0 +1,20 @@
+[package]
+name = "mastering_reality"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Mastering Reality - all-in-one mastering plugin: reference curve matching, multiband compression, soft clipping, true-peak limiting, LUFS auto-target, room correction"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", features = ["standalone"] }
+nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
+rustfft = "6.2"
+symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "pcm"] }
+rfd = "0.15"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
