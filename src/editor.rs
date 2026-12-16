@@ -270,6 +270,12 @@ pub fn create(
                             ui.label("Low-pass (GLow)");
                             ui.add(widgets::ParamSlider::for_param(&params.lowpass_freq, setter));
                         });
+                        ui.horizontal(|ui| {
+                            ui.label("Resonance");
+                            ui.add(widgets::ParamSlider::for_param(&params.lowpass_res, setter));
+                            ui.label("Gain");
+                            ui.add(widgets::ParamSlider::for_param(&params.lowpass_gain, setter));
+                        });
                     });
 
                     // ---- Multiband ----

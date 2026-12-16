@@ -48,6 +48,10 @@ pub struct MasteringParams {
     pub lowpass_freq: FloatParam,
     #[id = "lowpass_on"]
     pub lowpass_on: BoolParam,
+    #[id = "lowpass_res"]
+    pub lowpass_res: FloatParam,
+    #[id = "lowpass_gain"]
+    pub lowpass_gain: FloatParam,
     #[id = "eq_amount"]
     pub eq_amount: FloatParam,
     #[id = "eq1"] pub eq1: FloatParam,
@@ -103,6 +107,9 @@ impl Default for MasteringParams {
             // GLow replacement: low-pass, default open (his "All Pass" preset)
             lowpass_freq: hz_param("Low-pass freq", 20000.0, 1000.0, 22000.0),
             lowpass_on: BoolParam::new("Low-pass on", true),
+            // GLow controls: Gain, Cut Off, Resonance (gvst.uk)
+            lowpass_res: FloatParam::new("Low-pass resonance", 0.707, FloatRange::Linear { min: 0.5, max: 8.0 }),
+            lowpass_gain: db_param("Low-pass gain", 0.0, -12.0, 12.0),
             eq_amount: FloatParam::new("Match amount", 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_unit(" %")
                 .with_value_to_string(formatters::v2s_f32_percentage(0)),
@@ -212,7 +219,7 @@ impl MasteringReality {
         let p = &self.params;
         for b in &mut self.hpf.0 { b.highpass(sr, p.hpf_freq.value(), 0.707); }
         for stage in &mut self.lowpass {
-            for b in &mut stage.0 { b.lowpass(sr, p.lowpass_freq.value(), 0.707); }
+            for b in &mut stage.0 { b.lowpass(sr, p.lowpass_freq.value(), p.lowpass_res.value()); }
         }
         let fine = p.eq_gains();
         let (auto, amount) = {
@@ -348,6 +355,8 @@ impl Plugin for MasteringReality {
                 for stage in &mut self.lowpass {
                     for ch in 0..2 { x[ch] = stage.0[ch].process(x[ch]); }
                 }
+                let g = 10f32.powf(p.lowpass_gain.value() / 20.0);
+                x = [x[0] * g, x[1] * g];
             }
             for band in &mut self.eq {
                 for ch in 0..2 { x[ch] = band.0[ch].process(x[ch]); }
