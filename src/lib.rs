@@ -174,6 +174,7 @@ pub struct MasteringReality {
     spectrum: Spectrum,
     ref_pos: usize,
     room_notch: StereoBiquad,
+    offline: bool,
     coeff_counter: usize,
 }
 
@@ -198,6 +199,7 @@ impl Default for MasteringReality {
             spectrum: Spectrum::new(),
             ref_pos: 0,
             room_notch: StereoBiquad::new(),
+            offline: false,
             coeff_counter: 0,
         }
     }
@@ -269,6 +271,7 @@ impl Plugin for MasteringReality {
     fn initialize(&mut self, _layout: &AudioIOLayout, buffer_config: &BufferConfig,
                   context: &mut impl InitContext<Self>) -> bool {
         self.sr = buffer_config.sample_rate;
+        self.offline = matches!(buffer_config.process_mode, ProcessMode::Offline);
         self.limiter.prepare(self.sr);
         self.loudness.prepare(self.sr);
         self.spectrum.reset();
@@ -288,7 +291,8 @@ impl Plugin for MasteringReality {
     fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers,
                context: &mut impl ProcessContext<Self>) -> ProcessStatus {
         let p = self.params.clone();
-        let offline = matches!(context.process_mode(), ProcessMode::Offline);
+        let offline = self.offline;
+        let _ = context;
         // Refresh coefficients ~ every 512 samples (param changes, auto EQ).
         self.coeff_counter += buffer.samples();
         if self.coeff_counter >= 512 {

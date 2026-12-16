@@ -408,7 +408,7 @@ pub fn create(
                                     });
                                 }
                                 if ui.button("Screenshot").clicked() {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
                                 }
                             });
                         });
