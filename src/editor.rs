@@ -47,7 +47,7 @@ fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     let frame = egui::Frame::none()
         .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.4)))
         .rounding(12.0)
-        .inner_margin(egui::Margin { left: 14.0, right: 14.0, top: 10.0, bottom: 12.0 });
+        .inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 12 });
     let response = frame.show(ui, |ui| {
         ui.horizontal(|ui| {
             let (tick, _) = ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
@@ -226,7 +226,7 @@ fn eq_fader(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, freq_la
         let thumb = egui::Rect::from_center_size(
             egui::pos2(cx, value_y), egui::vec2(24.0, 13.0));
         painter.rect_filled(thumb, 4.0, egui::Color32::from_rgb(46, 52, 108));
-        painter.rect_stroke(thumb, 4.0, egui::Stroke::new(1.0, VIOLET));
+        painter.rect_stroke(thumb, 4.0, egui::Stroke::new(1.0, VIOLET), egui::StrokeKind::Inside);
         painter.line_segment(
             [egui::pos2(thumb.left() + 4.0, value_y), egui::pos2(thumb.right() - 4.0, value_y)],
             egui::Stroke::new(2.0, STAR));
@@ -537,7 +537,8 @@ pub fn create(
                                 painter.rect_filled(rect, 10.0,
                                     if on { NEBULA } else { TRACK });
                                 painter.rect_stroke(rect, 10.0,
-                                    egui::Stroke::new(1.0, VIOLET.gamma_multiply(0.7)));
+                                    egui::Stroke::new(1.0, VIOLET.gamma_multiply(0.7)),
+                                    egui::StrokeKind::Inside);
                                 painter.text(rect.center(), egui::Align2::CENTER_CENTER,
                                     if on { "ON" } else { "OFF" },
                                     egui::FontId::proportional(18.0), STAR);
