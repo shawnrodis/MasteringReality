@@ -84,13 +84,18 @@ pub fn compute(win_w: f32, win_h: f32) -> Layout {
 /// because content exceeded section widths). Editor uses these same
 /// constants; tests assert needed <= available for every section.
 pub const ITEM_SPACING: f32 = 6.0;
+/// Left section vertical content (design px). Graph + faders were
+/// shrunk (190/240 -> 165/205) after Shawn's 2026-12-16 screenshot
+/// showed the bottom caption clipped at the window edge.
+pub const LEFT_GRAPH_H: f32 = 165.0;
+pub const LEFT_FADER_H: f32 = 205.0;
 pub const SECTION_PAD: f32 = 24.0; // left+right inner margin
 pub const SEPARATOR_W: f32 = 12.0;
 pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
 
 pub struct Budget { pub name: &'static str, pub needed: f32, pub available: f32 }
 
-pub fn content_budgets() -> [Budget; 8] {
+pub fn content_budgets() -> [Budget; 9] {
     let l = compute(DESIGN_W, DESIGN_H);
     let inner = |r: Rect| r.w - SECTION_PAD;
     [
@@ -119,6 +124,12 @@ pub fn content_budgets() -> [Budget; 8] {
         // Room: power button + text
         Budget { name: "room width", available: inner(l.right_mid), needed:
             96.0 + ITEM_SPACING + 216.0 },
+        // Left height: title + buttons + label + graph + fader row
+        // (fader cell = height + 40) + caption + frame margins.
+        // Caption must sit fully inside with bottom padding.
+        Budget { name: "left height", available: l.left.h, needed:
+            18.0 + 20.0 + 28.0 + 20.0 + LEFT_GRAPH_H + (LEFT_FADER_H + 40.0)
+            + 18.0 + 8.0 * ITEM_SPACING + 12.0 },
         // App buttons row
         Budget { name: "app width", available: inner(l.right_bottom), needed:
             132.0 + ITEM_SPACING + 142.0 },

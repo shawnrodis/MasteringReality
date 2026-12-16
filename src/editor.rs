@@ -494,6 +494,35 @@ fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
         .rounding(8.0))
 }
 
+/// Action button with an OBVIOUS engaged state: amber fill + dark
+/// text + dot when active, plain dark when idle (Shawn, 2026-12-16:
+/// "make it more obvious when the auto loudness and reset meters
+/// are engaged").
+fn engaged_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
+    if active {
+        ui.add(egui::Button::new(
+            egui::RichText::new(format!("\u{25cf} {text}"))
+                .color(egui::Color32::from_rgb(24, 20, 12)).strong().size(11.5))
+            .fill(NEBULA)
+            .stroke(egui::Stroke::new(1.5, VIOLET))
+            .rounding(8.0))
+    } else {
+        action_button(ui, text)
+    }
+}
+
+/// Momentary engaged flash (Reset meters / Auto match / Auto suggest
+/// confirmation): mark on click, stays lit briefly.
+fn mark_flash(ctx: &egui::Context, key: &str) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(key), now));
+}
+fn flash_active(ctx: &egui::Context, key: &str, secs: f64) -> bool {
+    let now = ctx.input(|i| i.time);
+    ctx.data(|d| d.get_temp::<f64>(egui::Id::new(key)))
+        .map(|t| now - t < secs).unwrap_or(false)
+}
+
 fn float_params(params: &MasteringParams) -> Vec<(&'static str, &FloatParam)> {
     vec![
         ("hpf_freq", &params.hpf_freq), ("lowpass_freq", &params.lowpass_freq),
@@ -955,7 +984,18 @@ pub fn create(
                             knob(ui, setter, &params.ceiling, "Ceiling", 56.0);
                         });
                         ui.vertical(|ui| {
-                            if action_button(ui, "Auto loudness").clicked() {
+                            // Auto loudness stays visibly engaged while
+                            // the gain it set (for the current target)
+                            // is still in effect; touching Output gain
+                            // or Target disengages it.
+                            let auto_id = egui::Id::new("mr_auto_loudness");
+                            let auto_state = ctx.data(|d|
+                                d.get_temp::<(f32, f32)>(auto_id));
+                            let auto_active = auto_state.map(|(gain, target)|
+                                (params.output_gain.value() - gain).abs() < 0.051
+                                && (params.target_lufs.value() - target).abs() < 0.051)
+                                .unwrap_or(false);
+                            if engaged_button(ui, "Auto loudness", auto_active).clicked() {
                                 if integrated > -60.0 {
                                     let new_gain = (params.output_gain.value()
                                         + (params.target_lufs.value() - integrated))
@@ -963,11 +1003,25 @@ pub fn create(
                                     setter.begin_set_parameter(&params.output_gain);
                                     setter.set_parameter(&params.output_gain, new_gain);
                                     setter.end_set_parameter(&params.output_gain);
+                                    ctx.data_mut(|d| d.insert_temp(auto_id,
+                                        (new_gain, params.target_lufs.value())));
+                                    if let Ok(mut s) = shared.lock() {
+                                        s.status = format!(
+                                            "Auto loudness engaged: output gain {new_gain:+.1} dB for {:.0} LUFS target.",
+                                            params.target_lufs.value());
+                                    }
+                                } else if let Ok(mut s) = shared.lock() {
+                                    s.status = "Play your song through first so loudness can be measured.".into();
                                 }
                             }
                             ui.add_space(6.0);
-                            if action_button(ui, "Reset meters").clicked() {
-                                if let Ok(mut s) = shared.lock() { s.reset_analysis = true; }
+                            let reset_active = flash_active(ctx, "mr_reset_flash", 1.5);
+                            if engaged_button(ui, "Reset meters", reset_active).clicked() {
+                                if let Ok(mut s) = shared.lock() {
+                                    s.reset_analysis = true;
+                                    s.status = "Meters reset.".into();
+                                }
+                                mark_flash(ctx, "mr_reset_flash");
                             }
                         });
                         ui.separator();
@@ -1016,7 +1070,8 @@ pub fn create(
                                 }
                             });
                         }
-                        if action_button(ui, "Auto match EQ").clicked() {
+                        if engaged_button(ui, "Auto match EQ",
+                                flash_active(ctx, "mr_match_flash", 2.0)).clicked() {
                             if let Some((_, ref_curve, _, _, _)) = &reference {
                                 if analyzed {
                                     let suggestion = suggest_eq(&input_curve, ref_curve);
@@ -1024,6 +1079,7 @@ pub fn create(
                                         s.auto_eq = suggestion;
                                         s.status = "Reference match applied over preset EQ (Amount blends it). Fine-tune per band below.".into();
                                     }
+                                    mark_flash(ctx, "mr_match_flash");
                                 } else if let Ok(mut s) = shared.lock() {
                                     s.status = "Play your song through once first so it can be analyzed.".into();
                                 }
@@ -1044,7 +1100,7 @@ pub fn create(
                     }
                     ui.add_space(4.0);
                     curve_graph(ui, &input_curve,
-                        reference.as_ref().map(|(_, c, _, _, _)| c), &auto_eq, 190.0);
+                        reference.as_ref().map(|(_, c, _, _, _)| c), &auto_eq, layout::LEFT_GRAPH_H);
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
                         knob(ui, setter, &params.eq_amount, "Amount", 80.0);
@@ -1053,9 +1109,10 @@ pub fn create(
                                          &params.eq5, &params.eq6, &params.eq7, &params.eq8];
                         let labels = ["60", "150", "400", "1k", "2.5k", "5k", "8k", "12k"];
                         for (i, p) in eq_params.iter().enumerate() {
-                            eq_fader(ui, setter, p, labels[i], 38.0, 240.0);
+                            eq_fader(ui, setter, p, labels[i], 38.0, layout::LEFT_FADER_H);
                         }
                     });
+                    ui.add_space(2.0);
                     ui.label(egui::RichText::new("Band gains in dB · drag faders · double-click resets")
                         .color(MUTED).size(9.5));
                 });
@@ -1065,7 +1122,9 @@ pub fn create(
                     "02 · Multiband Compressor", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.mb_on, "");
-                        if action_button(ui, "Auto suggest").clicked() {
+                        if engaged_button(ui, "Auto suggest",
+                                flash_active(ctx, "mr_mb_flash", 2.0)).clicked() {
+                            mark_flash(ctx, "mr_mb_flash");
                             let pairs = [(input_curve[0], input_curve[1]),
                                          (input_curve[2], input_curve[3]),
                                          (input_curve[4], input_curve[5]),
@@ -1129,7 +1188,9 @@ pub fn create(
                     "03 · Glue + Soft Clip", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.bus_on, "Glue compressor");
-                        if action_button(ui, "Auto suggest").clicked() {
+                        if engaged_button(ui, "Auto suggest",
+                                flash_active(ctx, "mr_glue_flash", 2.0)).clicked() {
+                            mark_flash(ctx, "mr_glue_flash");
                             // Reference-aware: nudge by crest-factor difference
                             // (true peak minus integrated) vs the reference.
                             let (thr, ratio) = match &reference {
