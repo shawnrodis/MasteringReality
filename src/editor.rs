@@ -9,37 +9,34 @@ use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui};
 use std::sync::{Arc, Mutex};
 
-const SPACE_BG: egui::Color32 = egui::Color32::from_rgb(6, 8, 20);
-const PANEL_TOP: egui::Color32 = egui::Color32::from_rgb(24, 28, 58);
-const PANEL_BOT: egui::Color32 = egui::Color32::from_rgb(13, 16, 38);
-const NEBULA: egui::Color32 = egui::Color32::from_rgb(139, 92, 246);
-const VIOLET: egui::Color32 = egui::Color32::from_rgb(167, 139, 250);
-const STAR: egui::Color32 = egui::Color32::from_rgb(220, 226, 255);
-const MUTED: egui::Color32 = egui::Color32::from_rgb(148, 156, 205);
-const CYAN: egui::Color32 = egui::Color32::from_rgb(56, 189, 248);
-const PINK: egui::Color32 = egui::Color32::from_rgb(244, 114, 182);
-const TRACK: egui::Color32 = egui::Color32::from_rgb(38, 42, 82);
+// Hardware-console palette: deep charcoal/graphite, ONE warm amber
+// accent (studio hardware), muted steel for data, muted red for
+// warnings. No purple nebula gradients.
+const SPACE_BG: egui::Color32 = egui::Color32::from_rgb(17, 18, 20);
+const PANEL_TOP: egui::Color32 = egui::Color32::from_rgb(34, 36, 40);
+const PANEL_BOT: egui::Color32 = egui::Color32::from_rgb(24, 26, 29);
+const NEBULA: egui::Color32 = egui::Color32::from_rgb(217, 164, 65); // amber accent
+const VIOLET: egui::Color32 = egui::Color32::from_rgb(232, 190, 110); // light amber
+const STAR: egui::Color32 = egui::Color32::from_rgb(232, 233, 235);
+const MUTED: egui::Color32 = egui::Color32::from_rgb(150, 154, 160);
+const CYAN: egui::Color32 = egui::Color32::from_rgb(130, 165, 185); // muted steel
+const PINK: egui::Color32 = egui::Color32::from_rgb(205, 95, 80); // muted red
+const TRACK: egui::Color32 = egui::Color32::from_rgb(52, 55, 60);
 
 fn starfield(ui: &egui::Ui) {
     let rect = ui.ctx().screen_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::background());
     painter.rect_filled(rect, 0.0, SPACE_BG);
     let mut seed = 0x2545F491u32;
-    for _ in 0..260 {
+    for _ in 0..140 {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let x = rect.left() + (seed % 10000) as f32 / 10000.0 * rect.width();
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let y = rect.top() + (seed % 10000) as f32 / 10000.0 * rect.height();
         let r = 0.5 + (seed % 10) as f32 / 9.0;
-        painter.circle_filled(egui::pos2(x, y), r, STAR.gamma_multiply(0.5));
+        painter.circle_filled(egui::pos2(x, y), r, STAR.gamma_multiply(0.22));
     }
-    for (fx, fy, color) in [(0.12, 0.06, NEBULA), (0.88, 0.2, PINK), (0.55, 0.95, CYAN)] {
-        let center = egui::pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height());
-        for i in 0..7 {
-            painter.circle_filled(center, 150.0 - i as f32 * 20.0,
-                                  color.gamma_multiply(0.016));
-        }
-    }
+    // Quiet nod only: faint star specks above, no nebula glows.
 }
 
 /// Panel with a subtle vertical gradient, thin nebula border, and a
@@ -133,19 +130,19 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str
         let radius = size * 0.5;
         let painter = ui.painter();
         // Outer glow ring + body with radial-ish shading (layered circles).
-        painter.circle_filled(center, radius, egui::Color32::from_rgb(10, 12, 30));
+        painter.circle_filled(center, radius, egui::Color32::from_rgb(14, 15, 17));
         painter.circle_stroke(center, radius - 0.5,
             egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.55)));
         // Metallic body: dark gunmetal with a brushed highlight sweep.
-        painter.circle_filled(center, radius * 0.78, egui::Color32::from_rgb(22, 24, 44));
+        painter.circle_filled(center, radius * 0.78, egui::Color32::from_rgb(38, 40, 44));
         painter.circle_stroke(center, radius * 0.78,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 128, 190)));
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(105, 108, 114)));
         painter.circle_filled(
             center - egui::vec2(radius * 0.20, radius * 0.26),
-            radius * 0.50, egui::Color32::from_rgb(86, 94, 150).gamma_multiply(0.55));
+            radius * 0.50, egui::Color32::from_rgb(90, 93, 99).gamma_multiply(0.55));
         painter.circle_filled(
             center + egui::vec2(radius * 0.24, radius * 0.30),
-            radius * 0.42, egui::Color32::from_rgb(8, 10, 26).gamma_multiply(0.7));
+            radius * 0.42, egui::Color32::from_rgb(10, 11, 12).gamma_multiply(0.7));
         // Tick marks around the dial.
         for i in 0..=10 {
             let a = std::f32::consts::FRAC_PI_4 * 3.0
@@ -174,11 +171,7 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str
         for i in 0..lit {
             let a0 = start + sweep * i as f32 / steps as f32;
             let a1 = start + sweep * (i + 1) as f32 / steps as f32;
-            let t = i as f32 / steps as f32;
-            let color = egui::Color32::from_rgb(
-                (139.0 + (56.0 - 139.0) * t) as u8,
-                (92.0 + (189.0 - 92.0) * t) as u8,
-                (246.0 + (248.0 - 246.0) * t) as u8);
+            let color = NEBULA; // single-color arc
             painter.line_segment(
                 [center + egui::vec2(a0.cos(), a0.sin()) * arc_r,
                  center + egui::vec2(a1.cos(), a1.sin()) * arc_r],
@@ -274,7 +267,7 @@ fn eq_fader(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, freq_la
         // Thumb.
         let thumb = egui::Rect::from_center_size(
             egui::pos2(cx, value_y), egui::vec2(24.0, 13.0));
-        painter.rect_filled(thumb, 4.0, egui::Color32::from_rgb(46, 52, 108));
+        painter.rect_filled(thumb, 4.0, egui::Color32::from_rgb(58, 61, 66));
         painter.rect_stroke(thumb, 4.0, egui::Stroke::new(1.0, VIOLET), egui::StrokeKind::Inside);
         painter.line_segment(
             [egui::pos2(thumb.left() + 4.0, value_y), egui::pos2(thumb.right() - 4.0, value_y)],
@@ -331,7 +324,7 @@ fn curve_graph(ui: &mut egui::Ui, input: &[f32; EQ_BANDS],
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(9, 11, 30));
+    painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(20, 21, 24));
     painter.rect_stroke(rect, 8.0,
         egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.35)), egui::StrokeKind::Inside);
     let x_of = |f: f32| {
@@ -435,7 +428,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), 74.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(9, 11, 30));
+    painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(20, 21, 24));
     painter.rect_stroke(rect, 8.0,
         egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.35)), egui::StrokeKind::Inside);
     let resp_db = |f: f32| -> f32 {
@@ -493,7 +486,7 @@ const MANUAL: &[(&str, &str)] = &[
 fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(
         egui::RichText::new(text).color(STAR).size(11.5))
-        .fill(egui::Color32::from_rgb(38, 44, 96))
+        .fill(egui::Color32::from_rgb(44, 46, 50))
         .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.6)))
         .rounding(8.0))
 }
@@ -595,8 +588,8 @@ pub fn create(
                 // ---- Header (36) ----
                 ui.allocate_ui_at_rect(rect(lay.header), |ui| {
                     ui.horizontal_centered(|ui| {
-                        ui.label(egui::RichText::new("✦ MASTERING REALITY")
-                            .color(STAR).strong().size(24.0));
+                        ui.label(egui::RichText::new("MASTERING REALITY")
+                            .color(STAR).strong().size(21.0));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
                             .color(CYAN).size(12.0));
                         let manual_id = egui::Id::new("mr_manual_open");
@@ -930,13 +923,11 @@ pub fn create(
                         let painter = ui.painter();
                         let c = egui::pos2(rect.center().x, rect.top() + 40.0);
                         if on {
-                            for i in 0..4 {
-                                painter.circle_filled(c, 38.0 - i as f32 * 3.0,
-                                    NEBULA.gamma_multiply(0.10));
-                            }
+                            painter.circle_stroke(c, 34.0,
+                                egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.5)));
                         }
                         painter.circle_filled(c, 30.0,
-                            egui::Color32::from_rgb(18, 20, 46));
+                            egui::Color32::from_rgb(30, 32, 35));
                         painter.circle_stroke(c, 30.0, egui::Stroke::new(2.5,
                             if on { VIOLET } else { MUTED.gamma_multiply(0.6) }));
                         let col = if on { STAR } else { MUTED };
@@ -1007,7 +998,22 @@ pub fn create(
                         });
                         ui.add_space(6.0);
                         if action_button(ui, "Screenshot").clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                            // baseview (nih-plug standalone) does not
+                            // deliver egui Screenshot events, so capture
+                            // the window via Win32 instead. Status is
+                            // always set — success or failure, never silent.
+                            if let Ok(mut s) = shared.lock() {
+                                s.status = "Capturing screenshot…".into();
+                            }
+                            let shared2 = shared.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(350));
+                                let msg = match updater::capture_window_to_downloads() {
+                                    Ok(name) => format!("Saved {name} to Downloads."),
+                                    Err(e) => format!("Screenshot failed: {e}"),
+                                };
+                                if let Ok(mut s) = shared2.lock() { s.status = msg; }
+                            });
                         }
                     } else {
                         ui.label(egui::RichText::new(

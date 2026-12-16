@@ -198,3 +198,95 @@ pub fn save_png_rgba(path: &std::path::Path, width: u32, height: u32, rgba: &[u8
     chunk(&mut png, b"IEND", &[]);
     std::fs::write(path, png).map_err(|e| e.to_string())
 }
+
+/// Capture the foreground window (the standalone app) to
+/// Downloads/mastering-reality.png, overwritten each run.
+/// egui's ViewportCommand::Screenshot is not delivered by the
+/// baseview backend nih-plug uses, so this goes through Win32
+/// (GetWindowDC + BitBlt + GetDIBits) directly.
+pub fn capture_window_to_downloads() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let (w, h, rgba) = capture_foreground_window()?;
+        let path = downloads_dir().join("mastering-reality.png");
+        save_png_rgba(&path, w, h, &rgba)?;
+        Ok("mastering-reality.png".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("screenshot capture is Windows-only".into())
+    }
+}
+
+#[cfg(windows)]
+fn capture_foreground_window() -> Result<(u32, u32, Vec<u8>), String> {
+    use std::ffi::c_void;
+    type Hwnd = *mut c_void;
+    type Hdc = *mut c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+    #[repr(C)]
+    #[derive(Default)]
+    struct BitmapInfoHeader {
+        size: u32, width: i32, height: i32, planes: u16, bit_count: u16,
+        compression: u32, size_image: u32, x_pels: i32, y_pels: i32,
+        clr_used: u32, clr_important: u32,
+    }
+    extern "system" {
+        fn GetForegroundWindow() -> Hwnd;
+        fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+        fn GetWindowDC(hwnd: Hwnd) -> Hdc;
+        fn CreateCompatibleDC(hdc: Hdc) -> Hdc;
+        fn CreateCompatibleBitmap(hdc: Hdc, w: i32, h: i32) -> *mut c_void;
+        fn SelectObject(hdc: Hdc, obj: *mut c_void) -> *mut c_void;
+        fn BitBlt(dst: Hdc, x: i32, y: i32, w: i32, h: i32,
+                  src: Hdc, sx: i32, sy: i32, rop: u32) -> i32;
+        fn GetDIBits(hdc: Hdc, bmp: *mut c_void, start: u32, lines: u32,
+                     bits: *mut u8, info: *mut BitmapInfoHeader, usage: u32) -> i32;
+        fn DeleteObject(obj: *mut c_void) -> i32;
+        fn DeleteDC(hdc: Hdc) -> i32;
+        fn ReleaseDC(hwnd: Hwnd, hdc: Hdc) -> i32;
+    }
+    const SRCCOPY: u32 = 0x00CC_0020;
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() { return Err("no foreground window".into()); }
+        let mut rect = Rect::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return Err("could not read window size".into());
+        }
+        let w = (rect.right - rect.left).max(1);
+        let h = (rect.bottom - rect.top).max(1);
+        let win_dc = GetWindowDC(hwnd);
+        if win_dc.is_null() { return Err("could not get window device context".into()); }
+        let mem_dc = CreateCompatibleDC(win_dc);
+        let bmp = CreateCompatibleBitmap(win_dc, w, h);
+        if mem_dc.is_null() || bmp.is_null() {
+            ReleaseDC(hwnd, win_dc);
+            return Err("could not create capture bitmap".into());
+        }
+        let old = SelectObject(mem_dc, bmp);
+        let ok = BitBlt(mem_dc, 0, 0, w, h, win_dc, 0, 0, SRCCOPY);
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        let mut info = BitmapInfoHeader {
+            size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+            width: w, height: -h, planes: 1, bit_count: 32,
+            ..Default::default()
+        };
+        let lines = if ok != 0 {
+            GetDIBits(mem_dc, bmp, 0, h as u32, bgra.as_mut_ptr(), &mut info, 0)
+        } else { 0 };
+        SelectObject(mem_dc, old);
+        DeleteObject(bmp);
+        DeleteDC(mem_dc);
+        ReleaseDC(hwnd, win_dc);
+        if lines == 0 { return Err("window capture failed".into()); }
+        // BGRA -> RGBA, force opaque.
+        let mut rgba = Vec::with_capacity(bgra.len());
+        for px in bgra.chunks_exact(4) {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        }
+        Ok((w as u32, h as u32, rgba))
+    }
+}
