@@ -1,4 +1,4 @@
-//! Space-themed egui editor, v0.2.0 redesign: custom rotary knobs,
+//! Space-themed egui editor, v0.2.1 fixed-budget layout (no scrolling): custom rotary knobs,
 //! vertical EQ faders, meter bridge, designed two-column layout.
 //! Deep-space dark, starfield, nebula purple/violet accents.
 
@@ -70,6 +70,33 @@ fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
          egui::pos2(rect.right() - 12.0, rect.top() + 0.5)],
         egui::Stroke::new(1.0, VIOLET.gamma_multiply(0.35)));
     ui.add_space(10.0);
+}
+
+
+/// Section in an exact rect: the v0.2.1 layout is a fixed pixel budget
+/// (window 1380x900, no scrolling) so nothing can overflow or overlap.
+fn section_at(ui: &mut egui::Ui, rect: egui::Rect, title: &str,
+              body: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_at_rect(rect, |ui| {
+        ui.set_min_size(rect.size());
+        ui.set_max_size(rect.size());
+        let frame = egui::Frame::none()
+            .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.4)))
+            .rounding(12.0)
+            .inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 10 });
+        frame.show(ui, |ui| {
+            ui.set_min_size(egui::vec2(rect.width() - 24.0, rect.height() - 18.0));
+            ui.set_max_size(egui::vec2(rect.width() - 24.0, rect.height() - 18.0));
+            ui.horizontal(|ui| {
+                let (tick, _) = ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
+                ui.painter().rect_filled(tick, 1.5, NEBULA);
+                ui.label(egui::RichText::new(title.to_uppercase())
+                    .color(STAR).strong().size(12.0));
+            });
+            ui.add_space(4.0);
+            body(ui);
+        });
+    });
 }
 
 /// Rotary knob: drag vertically (Shift = fine), double-click resets.
@@ -189,14 +216,14 @@ fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &st
 }
 
 /// Vertical fader for an EQ band gain (bipolar, zero at center).
-fn eq_fader(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, freq_label: &str) {
+fn eq_fader(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, freq_label: &str, width: f32, height: f32) {
     ui.vertical_centered(|ui| {
-        ui.set_width(52.0);
+        ui.set_width(width);
         ui.label(egui::RichText::new(param.normalized_value_to_string(
             param.modulated_normalized_value(), false))
             .color(STAR).size(10.0).monospace());
         let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(26.0, 150.0), egui::Sense::click_and_drag());
+            egui::vec2(26.0, height), egui::Sense::click_and_drag());
         let mut norm = param.modulated_normalized_value();
         if response.dragged() || response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
@@ -293,9 +320,9 @@ fn gr_meter(ui: &mut egui::Ui, gr_db: f32, width: f32) {
 
 /// Reference vs your-track curve graph (log frequency, dB).
 fn curve_graph(ui: &mut egui::Ui, input: &[f32; EQ_BANDS],
-               reference: Option<&[f32; EQ_BANDS]>, auto: &[f32; EQ_BANDS]) {
+               reference: Option<&[f32; EQ_BANDS]>, auto: &[f32; EQ_BANDS], height: f32) {
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 150.0), egui::Sense::hover());
+        egui::vec2(ui.available_width(), height), egui::Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(9, 11, 30));
     painter.rect_stroke(rect, 8.0,
@@ -496,6 +523,9 @@ pub fn create(
             visuals.widgets.noninteractive.fg_stroke.color = STAR;
             visuals.selection.bg_fill = NEBULA;
             ctx.set_visuals(visuals);
+            ctx.style_mut(|style| {
+                style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+            });
 
             let screenshot = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
@@ -517,11 +547,36 @@ pub fn create(
                 if let Ok(mut s) = shared.lock() { s.status = msg; }
             }
 
-            egui::CentralPanel::default().show(ctx, |ui| {
+            let snap = {
+                let s = shared.lock().unwrap();
+                (s.momentary, s.short_term, s.integrated, s.true_peak,
+                 s.limiter_gr, s.bus_gr, s.mb_gr, s.input_curve,
+                 s.input_analyzed,
+                 s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs)),
+                 s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone)
+            };
+            let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
+                 mb_gr, input_curve, analyzed, reference, auto_eq, status,
+                 update_status, standalone) = snap;
+
+            // Fixed pixel budget, window 1380x900, NO scrolling:
+            // header 36 + bridge 158 + main 640 + footer 22 + padding.
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none().inner_margin(egui::Margin::same(10)))
+                .show(ctx, |ui| {
                 starfield(ui);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    // ---- Header ----
-                    ui.horizontal(|ui| {
+                let full = ui.max_rect();
+                let x0 = full.left();
+                let y0 = full.top();
+                let w = full.width();
+                let rect = |x: f32, y: f32, rw: f32, rh: f32| {
+                    egui::Rect::from_min_size(egui::pos2(x0 + x, y0 + y), egui::vec2(rw, rh))
+                };
+                debug_assert!(w >= 1300.0, "editor narrower than design: {w}");
+
+                // ---- Header (36) ----
+                ui.allocate_ui_at_rect(rect(0.0, 0.0, w, 36.0), |ui| {
+                    ui.horizontal_centered(|ui| {
                         ui.label(egui::RichText::new("✦ MASTERING REALITY")
                             .color(STAR).strong().size(24.0));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
@@ -534,399 +589,398 @@ pub fn create(
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(egui::RichText::new(
-                                "Reference match · multiband · soft clip · true-peak limit")
+                                "Reference match · multiband · soft clip · true-peak limit · LUFS auto-target")
                                 .color(MUTED).size(10.5));
                         });
                     });
-                    ui.add_space(8.0);
-                    if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("mr_manual_open"))).unwrap_or(false) {
-                        section(ui, "📖 Manual — how to use Mastering Reality", |ui| {
-                            ui.columns(2, |cols| {
-                                for (i, (head, body)) in MANUAL.iter().enumerate() {
-                                    let ui = &mut cols[i % 2];
-                                    ui.label(egui::RichText::new(*head)
-                                        .color(VIOLET).strong().size(12.0));
-                                    ui.label(egui::RichText::new(*body)
-                                        .color(STAR).size(11.0));
-                                    ui.add_space(8.0);
-                                }
-                            });
-                        });
-                    }
+                });
 
-                    let snap = {
-                        let s = shared.lock().unwrap();
-                        (s.momentary, s.short_term, s.integrated, s.true_peak,
-                         s.limiter_gr, s.bus_gr, s.mb_gr, s.input_curve,
-                         s.input_analyzed,
-                         s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs)),
-                         s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone)
-                    };
-                    let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
-                         mb_gr, input_curve, analyzed, reference, auto_eq, status,
-                         update_status, standalone) = snap;
-
-                    // ---- Meter bridge ----
-                    section(ui, "🛰 Loudness — Spotify / DistroKid", |ui| {
-                        ui.horizontal_top(|ui| {
-                            // Big integrated readout.
-                            ui.vertical_centered(|ui| {
-                                ui.set_width(150.0);
-                                ui.label(egui::RichText::new(
-                                    if integrated <= -70.0 { "—".to_string() }
-                                    else { format!("{integrated:.1}") })
-                                    .color(STAR).strong().size(40.0).monospace());
-                                ui.label(egui::RichText::new("LUFS INTEGRATED")
-                                    .color(MUTED).size(10.0));
-                                ui.label(egui::RichText::new(format!("True peak {true_peak:.1} dBTP"))
-                                    .color(if true_peak > -1.0 { PINK } else { CYAN })
-                                    .size(11.0).monospace());
-                            });
-                            ui.separator();
-                            ui.vertical(|ui| {
-                                meter(ui, "Integrated", integrated, -40.0, -6.0,
-                                      format!("{integrated:.1} LUFS"), 300.0);
-                                meter(ui, "Short-term", short_term, -40.0, -6.0,
-                                      format!("{short_term:.1} LUFS"), 300.0);
-                                meter(ui, "Momentary", momentary, -40.0, -6.0,
-                                      format!("{momentary:.1} LUFS"), 300.0);
-                                meter(ui, "True peak", true_peak, -12.0, 0.0,
-                                      format!("{true_peak:.1} dBTP"), 300.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_sized([74.0, 14.0], egui::Label::new(
-                                        egui::RichText::new("Limiter GR").color(MUTED).size(10.5)));
-                                    gr_meter(ui, lim_gr, 300.0);
-                                    ui.label(egui::RichText::new(format!("{lim_gr:.1} dB"))
-                                        .color(STAR).size(10.5).monospace());
-                                });
-                            });
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                knob(ui, setter, &params.target_lufs, "Target", 56.0);
-                                knob(ui, setter, &params.output_gain, "Output gain", 56.0);
-                                knob(ui, setter, &params.ceiling, "Ceiling", 56.0);
-                            });
-                            ui.vertical(|ui| {
-                                if action_button(ui, "Auto loudness").clicked() {
-                                    if integrated > -60.0 {
-                                        let new_gain = (params.output_gain.value()
-                                            + (params.target_lufs.value() - integrated))
-                                            .clamp(-24.0, 24.0);
-                                        setter.begin_set_parameter(&params.output_gain);
-                                        setter.set_parameter(&params.output_gain, new_gain);
-                                        setter.end_set_parameter(&params.output_gain);
-                                    }
-                                }
-                                ui.add_space(6.0);
-                                if action_button(ui, "Reset meters").clicked() {
-                                    if let Ok(mut s) = shared.lock() { s.reset_analysis = true; }
-                                }
-                            });
-                            ui.separator();
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new("COMPRESSORS HITTING (GR dB)")
-                                    .color(MUTED).size(9.5));
-                                let peak_id = egui::Id::new("mr_gr_peaks");
-                                let mut peaks = ctx.data(|d| d.get_temp::<[f32; 6]>(peak_id))
-                                    .unwrap_or([0.0; 6]);
-                                gr_strip(ui, &[
-                                    ("MB Low", mb_gr[0]), ("MB L-Mid", mb_gr[1]),
-                                    ("MB H-Mid", mb_gr[2]), ("MB High", mb_gr[3]),
-                                    ("Glue", bus_gr), ("Limiter", lim_gr),
-                                ], &mut peaks);
-                                ctx.data_mut(|d| d.insert_temp(peak_id, peaks));
-                            });
+                if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("mr_manual_open"))).unwrap_or(false) {
+                    // Manual replaces the main area (no scrolling).
+                    section_at(ui, rect(0.0, 42.0, w, 820.0),
+                        "📖 Manual — how to use Mastering Reality", |ui| {
+                        ui.columns(2, |cols| {
+                            for (i, (head, body)) in MANUAL.iter().enumerate() {
+                                let ui = &mut cols[i % 2];
+                                ui.label(egui::RichText::new(*head)
+                                    .color(VIOLET).strong().size(13.0));
+                                ui.label(egui::RichText::new(*body)
+                                    .color(STAR).size(12.0));
+                                ui.add_space(10.0);
+                            }
                         });
                     });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                    return;
+                }
 
-                    // ---- Two columns ----
-                    ui.columns(3, |cols| {
-                        // LEFT: reference match + front end + room
-                        let ui = &mut cols[0];
-                        section(ui, "🌌 Reference curve match", |ui| {
-                            ui.horizontal(|ui| {
-                                if action_button(ui, "Load reference…").clicked() {
-                                    let shared2 = shared.clone();
-                                    std::thread::spawn(move || {
-                                        if let Some(path) = rfd::FileDialog::new()
-                                            .add_filter("Audio", &["mp3", "wav", "flac"])
-                                            .pick_file()
-                                        {
-                                            match load_reference(&path) {
-                                                Ok(info) => {
-                                                    if let Ok(mut s) = shared2.lock() {
-                                                        s.status = format!(
-                                                            "Reference loaded: {} ({:.1} LUFS). Play your song through, then Auto match.",
-                                                            info.name, info.integrated_lufs);
-                                                        s.reference = Some(Arc::new(info));
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    if let Ok(mut s) = shared2.lock() {
-                                                        s.status = format!("Reference load failed: {e}");
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    });
-                                }
-                                if action_button(ui, "Auto match EQ").clicked() {
-                                    if let Some((_, ref_curve, _)) = &reference {
-                                        if analyzed {
-                                            let suggestion = suggest_eq(&input_curve, ref_curve);
-                                            if let Ok(mut s) = shared.lock() {
-                                                s.auto_eq = suggestion;
-                                                s.status = "Auto EQ dialed in. Fine-tune per band below.".into();
-                                            }
-                                        } else if let Ok(mut s) = shared.lock() {
-                                            s.status = "Play your song through once first so it can be analyzed.".into();
-                                        }
-                                    } else if let Ok(mut s) = shared.lock() {
-                                        s.status = "Load a reference track first.".into();
-                                    }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                toggle(ui, setter, &params.ab_ref, "A/B reference (level-matched)");
-                            });
-                            if let Some((name, ref_curve, ref_lufs)) = &reference {
-                                ui.label(egui::RichText::new(format!(
-                                    "Reference: {name} · {ref_lufs:.1} LUFS"))
-                                    .color(CYAN).size(11.0));
-                                for i in 0..EQ_BANDS {
-                                    ui.label(egui::RichText::new(format!(
-                                        "{:>6.0} Hz   you {:+.1}   ref {:+.1}   auto {:+.1} dB",
-                                        EQ_FREQS[i], input_curve[i], ref_curve[i], auto_eq[i]))
-                                        .color(MUTED).size(10.5).monospace());
-                                }
-                            } else {
-                                ui.label(egui::RichText::new(
-                                    "Load a reference (e.g. a Datalysium track), play your song through, then Auto match.")
-                                    .color(MUTED).size(11.0));
-                            }
-                            ui.add_space(4.0);
-                            curve_graph(ui, &input_curve,
-                                reference.as_ref().map(|(_, c, _)| c), &auto_eq);
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                knob(ui, setter, &params.eq_amount, "Amount", 76.0);
-                                ui.separator();
-                                let eq_params = [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
-                                                 &params.eq5, &params.eq6, &params.eq7, &params.eq8];
-                                let labels = ["60", "150", "400", "1k", "2.5k", "5k", "8k", "12k"];
-                                for (i, p) in eq_params.iter().enumerate() {
-                                    eq_fader(ui, setter, p, labels[i]);
-                                }
-                            });
-                            ui.label(egui::RichText::new("Band gains in dB · drag faders · double-click resets")
-                                .color(MUTED).size(9.5));
+                // ---- Meter bridge (158) ----
+                section_at(ui, rect(0.0, 42.0, w, 158.0),
+                    "🛰 Loudness — Spotify / DistroKid", |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.set_width(130.0);
+                            ui.label(egui::RichText::new(
+                                if integrated <= -70.0 { "—".to_string() }
+                                else { format!("{integrated:.1}") })
+                                .color(STAR).strong().size(40.0).monospace());
+                            ui.label(egui::RichText::new("LUFS INTEGRATED")
+                                .color(MUTED).size(10.0));
+                            ui.label(egui::RichText::new(format!("True peak {true_peak:.1} dBTP"))
+                                .color(if true_peak > -1.0 { PINK } else { CYAN })
+                                .size(11.0).monospace());
                         });
-
-                        let ui = &mut cols[2];
-                        section(ui, "☄ Front end", |ui| {
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            meter(ui, "Integrated", integrated, -40.0, -6.0,
+                                  format!("{integrated:.1} LUFS"), 210.0);
+                            meter(ui, "Short-term", short_term, -40.0, -6.0,
+                                  format!("{short_term:.1} LUFS"), 210.0);
+                            meter(ui, "Momentary", momentary, -40.0, -6.0,
+                                  format!("{momentary:.1} LUFS"), 210.0);
+                            meter(ui, "True peak", true_peak, -12.0, 0.0,
+                                  format!("{true_peak:.1} dBTP"), 210.0);
                             ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    toggle(ui, setter, &params.hpf_on, "Low cut");
-                                    knob(ui, setter, &params.hpf_freq, "Low cut", 52.0);
-                                });
-                                ui.separator();
-                                ui.vertical(|ui| {
-                                    toggle(ui, setter, &params.lowpass_on, "Low-pass (GLow)");
-                                    ui.horizontal(|ui| {
-                                        knob(ui, setter, &params.lowpass_freq, "Cut Off", 52.0);
-                                        knob(ui, setter, &params.lowpass_res, "Resonance", 52.0);
-                                        knob(ui, setter, &params.lowpass_gain, "Gain", 52.0);
-                                    });
-                                });
-                            });
-                            ui.add_space(4.0);
-                            frontend_curve(ui, params.hpf_on.value(), params.hpf_freq.value(),
-                                params.lowpass_on.value(), params.lowpass_freq.value(),
-                                params.lowpass_res.value());
-                        });
-
-                        // Room: plain on/off only (fixed 120 Hz / -15 dB / Q 10).
-                        section(ui, "🔭 Room resonance corrector — MONITOR ONLY", |ui| {
-                            ui.horizontal(|ui| {
-                                let on = params.room_on.value();
-                                let (rect, response) = ui.allocate_exact_size(
-                                    egui::vec2(84.0, 84.0), egui::Sense::click());
-                                if response.clicked() {
-                                    setter.begin_set_parameter(&params.room_on);
-                                    setter.set_parameter(&params.room_on, !on);
-                                    setter.end_set_parameter(&params.room_on);
-                                }
-                                let painter = ui.painter();
-                                let c = rect.center();
-                                if on {
-                                    for i in 0..4 {
-                                        painter.circle_filled(c, 40.0 - i as f32 * 3.0,
-                                            NEBULA.gamma_multiply(0.10));
-                                    }
-                                }
-                                painter.circle_filled(c, 32.0,
-                                    egui::Color32::from_rgb(18, 20, 46));
-                                painter.circle_stroke(c, 32.0, egui::Stroke::new(2.5,
-                                    if on { VIOLET } else { MUTED.gamma_multiply(0.6) }));
-                                // Power symbol: arc + stem.
-                                let col = if on { STAR } else { MUTED };
-                                for i in 0..24 {
-                                    let a0 = -std::f32::consts::FRAC_PI_2 + 0.6
-                                        + (std::f32::consts::TAU - 1.2) * i as f32 / 24.0;
-                                    let a1 = -std::f32::consts::FRAC_PI_2 + 0.6
-                                        + (std::f32::consts::TAU - 1.2) * (i + 1) as f32 / 24.0;
-                                    painter.line_segment(
-                                        [c + egui::vec2(a0.cos(), a0.sin()) * 15.0,
-                                         c + egui::vec2(a1.cos(), a1.sin()) * 15.0],
-                                        egui::Stroke::new(3.0, col));
-                                }
-                                painter.line_segment(
-                                    [c + egui::vec2(0.0, -20.0), c + egui::vec2(0.0, -4.0)],
-                                    egui::Stroke::new(3.0, col));
-                                painter.text(egui::pos2(c.x, rect.bottom() - 2.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    if on { "● ENGAGED" } else { "OFF" },
-                                    egui::FontId::proportional(10.0),
-                                    if on { VIOLET } else { MUTED });
-                                ui.vertical(|ui| {
-                                    ui.label(egui::RichText::new(
-                                        "Corrects your room while you mix/master.")
-                                        .color(STAR).size(11.0));
-                                    ui.label(egui::RichText::new(
-                                        "Auto-bypassed during offline render — never prints.")
-                                        .color(PINK).size(11.0));
-                                });
-                            });
-                        });
-
-                        // MIDDLE: multiband + glue/clip; app under room (right)
-                        let ui = &mut cols[1];
-                        section(ui, "🪐 Multiband compressor", |ui| {
-                            ui.horizontal(|ui| {
-                                toggle(ui, setter, &params.mb_on, "");
-                                if action_button(ui, "Auto suggest").clicked() {
-                                    let pairs = [(input_curve[0], input_curve[1]),
-                                                 (input_curve[2], input_curve[3]),
-                                                 (input_curve[4], input_curve[5]),
-                                                 (input_curve[6], input_curve[7])];
-                                    let thr_params = [&params.mb1_thr, &params.mb2_thr,
-                                                      &params.mb3_thr, &params.mb4_thr];
-                                    let ratio_params = [&params.mb1_ratio, &params.mb2_ratio,
-                                                        &params.mb3_ratio, &params.mb4_ratio];
-                                    for band in 0..4 {
-                                        let mut stats = crate::analysis::BandStats::default();
-                                        stats.peak_db = -6.0 + pairs[band].0.max(pairs[band].1);
-                                        stats.rms_db = stats.peak_db - 12.0;
-                                        let (thr, ratio, _, _) = suggest_comp(&stats, band);
-                                        setter.begin_set_parameter(thr_params[band]);
-                                        setter.set_parameter(thr_params[band], thr);
-                                        setter.end_set_parameter(thr_params[band]);
-                                        setter.begin_set_parameter(ratio_params[band]);
-                                        setter.set_parameter(ratio_params[band], ratio);
-                                        setter.end_set_parameter(ratio_params[band]);
-                                    }
-                                    if let Ok(mut s) = shared.lock() {
-                                        s.status = "Multiband settings suggested. Fine-tune below.".into();
-                                    }
-                                }
-                            });
-                            let labels = ["Low", "Low-mid", "High-mid", "High"];
-                            let thr_params = [&params.mb1_thr, &params.mb2_thr, &params.mb3_thr, &params.mb4_thr];
-                            let ratio_params = [&params.mb1_ratio, &params.mb2_ratio, &params.mb3_ratio, &params.mb4_ratio];
-                            ui.horizontal_top(|ui| {
-                                for band in 0..4 {
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(egui::RichText::new(labels[band])
-                                            .color(STAR).strong().size(11.0));
-                                        knob(ui, setter, thr_params[band], "Threshold", 48.0);
-                                        knob(ui, setter, ratio_params[band], "Ratio", 48.0);
-                                        gr_meter(ui, mb_gr[band], 64.0);
-                                        ui.label(egui::RichText::new(
-                                            format!("GR {:.1} dB", mb_gr[band]))
-                                            .color(MUTED).size(9.5).monospace());
-                                    });
-                                    if band < 3 { ui.separator(); }
-                                }
-                            });
-                        });
-
-                        section(ui, "🌠 Glue bus + soft clip", |ui| {
-                            ui.horizontal(|ui| {
-                                toggle(ui, setter, &params.bus_on, "Glue compressor");
-                                if action_button(ui, "Auto suggest").clicked() {
-                                    let thr = (integrated + 2.0).clamp(-40.0, -6.0);
-                                    setter.begin_set_parameter(&params.bus_thr);
-                                    setter.set_parameter(&params.bus_thr, thr);
-                                    setter.end_set_parameter(&params.bus_thr);
-                                    setter.begin_set_parameter(&params.bus_ratio);
-                                    setter.set_parameter(&params.bus_ratio, 2.0);
-                                    setter.end_set_parameter(&params.bus_ratio);
-                                }
-                            });
-                            ui.horizontal_top(|ui| {
-                                knob(ui, setter, &params.bus_thr, "Threshold", 56.0);
-                                knob(ui, setter, &params.bus_ratio, "Ratio", 56.0);
-                                knob(ui, setter, &params.bus_attack, "Attack", 56.0);
-                                knob(ui, setter, &params.bus_release, "Release", 56.0);
-                                knob(ui, setter, &params.clip_drive, "Soft clip drive", 64.0);
-                            });
-                            ui.horizontal(|ui| {
-                                ui.add_sized([64.0, 14.0], egui::Label::new(
-                                    egui::RichText::new("Glue GR").color(MUTED).size(10.5)));
-                                gr_meter(ui, bus_gr, 260.0);
-                                ui.label(egui::RichText::new(format!("{bus_gr:.1} dB"))
+                                ui.add_sized([74.0, 14.0], egui::Label::new(
+                                    egui::RichText::new("Limiter GR").color(MUTED).size(10.5)));
+                                gr_meter(ui, lim_gr, 210.0);
+                                ui.label(egui::RichText::new(format!("{lim_gr:.1} dB"))
                                     .color(STAR).size(10.5).monospace());
                             });
                         });
-
-                        let ui = &mut cols[2];
-                        if standalone {
-                            section(ui, "🚀 App", |ui| {
-                                if !update_status.is_empty() {
-                                    ui.label(egui::RichText::new(&update_status).color(CYAN).size(11.0));
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            knob(ui, setter, &params.target_lufs, "Target", 56.0);
+                            knob(ui, setter, &params.output_gain, "Output gain", 56.0);
+                            knob(ui, setter, &params.ceiling, "Ceiling", 56.0);
+                        });
+                        ui.vertical(|ui| {
+                            if action_button(ui, "Auto loudness").clicked() {
+                                if integrated > -60.0 {
+                                    let new_gain = (params.output_gain.value()
+                                        + (params.target_lufs.value() - integrated))
+                                        .clamp(-24.0, 24.0);
+                                    setter.begin_set_parameter(&params.output_gain);
+                                    setter.set_parameter(&params.output_gain, new_gain);
+                                    setter.end_set_parameter(&params.output_gain);
                                 }
-                                ui.horizontal(|ui| {
-                                    if action_button(ui, "Check for updates").clicked() {
-                                        let shared2 = shared.clone();
-                                        std::thread::spawn(move || {
-                                            let msg = match updater::fetch_latest() {
-                                                Ok(info) if updater::is_newer(&info.version, VERSION) =>
-                                                    format!("Version {} is available. Use Reinstall / patch to install it.", info.version),
-                                                Ok(_) => "You're up to date.".to_string(),
-                                                Err(e) => format!("Update check failed: {e}"),
-                                            };
-                                            if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
-                                        });
+                            }
+                            ui.add_space(6.0);
+                            if action_button(ui, "Reset meters").clicked() {
+                                if let Ok(mut s) = shared.lock() { s.reset_analysis = true; }
+                            }
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new("COMPRESSORS HITTING (GR dB)")
+                                .color(MUTED).size(9.5));
+                            let peak_id = egui::Id::new("mr_gr_peaks");
+                            let mut peaks = ctx.data(|d| d.get_temp::<[f32; 6]>(peak_id))
+                                .unwrap_or([0.0; 6]);
+                            gr_strip(ui, &[
+                                ("MB Low", mb_gr[0]), ("MB L-Mid", mb_gr[1]),
+                                ("MB H-Mid", mb_gr[2]), ("MB High", mb_gr[3]),
+                                ("Glue", bus_gr), ("Limiter", lim_gr),
+                            ], &mut peaks);
+                            ctx.data_mut(|d| d.insert_temp(peak_id, peaks));
+                        });
+                    });
+                });
+
+                // ---- Main columns (640): 520 + 460 + 360, gaps 10 ----
+                let main_y = 208.0;
+                // LEFT: reference match (full height)
+                section_at(ui, rect(0.0, main_y, 520.0, 640.0),
+                    "🌌 Reference curve match", |ui| {
+                    ui.horizontal(|ui| {
+                        if action_button(ui, "Load reference…").clicked() {
+                            let shared2 = shared.clone();
+                            std::thread::spawn(move || {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Audio", &["mp3", "wav", "flac"])
+                                    .pick_file()
+                                {
+                                    match load_reference(&path) {
+                                        Ok(info) => {
+                                            if let Ok(mut s) = shared2.lock() {
+                                                s.status = format!(
+                                                    "Reference loaded: {} ({:.1} LUFS). Play your song through, then Auto match.",
+                                                    info.name, info.integrated_lufs);
+                                                s.reference = Some(Arc::new(info));
+                                            }
+                                        }
+                                        Err(e) => {
+                                            if let Ok(mut s) = shared2.lock() {
+                                                s.status = format!("Reference load failed: {e}");
+                                            }
+                                        }
                                     }
-                                    if action_button(ui, "Reinstall / patch").clicked() {
-                                        let shared2 = shared.clone();
-                                        std::thread::spawn(move || {
-                                            let msg = match updater::fetch_latest() {
-                                                Ok(info) if updater::is_newer(VERSION, &info.version) =>
-                                                    "Latest release is older than this copy — not downgrading.".to_string(),
-                                                Ok(info) => match updater::download_and_launch(&info) {
-                                                    Ok(()) => "Installer launched — close this app to finish.".to_string(),
-                                                    Err(e) => format!("Reinstall failed: {e}"),
-                                                },
-                                                Err(e) => format!("Reinstall failed: {e}"),
-                                            };
-                                            if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
-                                        });
+                                }
+                            });
+                        }
+                        if action_button(ui, "Auto match EQ").clicked() {
+                            if let Some((_, ref_curve, _)) = &reference {
+                                if analyzed {
+                                    let suggestion = suggest_eq(&input_curve, ref_curve);
+                                    if let Ok(mut s) = shared.lock() {
+                                        s.auto_eq = suggestion;
+                                        s.status = "Auto EQ dialed in. Fine-tune per band below.".into();
                                     }
-                                    if action_button(ui, "Screenshot").clicked() {
-                                        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-                                    }
-                                });
+                                } else if let Ok(mut s) = shared.lock() {
+                                    s.status = "Play your song through once first so it can be analyzed.".into();
+                                }
+                            } else if let Ok(mut s) = shared.lock() {
+                                s.status = "Load a reference track first.".into();
+                            }
+                        }
+                        toggle(ui, setter, &params.ab_ref, "A/B (level-matched)");
+                    });
+                    if let Some((name, _ref_curve, ref_lufs)) = &reference {
+                        ui.label(egui::RichText::new(format!(
+                            "Reference: {name} · {ref_lufs:.1} LUFS"))
+                            .color(CYAN).size(11.0));
+                    } else {
+                        ui.label(egui::RichText::new(
+                            "Load a reference (e.g. a Datalysium track), play your song through, then Auto match.")
+                            .color(MUTED).size(11.0));
+                    }
+                    ui.add_space(4.0);
+                    curve_graph(ui, &input_curve,
+                        reference.as_ref().map(|(_, c, _)| c), &auto_eq, 210.0);
+                    ui.add_space(6.0);
+                    ui.horizontal_top(|ui| {
+                        knob(ui, setter, &params.eq_amount, "Amount", 84.0);
+                        ui.separator();
+                        let eq_params = [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
+                                         &params.eq5, &params.eq6, &params.eq7, &params.eq8];
+                        let labels = ["60", "150", "400", "1k", "2.5k", "5k", "8k", "12k"];
+                        for (i, p) in eq_params.iter().enumerate() {
+                            eq_fader(ui, setter, p, labels[i], 40.0, 240.0);
+                        }
+                    });
+                    ui.label(egui::RichText::new("Band gains in dB · drag faders · double-click resets")
+                        .color(MUTED).size(9.5));
+                });
+
+                // MIDDLE: multiband 330 + glue 302
+                section_at(ui, rect(530.0, main_y, 460.0, 330.0),
+                    "🪐 Multiband compressor", |ui| {
+                    ui.horizontal(|ui| {
+                        toggle(ui, setter, &params.mb_on, "");
+                        if action_button(ui, "Auto suggest").clicked() {
+                            let pairs = [(input_curve[0], input_curve[1]),
+                                         (input_curve[2], input_curve[3]),
+                                         (input_curve[4], input_curve[5]),
+                                         (input_curve[6], input_curve[7])];
+                            let thr_params = [&params.mb1_thr, &params.mb2_thr,
+                                              &params.mb3_thr, &params.mb4_thr];
+                            let ratio_params = [&params.mb1_ratio, &params.mb2_ratio,
+                                                &params.mb3_ratio, &params.mb4_ratio];
+                            for band in 0..4 {
+                                let mut stats = crate::analysis::BandStats::default();
+                                stats.peak_db = -6.0 + pairs[band].0.max(pairs[band].1);
+                                stats.rms_db = stats.peak_db - 12.0;
+                                let (thr, ratio, _, _) = suggest_comp(&stats, band);
+                                setter.begin_set_parameter(thr_params[band]);
+                                setter.set_parameter(thr_params[band], thr);
+                                setter.end_set_parameter(thr_params[band]);
+                                setter.begin_set_parameter(ratio_params[band]);
+                                setter.set_parameter(ratio_params[band], ratio);
+                                setter.end_set_parameter(ratio_params[band]);
+                            }
+                            if let Ok(mut s) = shared.lock() {
+                                s.status = "Multiband settings suggested. Fine-tune below.".into();
+                            }
+                        }
+                    });
+                    let labels = ["Low", "Low-mid", "High-mid", "High"];
+                    let thr_params = [&params.mb1_thr, &params.mb2_thr, &params.mb3_thr, &params.mb4_thr];
+                    let ratio_params = [&params.mb1_ratio, &params.mb2_ratio, &params.mb3_ratio, &params.mb4_ratio];
+                    ui.horizontal_top(|ui| {
+                        for band in 0..4 {
+                            ui.vertical_centered(|ui| {
+                                ui.set_width(104.0);
+                                ui.label(egui::RichText::new(labels[band])
+                                    .color(STAR).strong().size(11.0));
+                                knob(ui, setter, thr_params[band], "Threshold", 62.0);
+                                knob(ui, setter, ratio_params[band], "Ratio", 62.0);
+                                gr_meter(ui, mb_gr[band], 80.0);
+                                ui.label(egui::RichText::new(
+                                    format!("GR {:.1} dB", mb_gr[band]))
+                                    .color(MUTED).size(9.5).monospace());
                             });
                         }
                     });
+                });
 
-                    if !status.is_empty() {
-                        ui.label(egui::RichText::new(&status).color(CYAN).size(11.0));
+                section_at(ui, rect(530.0, main_y + 338.0, 460.0, 302.0),
+                    "🌠 Glue bus + soft clip", |ui| {
+                    ui.horizontal(|ui| {
+                        toggle(ui, setter, &params.bus_on, "Glue compressor");
+                        if action_button(ui, "Auto suggest").clicked() {
+                            let thr = (integrated + 2.0).clamp(-40.0, -6.0);
+                            setter.begin_set_parameter(&params.bus_thr);
+                            setter.set_parameter(&params.bus_thr, thr);
+                            setter.end_set_parameter(&params.bus_thr);
+                            setter.begin_set_parameter(&params.bus_ratio);
+                            setter.set_parameter(&params.bus_ratio, 2.0);
+                            setter.end_set_parameter(&params.bus_ratio);
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_top(|ui| {
+                        knob(ui, setter, &params.bus_thr, "Threshold", 54.0);
+                        knob(ui, setter, &params.bus_ratio, "Ratio", 54.0);
+                        knob(ui, setter, &params.bus_attack, "Attack", 54.0);
+                        knob(ui, setter, &params.bus_release, "Release", 54.0);
+                        knob(ui, setter, &params.clip_drive, "Soft clip drive", 64.0);
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add_sized([64.0, 14.0], egui::Label::new(
+                            egui::RichText::new("Glue GR").color(MUTED).size(10.5)));
+                        gr_meter(ui, bus_gr, 280.0);
+                        ui.label(egui::RichText::new(format!("{bus_gr:.1} dB"))
+                            .color(STAR).size(10.5).monospace());
+                    });
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(
+                        "Gentle glue, then soft clipping for perceived loudness — never hard clipping.")
+                        .color(MUTED).size(10.5));
+                });
+
+                // RIGHT: front end 254 + room 170 + app 200
+                section_at(ui, rect(1000.0, main_y, 360.0, 254.0),
+                    "☄ Front end", |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            toggle(ui, setter, &params.hpf_on, "Low cut");
+                            knob(ui, setter, &params.hpf_freq, "Low cut", 46.0);
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            toggle(ui, setter, &params.lowpass_on, "Low-pass (GLow)");
+                            ui.horizontal_top(|ui| {
+                                knob(ui, setter, &params.lowpass_freq, "Cut Off", 46.0);
+                                knob(ui, setter, &params.lowpass_res, "Resonance", 46.0);
+                                knob(ui, setter, &params.lowpass_gain, "Gain", 46.0);
+                            });
+                        });
+                    });
+                    ui.add_space(4.0);
+                    frontend_curve(ui, params.hpf_on.value(), params.hpf_freq.value(),
+                        params.lowpass_on.value(), params.lowpass_freq.value(),
+                        params.lowpass_res.value());
+                });
+
+                section_at(ui, rect(1000.0, main_y + 262.0, 360.0, 170.0),
+                    "🔭 Room corrector — MONITOR ONLY", |ui| {
+                    ui.horizontal(|ui| {
+                        let on = params.room_on.value();
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(96.0, 96.0), egui::Sense::click());
+                        if response.clicked() {
+                            setter.begin_set_parameter(&params.room_on);
+                            setter.set_parameter(&params.room_on, !on);
+                            setter.end_set_parameter(&params.room_on);
+                        }
+                        let painter = ui.painter();
+                        let c = egui::pos2(rect.center().x, rect.top() + 40.0);
+                        if on {
+                            for i in 0..4 {
+                                painter.circle_filled(c, 38.0 - i as f32 * 3.0,
+                                    NEBULA.gamma_multiply(0.10));
+                            }
+                        }
+                        painter.circle_filled(c, 30.0,
+                            egui::Color32::from_rgb(18, 20, 46));
+                        painter.circle_stroke(c, 30.0, egui::Stroke::new(2.5,
+                            if on { VIOLET } else { MUTED.gamma_multiply(0.6) }));
+                        let col = if on { STAR } else { MUTED };
+                        for i in 0..24 {
+                            let a0 = -std::f32::consts::FRAC_PI_2 + 0.6
+                                + (std::f32::consts::TAU - 1.2) * i as f32 / 24.0;
+                            let a1 = -std::f32::consts::FRAC_PI_2 + 0.6
+                                + (std::f32::consts::TAU - 1.2) * (i + 1) as f32 / 24.0;
+                            painter.line_segment(
+                                [c + egui::vec2(a0.cos(), a0.sin()) * 14.0,
+                                 c + egui::vec2(a1.cos(), a1.sin()) * 14.0],
+                                egui::Stroke::new(3.0, col));
+                        }
+                        painter.line_segment(
+                            [c + egui::vec2(0.0, -19.0), c + egui::vec2(0.0, -4.0)],
+                            egui::Stroke::new(3.0, col));
+                        painter.text(egui::pos2(c.x, rect.bottom() - 8.0),
+                            egui::Align2::CENTER_CENTER,
+                            if on { "● ENGAGED" } else { "OFF" },
+                            egui::FontId::proportional(10.0),
+                            if on { VIOLET } else { MUTED });
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(
+                                "Corrects your room while you mix/master.")
+                                .color(STAR).size(11.0));
+                            ui.label(egui::RichText::new(
+                                "Auto-bypassed during offline render — never prints.")
+                                .color(PINK).size(11.0));
+                        });
+                    });
+                });
+
+                section_at(ui, rect(1000.0, main_y + 440.0, 360.0, 200.0),
+                    "🚀 App", |ui| {
+                    if standalone {
+                        if !update_status.is_empty() {
+                            ui.label(egui::RichText::new(&update_status).color(CYAN).size(11.0));
+                        }
+                        ui.horizontal(|ui| {
+                            if action_button(ui, "Check for updates").clicked() {
+                                let shared2 = shared.clone();
+                                std::thread::spawn(move || {
+                                    let msg = match updater::fetch_latest() {
+                                        Ok(info) if updater::is_newer(&info.version, VERSION) =>
+                                            format!("Version {} is available. Use Reinstall / patch to install it.", info.version),
+                                        Ok(_) => "You're up to date.".to_string(),
+                                        Err(e) => format!("Update check failed: {e}"),
+                                    };
+                                    if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
+                                });
+                            }
+                            if action_button(ui, "Reinstall / patch").clicked() {
+                                let shared2 = shared.clone();
+                                std::thread::spawn(move || {
+                                    let msg = match updater::fetch_latest() {
+                                        Ok(info) if updater::is_newer(VERSION, &info.version) =>
+                                            "Latest release is older than this copy — not downgrading.".to_string(),
+                                        Ok(info) => match updater::download_and_launch(&info) {
+                                            Ok(()) => "Installer launched — close this app to finish.".to_string(),
+                                            Err(e) => format!("Reinstall failed: {e}"),
+                                        },
+                                        Err(e) => format!("Reinstall failed: {e}"),
+                                    };
+                                    if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
+                                });
+                            }
+                        });
+                        ui.add_space(6.0);
+                        if action_button(ui, "Screenshot").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                        }
+                    } else {
+                        ui.label(egui::RichText::new(
+                            "Updates, reinstall, and screenshots live in the standalone app.")
+                            .color(MUTED).size(11.0));
                     }
+                    ui.add_space(8.0);
                     ui.label(egui::RichText::new(
                         "Knobs: drag vertically · Shift for fine · double-click resets")
                         .color(MUTED).size(9.5));
+                });
+
+                // ---- Footer status (22) ----
+                ui.allocate_ui_at_rect(rect(0.0, 854.0, w, 22.0), |ui| {
+                    if !status.is_empty() {
+                        ui.label(egui::RichText::new(&status).color(CYAN).size(11.0));
+                    }
                 });
             });
             ctx.request_repaint_after(std::time::Duration::from_millis(33));

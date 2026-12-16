@@ -36,6 +36,10 @@ the standalone app installs alongside it.
 GPL-3.0. Unsigned personal project — Windows SmartScreen may warn on
 first run ("More info" -> "Run anyway").
 
+## v0.2.1
+
+Layout fix: fixed pixel-budget editor (1380x900), everything visible at once, no scrolling, no overlap. v0.2.0 overflowed in the DAW.
+
 ## v0.2.0
 
 Editor redesign: custom rotary knobs (drag vertically, Shift for fine,

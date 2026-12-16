@@ -101,7 +101,7 @@ fn hz_param(name: &'static str, default: f32, min: f32, max: f32) -> FloatParam 
 impl Default for MasteringParams {
     fn default() -> Self {
         Self {
-            editor_state: nih_plug_egui::EguiState::from_size(1320, 860),
+            editor_state: nih_plug_egui::EguiState::from_size(1380, 900),
             hpf_freq: hz_param("Low cut", 30.0, 10.0, 120.0),
             hpf_on: BoolParam::new("Low cut on", true),
             // GLow replacement: low-pass, default open (his "All Pass" preset)
