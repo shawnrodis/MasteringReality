@@ -5,3 +5,5 @@
 - 21:12 EST — First CI compile: 2 errors (egui screenshot arg, process_mode location). Fixed, pushing again.
 - 21:17 EST — CI compile SUCCESS (run 49906121271). Correction from Shawn: GLow is a low-pass filter (All Pass preset), GHi is high-pass. Swapped all-pass stage for adjustable low-pass defaulting open; rebuilding.
 - 21:20 EST — GLow confirmed resonant low-pass (Gain/Cut Off/Resonance, gvst.uk); added resonance + gain controls, default open. GHi mention disregarded per Shawn. Rebuilding.
+- 21:24 EST — CI success with final chain. Installer verified: PE32 NSIS, 5,347,269 bytes; standalone + VST3 PE32+ x86-64. Publishing v0.1.0.
+- 21:24 EST — v0.1.0 PUBLISHED. Release asset download-back verified (PE32 NSIS, 5,347,269 bytes). Awaiting Shawn DAW test.
