@@ -1,0 +1,174 @@
+//! Standalone updater (GitHub releases) + screenshot saving.
+//! Standing feature set: update check on every opening, Reinstall /
+//! patch next to Check for updates (refuses older), screenshot to the
+//! real Downloads folder with a stable filename.
+
+use std::path::PathBuf;
+
+pub const REPO: &str = "shawnrodis/MasteringReality";
+
+pub struct ReleaseInfo {
+    pub version: String,
+    pub installer_url: String,
+}
+
+pub fn fetch_latest() -> Result<ReleaseInfo, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let resp = ureq::get(&url)
+        .set("User-Agent", "MasteringReality")
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| e.to_string())?;
+    let json: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
+    let tag = json["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+    let mut installer_url = String::new();
+    if let Some(assets) = json["assets"].as_array() {
+        for a in assets {
+            if let Some(name) = a["name"].as_str() {
+                if name.ends_with(".exe") {
+                    installer_url = a["browser_download_url"].as_str().unwrap_or("").to_string();
+                }
+            }
+        }
+    }
+    if tag.is_empty() || installer_url.is_empty() {
+        return Err("no installer asset in latest release".into());
+    }
+    Ok(ReleaseInfo { version: tag, installer_url })
+}
+
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    let parse = |v: &str| -> Vec<u32> {
+        v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+    };
+    let (a, b) = (parse(candidate), parse(current));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y { return x > y; }
+    }
+    false
+}
+
+/// Download the installer to temp and launch it. Caller exits after.
+pub fn download_and_launch(info: &ReleaseInfo) -> Result<(), String> {
+    let resp = ureq::get(&info.installer_url)
+        .set("User-Agent", "MasteringReality")
+        .call()
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    resp.into_reader().take(200_000_000).read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() < 100_000 || &bytes[0..2] != b"MZ" {
+        return Err("downloaded installer looks invalid".into());
+    }
+    let path = std::env::temp_dir().join(format!("MasteringReality-Setup-{}.exe", info.version));
+    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    std::process::Command::new(&path).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The real Downloads folder (registry-resolved on Windows, since it
+/// may be redirected), falling back to the profile default.
+pub fn downloads_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(out) = std::process::Command::new("reg")
+            .args(["query",
+                   r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+                   "/v", "{374DE290-123F-4565-9164-39C4925E467B}"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if line.contains("REG_") {
+                    if let Some(idx) = line.rfind("    ") {
+                        let raw = line[idx..].trim();
+                        let expanded = expand_env(raw);
+                        if !expanded.is_empty() {
+                            return PathBuf::from(expanded);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            return PathBuf::from(profile).join("Downloads");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join("Downloads");
+    }
+    PathBuf::from(".")
+}
+
+fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 1..].find('%') {
+            let var = &rest[start + 1..start + 1 + end];
+            out.push_str(&std::env::var(var).unwrap_or_default());
+            rest = &rest[start + 1 + end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Minimal PNG encoder (stored deflate blocks) for screenshots.
+pub fn save_png_rgba(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+    fn chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+        let mut crc_data = name.to_vec();
+        crc_data.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&crc_data).to_be_bytes());
+    }
+    // Raw scanlines with filter byte 0.
+    let stride = width as usize * 4;
+    let mut raw = Vec::with_capacity((stride + 1) * height as usize);
+    for y in 0..height as usize {
+        raw.push(0);
+        raw.extend_from_slice(&rgba[y * stride..(y + 1) * stride]);
+    }
+    // zlib stream of stored blocks + adler32.
+    let mut zlib = vec![0x78, 0x01];
+    for block in raw.chunks(65535) {
+        let last = block.as_ptr() as usize + block.len() >= raw.as_ptr() as usize + raw.len();
+        zlib.push(if last { 1 } else { 0 });
+        zlib.extend_from_slice(&(block.len() as u16).to_le_bytes());
+        zlib.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &zlib);
+    chunk(&mut png, b"IEND", &[]);
+    std::fs::write(path, png).map_err(|e| e.to_string())
+}

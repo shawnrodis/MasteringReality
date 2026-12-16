@@ -14,7 +14,13 @@ nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
 rustfft = "6.2"
 symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "pcm"] }
 rfd = "0.15"
+ureq = { version = "2", features = ["json", "tls"] }
+serde_json = "1"
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[[bin]]
+name = "mastering_reality_standalone"
+path = "src/main.rs"

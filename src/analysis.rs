@@ -1,0 +1,222 @@
+//! Spectral analysis for reference curve matching + auto suggestions,
+//! and reference file decoding (MP3/WAV/FLAC via symphonia).
+
+use rustfft::{num_complex::Complex, FftPlanner};
+use std::sync::Arc;
+
+pub const EQ_BANDS: usize = 8;
+pub const EQ_FREQS: [f32; EQ_BANDS] = [60.0, 150.0, 400.0, 1000.0, 2500.0, 5000.0, 8000.0, 12000.0];
+pub const EQ_QS: [f32; EQ_BANDS] = [0.7, 0.9, 1.0, 1.0, 1.0, 1.1, 1.1, 0.7];
+
+const FFT_SIZE: usize = 8192;
+
+/// Long-term average spectrum in EQ bands (dB, relative).
+pub struct Spectrum {
+    buffer: Vec<f32>,
+    pos: usize,
+    filled: usize,
+    since_fft: usize,
+    pub band_db: [f64; EQ_BANDS],
+    pub frames: u64,
+    planner: FftPlanner<f32>,
+    window: Vec<f32>,
+}
+
+impl Spectrum {
+    pub fn new() -> Self {
+        let window = (0..FFT_SIZE)
+            .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / FFT_SIZE as f32).cos())
+            .collect();
+        Self {
+            buffer: vec![0.0; FFT_SIZE], pos: 0, filled: 0, since_fft: 0,
+            band_db: [0.0; EQ_BANDS], frames: 0,
+            planner: FftPlanner::new(), window,
+        }
+    }
+    pub fn reset(&mut self) {
+        self.band_db = [0.0; EQ_BANDS];
+        self.frames = 0; self.filled = 0; self.pos = 0; self.since_fft = 0;
+    }
+    pub fn push(&mut self, mono: f32, sr: f32) {
+        self.buffer[self.pos] = mono;
+        self.pos = (self.pos + 1) % FFT_SIZE;
+        self.filled = (self.filled + 1).min(FFT_SIZE);
+        self.since_fft += 1;
+        if self.filled >= FFT_SIZE && self.since_fft >= 4096 {
+            self.since_fft = 0;
+            self.analyze(sr);
+        }
+    }
+    fn analyze(&mut self, sr: f32) {
+        let fft = self.planner.plan_fft_forward(FFT_SIZE);
+        let mut buf: Vec<Complex<f32>> = (0..FFT_SIZE)
+            .map(|i| {
+                let s = self.buffer[(self.pos + i) % FFT_SIZE];
+                Complex::new(s * self.window[i], 0.0)
+            })
+            .collect();
+        fft.process(&mut buf);
+        // Band edges: geometric midpoints between centers.
+        let mut edges = [0f32; EQ_BANDS + 1];
+        edges[0] = 25.0;
+        for i in 1..EQ_BANDS {
+            edges[i] = (EQ_FREQS[i - 1] * EQ_FREQS[i]).sqrt();
+        }
+        edges[EQ_BANDS] = 18000.0;
+        let bin_hz = sr / FFT_SIZE as f32;
+        let mut sums = [0f64; EQ_BANDS];
+        let mut counts = [0usize; EQ_BANDS];
+        for (bin, c) in buf.iter().enumerate().take(FFT_SIZE / 2) {
+            let f = bin as f32 * bin_hz;
+            if f < edges[0] || f > edges[EQ_BANDS] { continue; }
+            let mag2 = (c.norm_sqr()) as f64;
+            for b in 0..EQ_BANDS {
+                if f >= edges[b] && f < edges[b + 1] {
+                    sums[b] += mag2; counts[b] += 1; break;
+                }
+            }
+        }
+        // Skip near-silent frames so intros/silence don't skew the curve.
+        let total: f64 = sums.iter().sum();
+        if total < 1e-4 { return; }
+        for b in 0..EQ_BANDS {
+            if counts[b] > 0 {
+                let db = 10.0 * (sums[b] / counts[b] as f64 + 1e-12).log10();
+                // Running average in dB domain.
+                self.band_db[b] = if self.frames == 0 {
+                    db
+                } else {
+                    self.band_db[b] + (db - self.band_db[b]) / (self.frames as f64 + 1.0)
+                };
+            }
+        }
+        self.frames += 1;
+    }
+    /// Curve normalized so the 1 kHz band = 0 dB (shape only).
+    pub fn normalized(&self) -> [f32; EQ_BANDS] {
+        let ref_db = self.band_db[3];
+        let mut out = [0f32; EQ_BANDS];
+        for i in 0..EQ_BANDS { out[i] = (self.band_db[i] - ref_db) as f32; }
+        out
+    }
+}
+
+pub struct ReferenceInfo {
+    pub name: String,
+    pub curve: [f32; EQ_BANDS],
+    pub integrated_lufs: f32,
+    pub samples: Arc<Vec<[f32; 2]>>,
+    pub sample_rate: f32,
+}
+
+/// Decode an audio file to stereo f32 and analyze it.
+pub fn load_reference(path: &std::path::Path) -> Result<ReferenceInfo, String> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::DecoderOptions;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| e.to_string())?;
+    let mut format = probed.format;
+    let track = format.default_track().ok_or("no audio track")?;
+    let track_id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| e.to_string())?;
+    let sr = track.codec_params.sample_rate.unwrap_or(44100) as f32;
+    let mut samples: Vec<[f32; 2]> = Vec::new();
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(_) => break,
+        };
+        if packet.track_id() != track_id { continue; }
+        match decoder.decode(&packet) {
+            Ok(decoded) => {
+                let spec = *decoded.spec();
+                let mut buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+                buf.copy_interleaved_ref(decoded);
+                let ch = spec.channels.count().max(1);
+                for frame in buf.samples().chunks(ch) {
+                    let l = frame[0];
+                    let r = if ch > 1 { frame[1] } else { l };
+                    samples.push([l, r]);
+                }
+            }
+            Err(_) => continue,
+        }
+        if samples.len() > (sr as usize) * 60 * 15 { break; } // cap 15 min
+    }
+    if samples.is_empty() { return Err("no audio decoded".into()); }
+    let mut spec = Spectrum::new();
+    let mut loud = crate::loudness::Loudness::new();
+    loud.prepare(sr);
+    for frame in &samples {
+        spec.push(0.5 * (frame[0] + frame[1]), sr);
+        loud.process(*frame);
+    }
+    Ok(ReferenceInfo {
+        name: path.file_name().map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "reference".into()),
+        curve: spec.normalized(),
+        integrated_lufs: loud.integrated,
+        samples: Arc::new(samples),
+        sample_rate: sr,
+    })
+}
+
+/// Suggested corrective EQ gains (dB per band), capped.
+pub fn suggest_eq(input: &[f32; EQ_BANDS], reference: &[f32; EQ_BANDS]) -> [f32; EQ_BANDS] {
+    let mut out = [0f32; EQ_BANDS];
+    for i in 0..EQ_BANDS {
+        out[i] = (reference[i] - input[i]).clamp(-4.0, 4.0);
+    }
+    out
+}
+
+/// Band dynamics stats for multiband auto-suggest.
+#[derive(Clone, Copy, Default)]
+pub struct BandStats {
+    pub peak_db: f32,
+    pub rms_db: f32,
+    sum_sq: f64,
+    count: u64,
+}
+impl BandStats {
+    pub fn push(&mut self, x: f32) {
+        let a = x.abs();
+        let db = 20.0 * (a + 1e-9).log10();
+        if db > self.peak_db || self.count == 0 { self.peak_db = db; }
+        self.sum_sq += (x as f64) * (x as f64);
+        self.count += 1;
+        if self.count % 4096 == 0 {
+            self.rms_db = (10.0 * (self.sum_sq / self.count as f64 + 1e-12).log10()) as f32;
+        }
+    }
+    pub fn reset(&mut self) { *self = Self::default(); }
+}
+
+/// Suggest (threshold, ratio, attack_ms, release_ms) per band from stats.
+/// Aims for gentle glue: threshold a bit above RMS, ratio by crest factor.
+pub fn suggest_comp(stats: &BandStats, band: usize) -> (f32, f32, f32, f32) {
+    let crest = (stats.peak_db - stats.rms_db).clamp(3.0, 24.0);
+    let threshold = (stats.rms_db + 2.0).clamp(-40.0, -3.0);
+    let ratio = (1.5 + crest / 12.0).clamp(1.5, 4.0);
+    let (attack, release) = match band {
+        0 => (30.0, 250.0),   // low: slow, don't distort
+        1 => (15.0, 180.0),
+        2 => (8.0, 140.0),
+        _ => (3.0, 100.0),    // high: faster
+    };
+    (threshold, ratio, attack, release)
+}

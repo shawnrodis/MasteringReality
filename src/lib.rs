@@ -1,0 +1,428 @@
+//! Mastering Reality — all-in-one mastering plugin.
+//! Chain: HPF -> all-pass -> reference-match EQ -> multiband comp ->
+//! glue bus comp -> soft clip -> true-peak limiter -> loudness gain ->
+//! room correction (monitor only, auto-bypassed on offline render).
+
+mod analysis;
+mod dsp;
+mod editor;
+mod loudness;
+mod updater;
+
+use analysis::{BandStats, ReferenceInfo, Spectrum, EQ_BANDS, EQ_FREQS, EQ_QS};
+use dsp::{soft_clip, Compressor, Limiter, StereoBiquad};
+use loudness::Loudness;
+use nih_plug::prelude::*;
+use std::sync::{Arc, Mutex};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Default)]
+pub struct Shared {
+    pub momentary: f32,
+    pub short_term: f32,
+    pub integrated: f32,
+    pub true_peak: f32,
+    pub limiter_gr: f32,
+    pub bus_gr: f32,
+    pub mb_gr: [f32; 4],
+    pub input_curve: [f32; EQ_BANDS],
+    pub input_analyzed: bool,
+    pub reference: Option<Arc<ReferenceInfo>>,
+    pub auto_eq: [f32; EQ_BANDS],
+    pub status: String,
+    pub reset_analysis: bool,
+    pub update_status: String,
+    pub standalone: bool,
+}
+
+#[derive(Params)]
+pub struct MasteringParams {
+    #[persist = "editor-state"]
+    pub editor_state: Arc<nih_plug_egui::EguiState>,
+    #[id = "hpf_freq"]
+    pub hpf_freq: FloatParam,
+    #[id = "hpf_on"]
+    pub hpf_on: BoolParam,
+    #[id = "allpass_freq"]
+    pub allpass_freq: FloatParam,
+    #[id = "allpass_on"]
+    pub allpass_on: BoolParam,
+    #[id = "eq_amount"]
+    pub eq_amount: FloatParam,
+    #[id = "eq1"] pub eq1: FloatParam,
+    #[id = "eq2"] pub eq2: FloatParam,
+    #[id = "eq3"] pub eq3: FloatParam,
+    #[id = "eq4"] pub eq4: FloatParam,
+    #[id = "eq5"] pub eq5: FloatParam,
+    #[id = "eq6"] pub eq6: FloatParam,
+    #[id = "eq7"] pub eq7: FloatParam,
+    #[id = "eq8"] pub eq8: FloatParam,
+    #[id = "mb_on"] pub mb_on: BoolParam,
+    #[id = "mb1_thr"] pub mb1_thr: FloatParam,
+    #[id = "mb1_ratio"] pub mb1_ratio: FloatParam,
+    #[id = "mb2_thr"] pub mb2_thr: FloatParam,
+    #[id = "mb2_ratio"] pub mb2_ratio: FloatParam,
+    #[id = "mb3_thr"] pub mb3_thr: FloatParam,
+    #[id = "mb3_ratio"] pub mb3_ratio: FloatParam,
+    #[id = "mb4_thr"] pub mb4_thr: FloatParam,
+    #[id = "mb4_ratio"] pub mb4_ratio: FloatParam,
+    #[id = "bus_on"] pub bus_on: BoolParam,
+    #[id = "bus_thr"] pub bus_thr: FloatParam,
+    #[id = "bus_ratio"] pub bus_ratio: FloatParam,
+    #[id = "bus_attack"] pub bus_attack: FloatParam,
+    #[id = "bus_release"] pub bus_release: FloatParam,
+    #[id = "clip_drive"] pub clip_drive: FloatParam,
+    #[id = "ceiling"] pub ceiling: FloatParam,
+    #[id = "target_lufs"] pub target_lufs: FloatParam,
+    #[id = "output_gain"] pub output_gain: FloatParam,
+    #[id = "room_on"] pub room_on: BoolParam,
+    #[id = "room_freq"] pub room_freq: FloatParam,
+    #[id = "room_gain"] pub room_gain: FloatParam,
+    #[id = "room_q"] pub room_q: FloatParam,
+    #[id = "ab_ref"] pub ab_ref: BoolParam,
+}
+
+fn db_param(name: &'static str, default: f32, min: f32, max: f32) -> FloatParam {
+    FloatParam::new(name, default, FloatRange::Linear { min, max })
+        .with_unit(" dB")
+        .with_value_to_string(formatters::v2s_f32_rounded(1))
+}
+fn hz_param(name: &'static str, default: f32, min: f32, max: f32) -> FloatParam {
+    FloatParam::new(name, default, FloatRange::Skewed { min, max, factor: FloatRange::skew_factor(-2.0) })
+        .with_unit(" Hz")
+        .with_value_to_string(formatters::v2s_f32_rounded(0))
+}
+
+impl Default for MasteringParams {
+    fn default() -> Self {
+        Self {
+            editor_state: nih_plug_egui::EguiState::from_size(920, 860),
+            hpf_freq: hz_param("Low cut", 30.0, 10.0, 120.0),
+            hpf_on: BoolParam::new("Low cut on", true),
+            allpass_freq: hz_param("All-pass freq", 120.0, 40.0, 400.0),
+            allpass_on: BoolParam::new("All-pass on", true),
+            eq_amount: FloatParam::new("Match amount", 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_unit(" %")
+                .with_value_to_string(formatters::v2s_f32_percentage(0)),
+            eq1: db_param("EQ 60 Hz", 0.0, -12.0, 12.0),
+            eq2: db_param("EQ 150 Hz", 0.0, -12.0, 12.0),
+            eq3: db_param("EQ 400 Hz", 0.0, -12.0, 12.0),
+            eq4: db_param("EQ 1 kHz", 0.0, -12.0, 12.0),
+            eq5: db_param("EQ 2.5 kHz", 0.0, -12.0, 12.0),
+            eq6: db_param("EQ 5 kHz", 0.0, -12.0, 12.0),
+            eq7: db_param("EQ 8 kHz", 0.0, -12.0, 12.0),
+            eq8: db_param("EQ 12 kHz", 0.0, -12.0, 12.0),
+            mb_on: BoolParam::new("Multiband on", true),
+            mb1_thr: db_param("Low thr", -18.0, -48.0, 0.0),
+            mb1_ratio: FloatParam::new("Low ratio", 2.0, FloatRange::Linear { min: 1.0, max: 10.0 }),
+            mb2_thr: db_param("Low-mid thr", -18.0, -48.0, 0.0),
+            mb2_ratio: FloatParam::new("Low-mid ratio", 2.0, FloatRange::Linear { min: 1.0, max: 10.0 }),
+            mb3_thr: db_param("High-mid thr", -18.0, -48.0, 0.0),
+            mb3_ratio: FloatParam::new("High-mid ratio", 2.0, FloatRange::Linear { min: 1.0, max: 10.0 }),
+            mb4_thr: db_param("High thr", -18.0, -48.0, 0.0),
+            mb4_ratio: FloatParam::new("High ratio", 2.0, FloatRange::Linear { min: 1.0, max: 10.0 }),
+            bus_on: BoolParam::new("Glue on", true),
+            bus_thr: db_param("Glue thr", -16.0, -48.0, 0.0),
+            bus_ratio: FloatParam::new("Glue ratio", 2.0, FloatRange::Linear { min: 1.0, max: 10.0 }),
+            bus_attack: FloatParam::new("Glue attack", 30.0, FloatRange::Skewed { min: 0.1, max: 100.0, factor: FloatRange::skew_factor(-1.5) }).with_unit(" ms"),
+            bus_release: FloatParam::new("Glue release", 200.0, FloatRange::Skewed { min: 10.0, max: 1000.0, factor: FloatRange::skew_factor(-1.5) }).with_unit(" ms"),
+            clip_drive: db_param("Soft clip drive", 0.0, 0.0, 12.0),
+            ceiling: db_param("Ceiling", -1.0, -6.0, 0.0),
+            target_lufs: FloatParam::new("Target LUFS", -14.0, FloatRange::Linear { min: -23.0, max: -6.0 }).with_unit(" LUFS"),
+            output_gain: db_param("Output gain", 0.0, -24.0, 24.0),
+            room_on: BoolParam::new("Room correction on", true),
+            room_freq: hz_param("Room notch freq", 120.0, 30.0, 400.0),
+            room_gain: db_param("Room notch gain", -15.0, -24.0, 0.0),
+            room_q: FloatParam::new("Room notch Q", 10.0, FloatRange::Linear { min: 0.5, max: 20.0 }),
+            ab_ref: BoolParam::new("A/B reference", false),
+        }
+    }
+}
+
+impl MasteringParams {
+    pub fn eq_gains(&self) -> [f32; EQ_BANDS] {
+        [self.eq1.value(), self.eq2.value(), self.eq3.value(), self.eq4.value(),
+         self.eq5.value(), self.eq6.value(), self.eq7.value(), self.eq8.value()]
+    }
+    pub fn mb_params(&self) -> [(f32, f32); 4] {
+        [(self.mb1_thr.value(), self.mb1_ratio.value()),
+         (self.mb2_thr.value(), self.mb2_ratio.value()),
+         (self.mb3_thr.value(), self.mb3_ratio.value()),
+         (self.mb4_thr.value(), self.mb4_ratio.value())]
+    }
+}
+
+const MB_ATTACK: [f32; 4] = [30.0, 15.0, 8.0, 3.0];
+const MB_RELEASE: [f32; 4] = [250.0, 180.0, 140.0, 100.0];
+const MB_CROSS: [f32; 3] = [120.0, 800.0, 4000.0];
+
+pub struct MasteringReality {
+    params: Arc<MasteringParams>,
+    shared: Arc<Mutex<Shared>>,
+    sr: f32,
+    hpf: StereoBiquad,
+    allpass: [StereoBiquad; 2],
+    eq: [StereoBiquad; EQ_BANDS],
+    // multiband crossovers: per band a chain of stereo biquads
+    mb_filters: Vec<Vec<StereoBiquad>>,
+    mb_comp: [Compressor; 4],
+    mb_stats: [BandStats; 4],
+    bus_comp: Compressor,
+    limiter: Limiter,
+    loudness: Loudness,
+    spectrum: Spectrum,
+    ref_pos: usize,
+    room_notch: StereoBiquad,
+    coeff_counter: usize,
+}
+
+impl Default for MasteringReality {
+    fn default() -> Self {
+        Self {
+            params: Arc::new(MasteringParams::default()),
+            shared: Arc::new(Mutex::new(Shared {
+                standalone: std::env::var("MASTERING_REALITY_STANDALONE").is_ok(),
+                ..Default::default()
+            })),
+            sr: 48000.0,
+            hpf: StereoBiquad::new(),
+            allpass: [StereoBiquad::new(), StereoBiquad::new()],
+            eq: [StereoBiquad::new(); EQ_BANDS],
+            mb_filters: vec![vec![], vec![], vec![], vec![]],
+            mb_comp: [Compressor::new(), Compressor::new(), Compressor::new(), Compressor::new()],
+            mb_stats: [BandStats::default(); 4],
+            bus_comp: Compressor::new(),
+            limiter: Limiter::new(),
+            loudness: Loudness::new(),
+            spectrum: Spectrum::new(),
+            ref_pos: 0,
+            room_notch: StereoBiquad::new(),
+            coeff_counter: 0,
+        }
+    }
+}
+
+impl MasteringReality {
+    fn update_coeffs(&mut self) {
+        let sr = self.sr;
+        let p = &self.params;
+        for b in &mut self.hpf.0 { b.highpass(sr, p.hpf_freq.value(), 0.707); }
+        for stage in &mut self.allpass {
+            for b in &mut stage.0 { b.allpass(sr, p.allpass_freq.value(), 0.707); }
+        }
+        let fine = p.eq_gains();
+        let (auto, amount) = {
+            let s = self.shared.lock().unwrap();
+            (s.auto_eq, p.eq_amount.value())
+        };
+        for i in 0..EQ_BANDS {
+            let gain = fine[i] + auto[i] * amount;
+            for b in &mut self.eq[i].0 {
+                match i {
+                    0 => b.lowshelf(sr, EQ_FREQS[i], EQ_QS[i], gain),
+                    7 => b.highshelf(sr, EQ_FREQS[i], EQ_QS[i], gain),
+                    _ => b.peaking(sr, EQ_FREQS[i], EQ_QS[i], gain),
+                }
+            }
+        }
+        // Multiband crossovers (2nd-order Butterworth pairs).
+        let q = 0.707;
+        let mut mk = |kind: u8, freq: f32| {
+            let mut s = StereoBiquad::new();
+            for b in &mut s.0 {
+                if kind == 0 { b.lowpass(sr, freq, q); } else { b.highpass(sr, freq, q); }
+            }
+            s
+        };
+        self.mb_filters = vec![
+            vec![mk(0, MB_CROSS[0]), mk(0, MB_CROSS[0])],
+            vec![mk(1, MB_CROSS[0]), mk(1, MB_CROSS[0]), mk(0, MB_CROSS[1]), mk(0, MB_CROSS[1])],
+            vec![mk(1, MB_CROSS[1]), mk(1, MB_CROSS[1]), mk(0, MB_CROSS[2]), mk(0, MB_CROSS[2])],
+            vec![mk(1, MB_CROSS[2]), mk(1, MB_CROSS[2])],
+        ];
+    }
+}
+
+impl Plugin for MasteringReality {
+    const NAME: &'static str = "Mastering Reality";
+    const VENDOR: &'static str = "Shawn Rodis";
+    const URL: &'static str = "https://github.com/shawnrodis/MasteringReality";
+    const EMAIL: &'static str = "";
+    const VERSION: &'static str = VERSION;
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
+        main_input_channels: NonZeroU32::new(2),
+        main_output_channels: NonZeroU32::new(2),
+        aux_input_ports: &[],
+        aux_output_ports: &[],
+        names: PortNames::const_default(),
+    }];
+    const MIDI_INPUT: MidiConfig = MidiConfig::None;
+    const MIDI_OUTPUT: MidiConfig = MidiConfig::None;
+    const SAMPLE_ACCURATE_AUTOMATION: bool = false;
+    type SysExMessage = ();
+    type BackgroundTask = ();
+    fn params(&self) -> Arc<dyn Params> { self.params.clone() }
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        editor::create(self.params.clone(), self.shared.clone())
+    }
+    fn initialize(&mut self, _layout: &AudioIOLayout, buffer_config: &BufferConfig,
+                  context: &mut impl InitContext<Self>) -> bool {
+        self.sr = buffer_config.sample_rate;
+        self.limiter.prepare(self.sr);
+        self.loudness.prepare(self.sr);
+        self.spectrum.reset();
+        self.update_coeffs();
+        context.set_latency_samples(self.limiter.latency() as u32);
+        true
+    }
+    fn reset(&mut self) {
+        self.hpf.reset();
+        self.allpass.iter_mut().for_each(|s| s.reset());
+        self.eq.iter_mut().for_each(|s| s.reset());
+        self.mb_comp.iter_mut().for_each(|c| c.reset());
+        self.bus_comp.reset();
+        self.limiter.prepare(self.sr);
+        self.loudness.reset();
+    }
+    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers,
+               context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        let p = self.params.clone();
+        let offline = matches!(context.process_mode(), ProcessMode::Offline);
+        // Refresh coefficients ~ every 512 samples (param changes, auto EQ).
+        self.coeff_counter += buffer.samples();
+        if self.coeff_counter >= 512 {
+            self.coeff_counter = 0;
+            // Preserve filter state across coefficient rebuilds for EQ/HPF/AP;
+            // multiband filters are rebuilt (state reset) only here.
+            let mb_state: Vec<Vec<StereoBiquad>> = std::mem::take(&mut self.mb_filters);
+            self.update_coeffs();
+            if mb_state.len() == 4 && mb_state.iter().all(|v| !v.is_empty()) {
+                // Keep old multiband state; crossover freqs are fixed anyway.
+                self.mb_filters = mb_state;
+            }
+        }
+        {
+            let mut s = self.shared.lock().unwrap();
+            if s.reset_analysis {
+                s.reset_analysis = false;
+                drop(s);
+                self.spectrum.reset();
+                self.loudness.reset();
+                self.mb_stats.iter_mut().for_each(|b| b.reset());
+            }
+        }
+        let room_active = p.room_on.value() && !offline;
+        if room_active {
+            for b in &mut self.room_notch.0 {
+                b.notch(self.sr, p.room_freq.value(), p.room_q.value(), p.room_gain.value());
+            }
+        }
+        // A/B reference playback state.
+        let (ref_samples, ref_gain) = if p.ab_ref.value() {
+            let s = self.shared.lock().unwrap();
+            match &s.reference {
+                Some(r) => {
+                    let gain_db = s.integrated - r.integrated_lufs;
+                    (Some(r.samples.clone()), 10f32.powf(gain_db.clamp(-24.0, 24.0) / 20.0))
+                }
+                None => (None, 1.0),
+            }
+        } else { (None, 1.0) };
+
+        let out_gain = 10f32.powf(p.output_gain.value() / 20.0);
+        let mb = p.mb_params();
+        for mut frame in buffer.iter_samples() {
+            let mut x = [*frame.get_mut(0).unwrap(), *frame.get_mut(1).unwrap()];
+            // Analyze the input as it plays through.
+            self.spectrum.push(0.5 * (x[0] + x[1]), self.sr);
+            if p.hpf_on.value() {
+                for ch in 0..2 { x[ch] = self.hpf.0[ch].process(x[ch]); }
+            }
+            if p.allpass_on.value() {
+                for stage in &mut self.allpass {
+                    for ch in 0..2 { x[ch] = stage.0[ch].process(x[ch]); }
+                }
+            }
+            for band in &mut self.eq {
+                for ch in 0..2 { x[ch] = band.0[ch].process(x[ch]); }
+            }
+            if p.mb_on.value() {
+                let mut sum = [0f32; 2];
+                for band in 0..4 {
+                    let mut b = x;
+                    for f in &mut self.mb_filters[band] {
+                        for ch in 0..2 { b[ch] = f.0[ch].process(b[ch]); }
+                    }
+                    self.mb_stats[band].push(0.5 * (b[0] + b[1]));
+                    let det = b[0].abs().max(b[1].abs());
+                    let g = self.mb_comp[band].gain(
+                        self.sr, det, mb[band].0, mb[band].1,
+                        MB_ATTACK[band], MB_RELEASE[band]);
+                    sum[0] += b[0] * g;
+                    sum[1] += b[1] * g;
+                }
+                x = sum;
+            }
+            if p.bus_on.value() {
+                let det = x[0].abs().max(x[1].abs());
+                let g = self.bus_comp.gain(
+                    self.sr, det, p.bus_thr.value(), p.bus_ratio.value(),
+                    p.bus_attack.value(), p.bus_release.value());
+                x[0] *= g; x[1] *= g;
+            }
+            let drive = p.clip_drive.value();
+            x = [soft_clip(x[0], drive), soft_clip(x[1], drive)];
+            x = [x[0] * out_gain, x[1] * out_gain];
+            x = self.limiter.process(self.sr, x, p.ceiling.value());
+            self.loudness.process(x);
+            if room_active {
+                for ch in 0..2 { x[ch] = self.room_notch.0[ch].process(x[ch]); }
+            }
+            if let Some(samples) = &ref_samples {
+                if !samples.is_empty() {
+                    let r = samples[self.ref_pos % samples.len()];
+                    self.ref_pos += 1;
+                    x = [r[0] * ref_gain, r[1] * ref_gain];
+                }
+            }
+            *frame.get_mut(0).unwrap() = x[0];
+            *frame.get_mut(1).unwrap() = x[1];
+        }
+        // Publish meters.
+        if let Ok(mut s) = self.shared.try_lock() {
+            s.momentary = self.loudness.momentary;
+            s.short_term = self.loudness.short_term;
+            s.integrated = self.loudness.integrated;
+            s.true_peak = self.loudness.true_peak_db;
+            s.limiter_gr = self.limiter.gr_db;
+            s.bus_gr = self.bus_comp.gr_db;
+            for i in 0..4 { s.mb_gr[i] = self.mb_comp[i].gr_db; }
+            if self.spectrum.frames > 4 {
+                s.input_curve = self.spectrum.normalized();
+                s.input_analyzed = true;
+            }
+        }
+        ProcessStatus::Normal
+    }
+}
+
+impl ClapPlugin for MasteringReality {
+    const CLAP_ID: &'static str = "com.shawnrodis.mastering-reality";
+    const CLAP_DESCRIPTION: Option<&'static str> = Some("All-in-one mastering: reference match, multiband, soft clip, true-peak limit, LUFS auto-target, room correction");
+    const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
+    const CLAP_SUPPORT_URL: Option<&'static str> = None;
+    const CLAP_FEATURES: &'static [ClapFeature] = &[
+        ClapFeature::AudioEffect, ClapFeature::Mastering, ClapFeature::Stereo,
+    ];
+}
+
+impl Vst3Plugin for MasteringReality {
+    const VST3_CLASS_ID: [u8; 16] = *b"MasteringReality";
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[
+        Vst3SubCategory::Fx, Vst3SubCategory::Mastering,
+    ];
+}
+
+nih_export_clap!(MasteringReality);
+nih_export_vst3!(MasteringReality);
