@@ -10,3 +10,4 @@
 - 16:57 EST — v0.2.0 UI redesign started: custom knobs, vertical EQ faders, room on/off button only, high-end layout.
 - 17:05 EST — v0.2.0 two-column build CI green; applying Shawn's mockup: three columns, curve graph, metallic knobs, glowing room power button.
 - 17:08 EST — Shawn loves the mockup live displays; added GR strip with peak-hold in bridge, live front-end response curve, in-plugin Manual panel + README manual, 33ms repaint.
+- 17:13 EST — v0.2.0 PUBLISHED. Installer 5,300,550 B PE32 NSIS, download-back verified. Awaiting Shawn screenshot/DAW test.
