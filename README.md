@@ -101,6 +101,12 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
   target: Auto Match overrides preset EQ (Amount blends), Auto Suggest
   nudges compression from the preset. Loading a reference alone
   changes nothing.
-- **Advisor (optional)** — local Ollama panel (localhost:11434, model
-  selectable/persisted). Off by default, contacts Ollama only when you
-  ask, never changes parameters. Unreachable Ollama just says so.
+- **Advisor (optional)** — how to use: press **Advisor** in the header,
+  type a question (or leave blank for a general read), press **Ask
+  advisor**. Needs Ollama running locally at localhost:11434 (same
+  setup as File Namer AI); model name is selectable and remembered.
+  Off by default — no polling, no startup cost, contacts Ollama only
+  when you ask. It advises from the measurements (curve difference,
+  gain reduction, LUFS/true peak, settings, preset); it cannot hear
+  your audio and never changes parameters itself. If Ollama isn't
+  reachable it just says so; everything else works without it.

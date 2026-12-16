@@ -481,7 +481,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Room Corrector", "One button. Corrects your room (120 Hz notch) while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce."),
     ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Auto Match overrides the preset's EQ band gains (Amount blends how much). Auto Suggest nudges compressor settings from wherever the preset put them. Nothing changes unless you press those buttons."),
-    ("Advisor (optional)", "The Advisor panel talks to a local Ollama (localhost:11434) only when you open it and ask — off by default, no polling, no startup cost. It reads the measurements and suggests tweaks in plain language; it never changes parameters itself. If Ollama isn't running it just says so; everything else works without it."),
+    ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes."),
     ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
@@ -529,9 +529,9 @@ fn apply_preset(setter: &ParamSetter, params: &MasteringParams, preset: &crate::
         setter.set_parameter_normalized(param, param.default_normalized_value());
         setter.end_set_parameter(param);
     }
-    for (_, param) in bool_params(params) {
+    for (id, param) in bool_params(params) {
         setter.begin_set_parameter(param);
-        setter.set_parameter(param, param.default_value());
+        setter.set_parameter(param, id != "ab_ref"); // defaults: all on except A/B
         setter.end_set_parameter(param);
     }
     for (id, param) in float_params(params) {
