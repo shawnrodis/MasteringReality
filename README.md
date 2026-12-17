@@ -240,6 +240,41 @@ header).
   Reinstall / patch keep it current (never downgrades).
 - **Knobs**: drag vertically, Shift for fine, double-click resets.
 
+## Setting up the local AI Advisor (optional)
+
+The Advisor is powered by [Ollama](https://ollama.com), a free program
+that runs AI models on your own computer. Nothing is sent to the
+cloud, and everything else in Mastering Reality works without it.
+
+1. **Install Ollama** from [ollama.com](https://ollama.com) (Windows
+   installer). It runs quietly in the background after install.
+2. **Download a model.** Open a terminal (PowerShell or Command
+   Prompt) and run:
+
+   ```
+   ollama pull qwen2.5:3b
+   ```
+
+   That's the recommended starter model (about 2 GB). Bigger models
+   (for example `qwen2.5:7b` or `llama3.1:8b`) give better answers
+   if your computer has the RAM/VRAM for them; any chat model works.
+3. **Open the Advisor** in Mastering Reality (header button). The
+   Model picker lists your installed models automatically — pick one.
+4. **Ask away.** Type a question like "Mix is a tad bright" or leave
+   it blank for a general read, then press **Ask advisor**. Proposed
+   changes appear in plain knob names; nothing changes until you
+   press **Apply advisor suggestions**.
+
+Troubleshooting:
+
+- *"Advisor not reachable"* — Ollama isn't running. Start it from the
+  Start menu (or run `ollama serve` in a terminal), then ask again.
+- *Model not listed* — pull it first with `ollama pull <model>`, then
+  reopen the Advisor panel.
+- *Slow answers* — the model runs on your hardware; smaller models
+  answer faster. The plugin never polls Ollama in the background — it
+  only contacts it when you press **Ask advisor**.
+
 **Reality Shift Mode** (top-right toggle, off by default, remembered):
 clever Reality Shift song-title section names — Fractured Match EQ,
 Atomic Multiband Compressor, Elephant Glue + Soft Clip, Pineapple
