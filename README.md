@@ -184,13 +184,18 @@ custom path page in the installer; the standalone app installs
 alongside it. Unsigned personal project — Windows SmartScreen may warn
 on first run ("More info" -> "Run anyway").
 
-**Mac?** Not officially, sorry. Logic and GarageBand only load AU
-plugins, and macOS blocks unsigned/un-notarized plugins unless the
-developer pays for an Apple Developer account ($99/year) to sign and
-notarize them — a lot to ask for a free hobby plugin. The code is
-Rust + nih-plug, which supports Mac VST3/AU, so if you're on a Mac
-and want to port it, you're more than welcome to — fork it, build it,
-and PRs are appreciated.
+**Mac?** Not officially, sorry. Mac DAWs split two ways — Cubase,
+Ableton, Reaper, Studio One, and FL Studio load VST3, while Logic and
+GarageBand only load AU — so supporting Mac properly means building,
+testing, and maintaining both formats. On top of that, macOS blocks
+unsigned/un-notarized plugins unless the developer pays for an Apple
+Developer account ($99/year) to sign and notarize them, and unsigned
+builds need Terminal workarounds that break between macOS versions.
+That's a lot of cost and upkeep for a free hobby plugin, so Windows
+is the supported platform. The code is Rust + nih-plug, which
+supports Mac VST3/AU, so if you're on a Mac and want to port it,
+you're more than welcome to — fork it, build it, and PRs are
+appreciated.
 
 ## Manual
 
