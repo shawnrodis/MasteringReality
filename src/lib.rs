@@ -28,6 +28,8 @@ pub struct Shared {
     pub bus_gr: f32,
     pub mb_gr: [f32; 4],
     pub input_curve: [f32; EQ_BANDS],
+    /// Live spectrum analyzer bins (dB), display only.
+    pub live_spectrum: [f32; 64],
     pub input_analyzed: bool,
     /// Per-multiband input dynamics (rms_db, peak_db), published live.
     pub input_band_dynamics: [(f32, f32); 4],
@@ -49,6 +51,7 @@ impl Default for Shared {
             momentary: -70.0, short_term: -70.0, integrated: -70.0,
             true_peak: -70.0, limiter_gr: 0.0, bus_gr: 0.0,
             mb_gr: [0.0; 4], input_curve: [0.0; EQ_BANDS],
+            live_spectrum: [-70.0; 64],
             input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
             reset_analysis: false, update_status: String::new(), standalone: false,
@@ -164,10 +167,10 @@ impl Default for MasteringParams {
             ceiling: db_param("Ceiling", -1.0, -6.0, 0.0),
             target_lufs: FloatParam::new("Target LUFS", -14.0, FloatRange::Linear { min: -23.0, max: -6.0 }).with_unit(" LUFS"),
             output_gain: db_param("Output gain", 0.0, -24.0, 24.0),
-            room_on: BoolParam::new("Room correction on", true),
-            room_freq: hz_param("Room notch freq", 120.0, 30.0, 400.0),
+            room_on: BoolParam::new("Room correction on", false), // off by default (Shawn)
+            room_freq: hz_param("Room notch freq", 120.0, 40.0, 400.0),
             room_gain: db_param("Room notch gain", -15.0, -24.0, 0.0),
-            room_q: FloatParam::new("Room notch Q", 10.0, FloatRange::Linear { min: 0.5, max: 20.0 }),
+            room_q: FloatParam::new("Room notch Q", 10.0, FloatRange::Linear { min: 1.0, max: 20.0 }),
             ab_ref: BoolParam::new("A/B reference", false),
             auto_on: BoolParam::new("Auto", false),
             auto_loudness_on: BoolParam::new("Auto loudness", false),
@@ -443,6 +446,7 @@ impl Plugin for MasteringReality {
                 let st = &self.mb_stats[i];
                 s.input_band_dynamics[i] = (st.rms_db, st.peak_db);
             }
+            s.live_spectrum = self.spectrum.live_bins;
             if self.spectrum.frames > 4 {
                 s.input_curve = self.spectrum.normalized();
                 s.input_analyzed = true;

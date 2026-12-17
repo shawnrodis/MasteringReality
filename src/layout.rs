@@ -71,8 +71,8 @@ pub fn compute(win_w: f32, win_h: f32) -> Layout {
         left: r(10.0, 218.0, 520.0, 640.0),
         mid_top: r(540.0, 218.0, 460.0, 330.0),
         mid_bottom: r(540.0, 556.0, 460.0, 302.0),
-        right_top: r(1010.0, 218.0, 360.0, 254.0),
-        right_mid: r(1010.0, 480.0, 360.0, 170.0),
+        right_top: r(1010.0, 218.0, 360.0, 240.0),
+        right_mid: r(1010.0, 466.0, 360.0, 184.0),
         right_bottom: r(1010.0, 658.0, 360.0, 200.0),
         footer: r(10.0, 864.0, 1360.0, 22.0),
     }
@@ -97,7 +97,7 @@ pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
 
 pub struct Budget { pub name: &'static str, pub needed: f32, pub available: f32 }
 
-pub fn content_budgets() -> [Budget; 10] {
+pub fn content_budgets() -> [Budget; 12] {
     let l = compute(DESIGN_W, DESIGN_H);
     let inner = |r: Rect| r.w - SECTION_PAD;
     [
@@ -123,9 +123,13 @@ pub fn content_budgets() -> [Budget; 10] {
         Budget { name: "front end width", available: inner(l.right_top), needed:
             78.0 + SEPARATOR_W + (3.0 * knob_cell(44.0) + 2.0 * ITEM_SPACING)
             + 3.0 * ITEM_SPACING },
-        // Room: power button + text
+        // Room: power button + text; settings knobs row below
         Budget { name: "room width", available: inner(l.right_mid), needed:
-            96.0 + ITEM_SPACING + 216.0 },
+            84.0 + ITEM_SPACING + 228.0 },
+        Budget { name: "room knobs width", available: inner(l.right_mid), needed:
+            3.0 * knob_cell(40.0) + 2.0 * ITEM_SPACING },
+        Budget { name: "room height", available: l.right_mid.h, needed:
+            18.0 + 20.0 + 68.0 + 80.0 + 18.0 },
         // Left height: title + buttons + label + graph + fader row
         // (fader cell = height + 40) + caption + frame margins.
         // Caption must sit fully inside with bottom padding.

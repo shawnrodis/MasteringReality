@@ -17,6 +17,9 @@ pub struct Spectrum {
     filled: usize,
     since_fft: usize,
     pub band_db: [f64; EQ_BANDS],
+    /// Live analyzer trace: 64 log-spaced bins 40 Hz-16 kHz, dB,
+    /// smoothed (fast attack, slow release). Display only.
+    pub live_bins: [f32; 64],
     pub frames: u64,
     planner: FftPlanner<f32>,
     window: Vec<f32>,
@@ -29,12 +32,13 @@ impl Spectrum {
             .collect();
         Self {
             buffer: vec![0.0; FFT_SIZE], pos: 0, filled: 0, since_fft: 0,
-            band_db: [0.0; EQ_BANDS], frames: 0,
+            band_db: [0.0; EQ_BANDS], live_bins: [-70.0; 64], frames: 0,
             planner: FftPlanner::new(), window,
         }
     }
     pub fn reset(&mut self) {
         self.band_db = [0.0; EQ_BANDS];
+        self.live_bins = [-70.0; 64];
         self.frames = 0; self.filled = 0; self.pos = 0; self.since_fft = 0;
     }
     pub fn push(&mut self, mono: f32, sr: f32) {
@@ -74,6 +78,28 @@ impl Spectrum {
                 if f >= edges[b] && f < edges[b + 1] {
                     sums[b] += mag2; counts[b] += 1; break;
                 }
+            }
+        }
+        // Live analyzer bins (before the silence skip so the trace
+        // falls to the floor in quiet parts).
+        {
+            let mut peak = [-70.0f32; 64];
+            for (bin, c) in buf.iter().enumerate().take(FFT_SIZE / 2) {
+                let f = bin as f32 * bin_hz;
+                if !(40.0..=16000.0).contains(&f) { continue; }
+                let t = (f.ln() - 40f32.ln()) / (16000f32.ln() - 40f32.ln());
+                let idx = ((t * 64.0) as usize).min(63);
+                let db = 20.0 * (c.norm() / FFT_SIZE as f32 * 4.0 + 1e-9).log10();
+                if db > peak[idx] { peak[idx] = db; }
+            }
+            for i in 0..64 {
+                let target = peak[i].clamp(-70.0, 6.0);
+                // Fast attack, slow release.
+                self.live_bins[i] = if target > self.live_bins[i] {
+                    self.live_bins[i] + (target - self.live_bins[i]) * 0.7
+                } else {
+                    self.live_bins[i] + (target - self.live_bins[i]) * 0.18
+                };
             }
         }
         // Skip near-silent frames so intros/silence don't skew the curve.

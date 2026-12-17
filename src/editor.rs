@@ -381,7 +381,8 @@ fn gr_meter(ui: &mut egui::Ui, gr_db: f32, width: f32) {
 /// track and the after-EQ curve. Not connected dots.
 fn curve_graph(ui: &mut egui::Ui, input: &[f32; EQ_BANDS],
                reference: Option<&[f32; EQ_BANDS]>, auto: &[f32; EQ_BANDS],
-               amount: f32, faders: &[f32; EQ_BANDS], height: f32) {
+               amount: f32, faders: &[f32; EQ_BANDS],
+               spectrum: &[f32; 64], mb_gr: &[f32; 4], height: f32) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height), egui::Sense::hover());
     let painter = ui.painter();
@@ -420,6 +421,55 @@ fn curve_graph(ui: &mut egui::Ui, input: &[f32; EQ_BANDS],
                 else { TRACK.gamma_multiply(0.55) }));
         painter.text(egui::pos2(rect.left() + 15.0, y), egui::Align2::CENTER_CENTER,
             format!("{db:+.0}"), egui::FontId::proportional(8.5), MUTED);
+    }
+    // Multiband compressor activity: crossover regions shaded by
+    // current GR per band (intensity = how hard it's hitting),
+    // crossover lines labeled — see which frequencies the
+    // compressor is hitting in real time (Shawn, 2026-12-16).
+    {
+        let edges = [40.0f32, 120.0, 800.0, 4000.0, 16000.0];
+        for band in 0..4 {
+            let intensity = (-mb_gr[band] / 8.0).clamp(0.0, 1.0);
+            if intensity > 0.02 {
+                let r = egui::Rect::from_min_max(
+                    egui::pos2(x_of(edges[band]), plot.top()),
+                    egui::pos2(x_of(edges[band + 1]), plot.bottom()));
+                painter.rect_filled(r, 0.0,
+                    PINK.gamma_multiply(0.05 + 0.30 * intensity));
+            }
+        }
+        for f in [120.0f32, 800.0, 4000.0] {
+            let x = x_of(f);
+            painter.line_segment([egui::pos2(x, plot.top()),
+                                  egui::pos2(x, plot.bottom())],
+                egui::Stroke::new(1.0, PINK.gamma_multiply(0.55)));
+            painter.text(egui::pos2(x + 3.0, plot.top() + 8.0),
+                egui::Align2::LEFT_CENTER,
+                if f >= 1000.0 { format!("{}k", f / 1000.0) }
+                else { format!("{f:.0}") },
+                egui::FontId::proportional(8.5), PINK);
+        }
+    }
+    // Live spectrum analyzer trace behind the curves (-60..0 dB
+    // mapped to plot height, log-frequency).
+    {
+        let mut pts = Vec::with_capacity(64);
+        for i in 0..64 {
+            let t = i as f32 / 63.0;
+            let x = plot.left() + t * plot.width();
+            let frac = ((spectrum[i] + 60.0) / 60.0).clamp(0.0, 1.0);
+            let y = plot.bottom() - frac * plot.height();
+            pts.push(egui::pos2(x, y));
+        }
+        for w in pts.windows(2) {
+            let quad = vec![w[0], w[1],
+                egui::pos2(w[1].x, plot.bottom()),
+                egui::pos2(w[0].x, plot.bottom())];
+            painter.add(egui::Shape::convex_polygon(
+                quad, VIOLET.gamma_multiply(0.14), egui::Stroke::NONE));
+            painter.line_segment([w[0], w[1]],
+                egui::Stroke::new(1.5, VIOLET.gamma_multiply(0.75)));
+        }
     }
     // Smooth curve through the 8 band values: Catmull-Rom in
     // log-frequency space, sampled densely, flat beyond the ends.
@@ -519,7 +569,8 @@ fn gr_strip(ui: &mut egui::Ui, items: &[(&str, f32)], peaks: &mut [f32; 6]) {
 
 /// Live front-end response curve (low cut + low-pass), moves with knobs.
 fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
-                  lp_on: bool, lp_freq: f32, lp_res: f32) {
+                  lp_on: bool, lp_freq: f32, lp_res: f32,
+                  spectrum: &[f32; 64]) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), 74.0), egui::Sense::hover());
     let painter = ui.painter();
@@ -542,6 +593,26 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
         }
         db
     };
+    // Live spectrum trace behind the response curve.
+    {
+        let mut spts = Vec::with_capacity(64);
+        for i in 0..64 {
+            let t = i as f32 / 63.0;
+            let x = rect.left() + 6.0 + t * (rect.width() - 12.0);
+            let frac = ((spectrum[i] + 60.0) / 60.0).clamp(0.0, 1.0);
+            let y = rect.bottom() - 4.0 - frac * (rect.height() - 12.0);
+            spts.push(egui::pos2(x, y));
+        }
+        for w in spts.windows(2) {
+            let quad = vec![w[0], w[1],
+                egui::pos2(w[1].x, rect.bottom() - 4.0),
+                egui::pos2(w[0].x, rect.bottom() - 4.0)];
+            painter.add(egui::Shape::convex_polygon(
+                quad, VIOLET.gamma_multiply(0.14), egui::Stroke::NONE));
+            painter.line_segment([w[0], w[1]],
+                egui::Stroke::new(1.5, VIOLET.gamma_multiply(0.75)));
+        }
+    }
     let mut pts = Vec::new();
     for i in 0..=72 {
         let t = i as f32 / 72.0;
@@ -573,7 +644,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
     ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The header AUTO switch dials both (and the EQ match) and keeps refining while on; touching any of those knobs switches AUTO off for manual control."),
-    ("Room Corrector", "One button. Corrects your room (120 Hz notch) while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce."),
+    ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
     ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping AUTO on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset switches AUTO off. Nothing changes while AUTO is off."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes."),
@@ -657,7 +728,7 @@ fn apply_preset(setter: &ParamSetter, params: &MasteringParams, preset: &crate::
     }
     for (id, param) in bool_params(params) {
         setter.begin_set_parameter(param);
-        setter.set_parameter(param, !matches!(id, "ab_ref" | "auto_on" | "auto_loudness_on")); // defaults: all on except A/B + AUTO switches
+        setter.set_parameter(param, !matches!(id, "ab_ref" | "auto_on" | "auto_loudness_on" | "room_on")); // defaults: all on except A/B + AUTO switches
         setter.end_set_parameter(param);
     }
     for (id, param) in float_params(params) {
@@ -750,11 +821,12 @@ pub fn create(
                  s.input_analyzed,
                  s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs, r.band_dynamics, r.true_peak_db)),
                  s.input_band_dynamics,
-                 s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone)
+                 s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone,
+                 s.live_spectrum)
             };
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
-                 update_status, standalone) = snap;
+                 update_status, standalone, live_spectrum) = snap;
 
             // ---- AUTO engine (one switch, Shawn 2026-12-16) ----
             // AUTO on: reference EQ match (if loaded+analyzed) +
@@ -1363,7 +1435,7 @@ pub fn create(
                     curve_graph(ui, &input_curve,
                         reference.as_ref().map(|(_, c, _, _, _)| c), &auto_eq,
                         params.eq_amount.value(), &params.eq_gains(),
-                        layout::LEFT_GRAPH_H);
+                        &live_spectrum, &mb_gr, layout::LEFT_GRAPH_H);
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
                         knob(ui, setter, &params.eq_amount, "Amount", 80.0);
@@ -1465,7 +1537,7 @@ pub fn create(
                     ui.add_space(4.0);
                     frontend_curve(ui, params.hpf_on.value(), params.hpf_freq.value(),
                         params.lowpass_on.value(), params.lowpass_freq.value(),
-                        params.lowpass_res.value());
+                        params.lowpass_res.value(), &live_spectrum);
                 });
 
                 section_at(ui, rect(lay.right_mid),
@@ -1473,21 +1545,21 @@ pub fn create(
                     ui.horizontal(|ui| {
                         let on = params.room_on.value();
                         let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(96.0, 96.0), egui::Sense::click());
+                            egui::vec2(84.0, 68.0), egui::Sense::click());
                         if response.clicked() {
                             setter.begin_set_parameter(&params.room_on);
                             setter.set_parameter(&params.room_on, !on);
                             setter.end_set_parameter(&params.room_on);
                         }
                         let painter = ui.painter();
-                        let c = egui::pos2(rect.center().x, rect.top() + 40.0);
+                        let c = egui::pos2(rect.center().x, rect.top() + 26.0);
                         if on {
-                            painter.circle_stroke(c, 34.0,
+                            painter.circle_stroke(c, 26.0,
                                 egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.5)));
                         }
-                        painter.circle_filled(c, 30.0,
+                        painter.circle_filled(c, 23.0,
                             egui::Color32::from_rgb(30, 32, 35));
-                        painter.circle_stroke(c, 30.0, egui::Stroke::new(2.5,
+                        painter.circle_stroke(c, 23.0, egui::Stroke::new(2.5,
                             if on { VIOLET } else { MUTED.gamma_multiply(0.6) }));
                         let col = if on { STAR } else { MUTED };
                         for i in 0..24 {
@@ -1496,19 +1568,19 @@ pub fn create(
                             let a1 = -std::f32::consts::FRAC_PI_2 + 0.6
                                 + (std::f32::consts::TAU - 1.2) * (i + 1) as f32 / 24.0;
                             painter.line_segment(
-                                [c + egui::vec2(a0.cos(), a0.sin()) * 14.0,
-                                 c + egui::vec2(a1.cos(), a1.sin()) * 14.0],
+                                [c + egui::vec2(a0.cos(), a0.sin()) * 11.0,
+                                 c + egui::vec2(a1.cos(), a1.sin()) * 11.0],
                                 egui::Stroke::new(3.0, col));
                         }
                         painter.line_segment(
-                            [c + egui::vec2(0.0, -19.0), c + egui::vec2(0.0, -4.0)],
+                            [c + egui::vec2(0.0, -15.0), c + egui::vec2(0.0, -3.0)],
                             egui::Stroke::new(3.0, col));
                         painter.text(egui::pos2(c.x, rect.bottom() - 8.0),
                             egui::Align2::CENTER_CENTER,
                             if on { "● ENGAGED" } else { "OFF" },
                             egui::FontId::proportional(10.0),
                             if on { VIOLET } else { MUTED });
-                        ui.allocate_ui_with_layout(egui::vec2(216.0, 96.0),
+                        ui.allocate_ui_with_layout(egui::vec2(228.0, 68.0),
                             egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.label(egui::RichText::new(
                                 "Corrects your room while you mix/master.")
@@ -1517,6 +1589,13 @@ pub fn create(
                                 "Auto-bypassed during offline render — never prints.")
                                 .color(PINK).size(11.0));
                         });
+                    });
+                    // Room settings knobs (real params; defaults are
+                    // his TB EQ notch 120 Hz / -15 dB / Q 10).
+                    ui.horizontal_top(|ui| {
+                        knob(ui, setter, &params.room_freq, "Frequency", 40.0);
+                        knob(ui, setter, &params.room_gain, "Gain", 40.0);
+                        knob(ui, setter, &params.room_q, "Q", 40.0);
                     });
                 });
 
