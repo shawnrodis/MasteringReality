@@ -2234,7 +2234,7 @@ pub fn create(
 
                 // ---- Meter bridge (158) ----
                 section_at(ui, rect(lay.bridge),
-                    "Interstellar Loudness — Spotify / DistroKid", |ui| {
+                    "Shattering Limiter — Spotify / DistroKid", |ui| {
                     ui.horizontal_top(|ui| {
                         cell(ui, 128.0, 118.0, |ui| {
                             ui.add_space(4.0);
@@ -2409,7 +2409,7 @@ pub fn create(
 
                 // LEFT: reference match (full height)
                 section_at(ui, rect(lay.left),
-                    "01 · Fractured Reality Match", |ui| {
+                    "01 · Fractured Match EQ", |ui| {
                     ui.horizontal(|ui| {
                         if engaged_button(ui, "Load reference…", reference.is_some()).clicked() {
                             let shared2 = shared.clone();
@@ -2790,7 +2790,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.mid_bottom),
-                    "03 · Elephant in the Glue + Soft Clip", |ui| {
+                    "03 · Elephant Glue + Soft Clip", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.bus_on, "Glue compressor");
                         let learn_id = egui::Id::new("mr_learn_glue");
@@ -2897,7 +2897,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.right_mid),
-                    "05 · Kingdom of Moonlight Room Corrector", |ui| {
+                    "05 · Moonlight Room Corrector", |ui| {
                     ui.horizontal(|ui| {
                         let on = params.room_on.value();
                         let (rect, response) = ui.allocate_exact_size(

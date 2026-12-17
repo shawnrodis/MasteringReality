@@ -166,11 +166,11 @@ pub fn content_budgets() -> [Budget; 14] {
         // Section titles (clever Reality Shift song-title names,
         // Shawn — meaning first, watch length): longest title per
         // column at ~7.6px/char (12pt strong uppercase) + tick.
-        // Right column is narrowest: "05 · Kingdom of Moonlight
-        // Room Corrector" = 41 chars; section_at shrinks header
-        // font (measured) to fit, min 8pt ~5.1px/char.
+        // Right column is narrowest: "05 · Moonlight Room
+        // Corrector" = 30 chars; section_at also shrinks header
+        // font (measured) to fit, never clip/wrap.
         Budget { name: "section titles", available: inner(l.right_top), needed:
-            41.0 * 5.1 + 42.0 },
+            30.0 * 7.6 + 12.0 },
         // App buttons row
         Budget { name: "app width", available: inner(l.right_bottom), needed:
             132.0 + ITEM_SPACING + 142.0 },
