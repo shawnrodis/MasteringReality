@@ -68,7 +68,7 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
 1. Load a reference track (**Load reference…**).
 2. Play your song through once — the plugin analyzes its tonal curve
    and loudness live.
-3. Flip the big **AUTO** switch in the header ON: it matches the EQ
+3. Flip the big **AUTO** switch in Reference Match ON: it matches the EQ
    to the reference and dials multiband + glue, refining smoothly
    while it stays on. Set **Amount** and fine-tune the band faders
    any time; touching a multiband/glue knob switches AUTO off for
