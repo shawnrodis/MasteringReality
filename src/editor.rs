@@ -1035,6 +1035,41 @@ fn bool_params(params: &MasteringParams) -> Vec<(&'static str, &BoolParam)> {
 }
 
 
+fn eq_gain_params(params: &MasteringParams) -> [&FloatParam; EQ_BANDS] {
+    [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
+     &params.eq5, &params.eq6, &params.eq7, &params.eq8]
+}
+
+/// EQ learning override (Shawn): learned correction drives the
+/// node gain params directly — nodes visibly move from wherever
+/// he set them toward learned values live, overriding manual
+/// settings (Undo snapshot preserves them). auto_eq decays to 0
+/// so total = node gain (no double-count). Non-finite suggestions
+/// are ignored (panic/NaN guard — Auto match must never crash
+/// the host). Returns max move for stability tracking.
+fn apply_eq_override(setter: &ParamSetter, params: &MasteringParams,
+                     shared: &Arc<Mutex<Shared>>,
+                     suggestion: &[f32; EQ_BANDS], lerp: f32) -> f32 {
+    let amount = params.eq_amount.value().clamp(0.0, 1.0);
+    let mut max_move = 0.0f32;
+    for (i, p) in eq_gain_params(params).iter().enumerate() {
+        let target = suggestion[i] * amount;
+        if !target.is_finite() { continue; }
+        let cur = p.value();
+        let d = target - cur;
+        max_move = max_move.max(d.abs());
+        if d.abs() > 0.01 {
+            setter.begin_set_parameter(p);
+            setter.set_parameter(p, cur + d * lerp.clamp(0.0, 1.0));
+            setter.end_set_parameter(p);
+        }
+    }
+    if let Ok(mut s) = shared.lock() {
+        for v in &mut s.auto_eq { *v *= 1.0 - lerp.clamp(0.0, 1.0); }
+    }
+    max_move
+}
+
 /// Snapshot/restore compressor params for Undo.
 fn comp_snapshot(params: &MasteringParams) -> Vec<f32> {
     vec![params.mb1_thr.value(), params.mb1_ratio.value(),
@@ -1282,17 +1317,15 @@ pub fn create(
                     if !prev_on || now - last >= 0.3 {
                         ctx.data_mut(|d| d.insert_temp(tick_id, now));
                         let first = !prev_on;
-                        // EQ match toward the reference.
+                        // EQ match toward the reference: learned
+                        // correction OVERRIDES manual node gains
+                        // live (Shawn) — nodes move from wherever
+                        // he set them; Undo preserves his settings.
                         if let Some((_, ref_curve, _, _, _)) = &reference {
                             if analyzed {
                                 let suggestion = suggest_eq(&input_curve, ref_curve);
-                                if let Ok(mut s) = shared.lock() {
-                                    for i in 0..EQ_BANDS {
-                                        s.auto_eq[i] = if first { suggestion[i] }
-                                            else { s.auto_eq[i]
-                                                + (suggestion[i] - s.auto_eq[i]) * 0.3 };
-                                    }
-                                }
+                                apply_eq_override(setter, &params, &shared,
+                                    &suggestion, if first { 0.6 } else { 0.3 });
                             }
                         }
                         // Multiband + glue targets.
@@ -1455,16 +1488,16 @@ pub fn create(
                         let mut max_move = 0.0f32;
                         match key {
                             "eq" => {
+                                // No reference: nothing to learn —
+                                // status explains, never crash.
+                                // With reference: override manual
+                                // node gains live (Shawn).
                                 if let Some((_, ref_curve, _, _, _)) = &reference {
                                     if analyzed {
                                         let suggestion = suggest_eq(&input_curve, ref_curve);
-                                        if let Ok(mut sh) = shared.lock() {
-                                            for i in 0..EQ_BANDS {
-                                                let d = suggestion[i] - sh.auto_eq[i];
-                                                max_move = max_move.max(d.abs());
-                                                sh.auto_eq[i] += d * 0.35;
-                                            }
-                                        }
+                                        max_move = apply_eq_override(
+                                            setter, &params, &shared,
+                                            &suggestion, 0.35);
                                     }
                                 }
                             }
@@ -1689,14 +1722,23 @@ pub fn create(
                         {
                             let undo_id = egui::Id::new("mr_undo_stack");
                             let stack = ctx.data(|d| d.get_temp::<
-                                Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                 .unwrap_or_default();
                             if ui.add_enabled(!stack.is_empty(),
                                 egui::Button::new(format!("Undo ({})", stack.len())))
                                 .clicked() {
                                 let mut stack = stack;
-                                if let Some((snap, eq, gain)) = stack.pop() {
+                                if let Some((snap, eq, gain, nodes)) = stack.pop() {
                                     comp_restore(setter, &params, &snap);
+                                    // Restore manual EQ node gains
+                                    // (learning overrides them live;
+                                    // Undo brings his settings back).
+                                    for (p, v) in eq_gain_params(&params)
+                                        .iter().zip(&nodes) {
+                                        setter.begin_set_parameter(p);
+                                        setter.set_parameter(p, *v);
+                                        setter.end_set_parameter(p);
+                                    }
                                     setter.begin_set_parameter(&params.output_gain);
                                     setter.set_parameter(&params.output_gain, gain);
                                     setter.end_set_parameter(&params.output_gain);
@@ -1730,10 +1772,11 @@ pub fn create(
                             {
                                 let undo_id = egui::Id::new("mr_undo_stack");
                                 let mut stack = ctx.data(|d| d.get_temp::<
-                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                     .unwrap_or_default();
                                 stack.push((comp_snapshot(&params), auto_eq,
-                                            params.output_gain.value()));
+                                            params.output_gain.value(),
+                                            params.eq_gains()));
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
@@ -1781,10 +1824,11 @@ pub fn create(
                                         {
                                 let undo_id = egui::Id::new("mr_undo_stack");
                                 let mut stack = ctx.data(|d| d.get_temp::<
-                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                     .unwrap_or_default();
                                 stack.push((comp_snapshot(&params), auto_eq,
-                                            params.output_gain.value()));
+                                            params.output_gain.value(),
+                                            params.eq_gains()));
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
@@ -1826,10 +1870,11 @@ pub fn create(
                             {
                                 let undo_id = egui::Id::new("mr_undo_stack");
                                 let mut stack = ctx.data(|d| d.get_temp::<
-                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                     .unwrap_or_default();
                                 stack.push((comp_snapshot(&params), auto_eq,
-                                            params.output_gain.value()));
+                                            params.output_gain.value(),
+                                            params.eq_gains()));
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
@@ -1902,10 +1947,11 @@ pub fn create(
                             {
                                 let undo_id = egui::Id::new("mr_undo_stack");
                                 let mut stack = ctx.data(|d| d.get_temp::<
-                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                     .unwrap_or_default();
                                 stack.push((comp_snapshot(&params), auto_eq,
-                                            params.output_gain.value()));
+                                            params.output_gain.value(),
+                                            params.eq_gains()));
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
@@ -2213,10 +2259,11 @@ pub fn create(
                                 {
                                     let undo_id = egui::Id::new("mr_undo_stack");
                                     let mut stack = ctx.data(|d| d.get_temp::<
-                                        Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                        Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                         .unwrap_or_default();
                                     stack.push((comp_snapshot(&params), auto_eq,
-                                                params.output_gain.value()));
+                                                params.output_gain.value(),
+                                                params.eq_gains()));
                                     if stack.len() > 20 { stack.remove(0); }
                                     ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                                 }
@@ -2328,10 +2375,11 @@ pub fn create(
                             {
                                     let undo_id = egui::Id::new("mr_undo_stack");
                                     let mut stack = ctx.data(|d| d.get_temp::<
-                                        Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                        Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                         .unwrap_or_default();
                                     stack.push((comp_snapshot(&params), auto_eq,
-                                                params.output_gain.value()));
+                                                params.output_gain.value(),
+                                                params.eq_gains()));
                                     if stack.len() > 20 { stack.remove(0); }
                                     ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                                 }
@@ -2363,8 +2411,16 @@ pub fn create(
                         if engaged_button(ui,
                             if learning { "Auto match EQ only — learning…" } else { "Auto match EQ only" },
                             learning)
-                            .on_hover_text("EQ only: learns the reference curve match, then you review Apply/Discard. The Interstellar Auto switch learns EQ + multiband + glue together.")
+                            .on_hover_text("EQ only: learns the reference curve match live, overriding manual node gains (Undo restores them), then locks. The Interstellar Auto switch learns EQ + multiband + glue together.")
                             .clicked() {
+                            if reference.is_none() && !learning {
+                                // Nothing to match against: explain,
+                                // don't start a learn that can never
+                                // settle (and never crash the host).
+                                if let Ok(mut sh) = shared.lock() {
+                                    sh.status = "Load a reference track first — Auto match EQ learns from it.".into();
+                                }
+                            } else {
                             // Direct learn (wizards removed —
                             // they crashed Shawn's DAW): press ->
                             // progress bar + live adjustment ->
@@ -2372,10 +2428,11 @@ pub fn create(
                             {
                                 let undo_id = egui::Id::new("mr_undo_stack");
                                 let mut stack = ctx.data(|d| d.get_temp::<
-                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                     .unwrap_or_default();
                                 stack.push((comp_snapshot(&params), auto_eq,
-                                            params.output_gain.value()));
+                                            params.output_gain.value(),
+                                            params.eq_gains()));
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
@@ -2392,6 +2449,7 @@ pub fn create(
                                         "mr_done_eq"), false);
                                 }
                             });
+                            }
                         }
                         if reference.is_some()
                             && engaged_button(ui, "Remove reference", false).clicked() {
@@ -2594,10 +2652,11 @@ pub fn create(
                             {
                                 let undo_id = egui::Id::new("mr_undo_stack");
                                 let mut stack = ctx.data(|d| d.get_temp::<
-                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                     .unwrap_or_default();
                                 stack.push((comp_snapshot(&params), auto_eq,
-                                            params.output_gain.value()));
+                                            params.output_gain.value(),
+                                            params.eq_gains()));
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
@@ -2675,10 +2734,11 @@ pub fn create(
                             {
                                 let undo_id = egui::Id::new("mr_undo_stack");
                                 let mut stack = ctx.data(|d| d.get_temp::<
-                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
                                     .unwrap_or_default();
                                 stack.push((comp_snapshot(&params), auto_eq,
-                                            params.output_gain.value()));
+                                            params.output_gain.value(),
+                                            params.eq_gains()));
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
@@ -2932,5 +2992,38 @@ mod title_font_tests {
         }
         assert_eq!(families[0], "Proportional");
         assert!(families[1].contains("orbitron"), "got {}", families[1]);
+    }
+
+    /// Text fields must accept typed input once focused (advisor
+    /// question, preset name). Simulates egui text events into a
+    /// focused TextEdit exactly as the advisor field is built.
+    /// (The Windows delivery side is egui-baseview's
+    /// windows_keyboard_workaround, enabled in Cargo.toml: the
+    /// parented plugin/standalone window otherwise never gets
+    /// keyboard focus — egui-baseview issue #20.)
+    #[test]
+    fn text_edit_accepts_typed_input_when_focused() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        // Pass 1: render + request focus (advisor-open behavior).
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let resp = ui.add_sized([900.0, 60.0],
+                    egui::TextEdit::multiline(&mut text)
+                        .id_salt("mr_advisor_question_field"));
+                resp.request_focus();
+            });
+        });
+        // Pass 2: typed text event arrives.
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Text("why boomy?".to_owned()));
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_sized([900.0, 60.0],
+                    egui::TextEdit::multiline(&mut text)
+                        .id_salt("mr_advisor_question_field"));
+            });
+        });
+        assert_eq!(text, "why boomy?");
     }
 }

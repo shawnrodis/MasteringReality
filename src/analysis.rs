@@ -306,8 +306,12 @@ pub fn load_reference(path: &std::path::Path) -> Result<ReferenceInfo, String> {
 ///   when bands differed by 6-8 dB), ±4 dB at the 60 Hz / 12 kHz
 ///   extremes to protect sub rumble and harshness, soft-kneed.
 pub fn suggest_eq(input: &[f32; EQ_BANDS], reference: &[f32; EQ_BANDS]) -> [f32; EQ_BANDS] {
+    // Panic/NaN guard: non-finite analysis values (silence,
+    // corrupt reference) become 0 — Auto match must never crash
+    // or poison the DSP with NaN gains.
+    let clean = |v: f32| if v.is_finite() { v.clamp(-60.0, 30.0) } else { 0.0 };
     let mut diff = [0f32; EQ_BANDS];
-    for i in 0..EQ_BANDS { diff[i] = reference[i] - input[i]; }
+    for i in 0..EQ_BANDS { diff[i] = clean(reference[i]) - clean(input[i]); }
     let mean = diff.iter().sum::<f32>() / EQ_BANDS as f32;
     for d in &mut diff { *d -= mean; }
     // Smooth across neighbors (0.25 / 0.5 / 0.25).
@@ -381,6 +385,20 @@ mod eq_tests {
             assert!((a[i] - b[i]).abs() < 1e-4,
                 "band {i} changed with pure level offset");
         }
+    }
+
+    #[test]
+    fn non_finite_inputs_never_panic_or_poison() {
+        // Auto match press with silence/corrupt analysis must
+        // produce finite, capped corrections (host-crash guard).
+        let input = [f32::NAN, f32::INFINITY, -70.0, 0.0,
+                     f32::NEG_INFINITY, 1e30, -1e30, f32::NAN];
+        let reference = [0.0; EQ_BANDS];
+        let corr = suggest_eq(&input, &reference);
+        assert!(corr.iter().all(|c| c.is_finite() && c.abs() <= 6.0),
+            "corrections must be finite/capped: {corr:?}");
+        let corr2 = suggest_eq(&reference, &input);
+        assert!(corr2.iter().all(|c| c.is_finite() && c.abs() <= 6.0));
     }
 
     #[test]
