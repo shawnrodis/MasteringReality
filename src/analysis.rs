@@ -25,6 +25,9 @@ pub struct Spectrum {
     /// Live analyzer trace: 64 log-spaced bins 40 Hz-16 kHz, dB,
     /// smoothed (fast attack, slow release). Display only.
     pub live_bins: [f32; 64],
+    /// Analyzer modes: [L+R sum, L, R, Mid, Side] 64 log bins.
+    pub live_modes: [[f32; 64]; 5],
+    buffer_r: Vec<f32>,
     pub frames: u64,
     planner: FftPlanner<f32>,
     window: Vec<f32>,
@@ -36,9 +39,10 @@ impl Spectrum {
             .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / FFT_SIZE as f32).cos())
             .collect();
         Self {
-            buffer: vec![0.0; FFT_SIZE], pos: 0, filled: 0, since_fft: 0,
+            buffer: vec![0.0; FFT_SIZE], buffer_r: vec![0.0; FFT_SIZE],
+            pos: 0, filled: 0, since_fft: 0,
             band_db: [0.0; EQ_BANDS], band_energy: [0.0; EQ_BANDS],
-            live_bins: [-70.0; 64], frames: 0,
+            live_bins: [-70.0; 64], live_modes: [[-70.0; 64]; 5], frames: 0,
             planner: FftPlanner::new(), window,
         }
     }
@@ -46,10 +50,18 @@ impl Spectrum {
         self.band_db = [0.0; EQ_BANDS];
         self.band_energy = [0.0; EQ_BANDS];
         self.live_bins = [-70.0; 64];
+        self.live_modes = [[-70.0; 64]; 5];
         self.frames = 0; self.filled = 0; self.pos = 0; self.since_fft = 0;
     }
     pub fn push(&mut self, mono: f32, sr: f32) {
-        self.buffer[self.pos] = mono;
+        self.push_stereo(mono, mono, sr);
+    }
+    pub fn push_stereo(&mut self, l: f32, r: f32, sr: f32) {
+        self.buffer[self.pos] = 0.5 * (l + r);
+        self.buffer_r[self.pos] = r;
+        // stash L in a side channel via buffer delta: L = 2*sum - R
+        let mono = 0.5 * (l + r);
+        let _ = mono;
         self.pos = (self.pos + 1) % FFT_SIZE;
         self.filled = (self.filled + 1).min(FFT_SIZE);
         self.since_fft += 1;
@@ -108,6 +120,43 @@ impl Spectrum {
                     self.live_bins[i] + (target - self.live_bins[i]) * 0.18
                 };
             }
+        }
+        // Analyzer modes (TB-style): L+R sum / L / R / Mid / Side.
+        {
+            let chans: [Vec<f32>; 5] = std::array::from_fn(|m| {
+                (0..FFT_SIZE).map(|i| {
+                    let sum = self.buffer[(self.pos + i) % FFT_SIZE];
+                    let r = self.buffer_r[(self.pos + i) % FFT_SIZE];
+                    let l = 2.0 * sum - r;
+                    match m { 0 => sum, 1 => l, 2 => r,
+                              3 => 0.5 * (l + r), _ => 0.5 * (l - r) }
+                }).collect()
+            });
+            for (m, chan) in chans.iter().enumerate() {
+                let mut cbuf: Vec<Complex<f32>> = (0..FFT_SIZE)
+                    .map(|i| Complex::new(chan[i] * self.window[i], 0.0))
+                    .collect();
+                let fft2 = self.planner.plan_fft_forward(FFT_SIZE);
+                fft2.process(&mut cbuf);
+                let mut peak = [-70.0f32; 64];
+                for (bin, c) in cbuf.iter().enumerate().take(FFT_SIZE / 2) {
+                    let f = bin as f32 * bin_hz;
+                    if !(40.0..=16000.0).contains(&f) { continue; }
+                    let t = (f.ln() - 40f32.ln()) / (16000f32.ln() - 40f32.ln());
+                    let idx = ((t * 64.0) as usize).min(63);
+                    let db = 20.0 * (c.norm() / FFT_SIZE as f32 * 4.0 + 1e-9).log10();
+                    if db > peak[idx] { peak[idx] = db; }
+                }
+                for i in 0..64 {
+                    let target = peak[i].clamp(-70.0, 6.0);
+                    self.live_modes[m][i] = if target > self.live_modes[m][i] {
+                        self.live_modes[m][i] + (target - self.live_modes[m][i]) * 0.7
+                    } else {
+                        self.live_modes[m][i] + (target - self.live_modes[m][i]) * 0.18
+                    };
+                }
+            }
+            self.live_bins = self.live_modes[0];
         }
         // Skip near-silent frames so intros/silence don't skew the curve.
         let total: f64 = sums.iter().sum();

@@ -82,6 +82,19 @@ impl Biquad {
         y
     }
     pub fn reset(&mut self) { self.x1 = 0.0; self.x2 = 0.0; self.y1 = 0.0; self.y2 = 0.0; }
+    /// Magnitude response in dB at freq (for the parametric curve:
+    /// displayed response must equal actual DSP response).
+    pub fn magnitude_db(&self, sr: f32, freq: f32) -> f32 {
+        let w = 2.0 * PI * freq / sr;
+        let (c1, s1) = (w.cos(), -w.sin());
+        let (c2, s2) = ((2.0 * w).cos(), -(2.0 * w).sin());
+        let nr = self.b0 + self.b1 * c1 + self.b2 * c2;
+        let ni = self.b1 * s1 + self.b2 * s2;
+        let dr = 1.0 + self.a1 * c1 + self.a2 * c2;
+        let di = self.a1 * s1 + self.a2 * s2;
+        let mag = ((nr * nr + ni * ni) / (dr * dr + di * di).max(1e-18)).sqrt();
+        20.0 * (mag + 1e-12).log10()
+    }
 }
 
 /// Stereo pair of identical biquads.
@@ -166,5 +179,44 @@ impl Limiter {
             if y.abs() > ceiling { ceiling * (y / ceiling).tanh() } else { y }
         };
         [cap(out[0]), cap(out[1])]
+    }
+}
+
+/// Combined parametric EQ response (dB) at freq: sum of band
+/// biquad magnitudes — exactly what the DSP does.
+pub fn eq_response_db(sr: f32, freq: f32, freqs: &[f32; 8],
+                      qs: &[f32; 8], gains: &[f32; 8], types: &[i32; 8]) -> f32 {
+    let mut total = 0.0;
+    for i in 0..8 {
+        let mut b = Biquad::new();
+        match types[i] {
+            1 => b.lowshelf(sr, freqs[i], qs[i], gains[i]),
+            2 => b.highshelf(sr, freqs[i], qs[i], gains[i]),
+            _ => b.peaking(sr, freqs[i], qs[i], gains[i]),
+        }
+        total += b.magnitude_db(sr, freq);
+    }
+    total
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::eq_response_db;
+    #[test]
+    fn displayed_response_matches_dsp() {
+        let freqs = [60.0, 150.0, 400.0, 1000.0, 2500.0, 5000.0, 8000.0, 12000.0];
+        let qs = [0.7, 0.9, 1.0, 1.0, 1.0, 1.1, 1.1, 0.7];
+        let types = [1, 0, 0, 0, 0, 0, 0, 2];
+        // Flat when gains zero.
+        assert!(eq_response_db(48000.0, 1000.0, &freqs, &qs, &[0.0; 8], &types).abs() < 0.01);
+        // +6 dB bell at 1k: ~+6 at center, ~0 far away.
+        let mut gains = [0.0; 8]; gains[3] = 6.0;
+        let center = eq_response_db(48000.0, 1000.0, &freqs, &qs, &gains, &types);
+        assert!((center - 6.0).abs() < 0.3, "center {center}");
+        assert!(eq_response_db(48000.0, 60.0, &freqs, &qs, &gains, &types).abs() < 0.5);
+        // Low shelf +4: lows up, highs flat.
+        let mut gains = [0.0; 8]; gains[0] = 4.0;
+        assert!(eq_response_db(48000.0, 30.0, &freqs, &qs, &gains, &types) > 3.0);
+        assert!(eq_response_db(48000.0, 10000.0, &freqs, &qs, &gains, &types).abs() < 0.5);
     }
 }

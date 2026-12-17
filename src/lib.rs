@@ -32,6 +32,7 @@ pub struct Shared {
     pub input_curve: [f32; EQ_BANDS],
     /// Live spectrum analyzer bins (dB), display only.
     pub live_spectrum: [f32; 64],
+    pub live_modes: [[f32; 64]; 5],
     pub input_analyzed: bool,
     /// Per-multiband input dynamics (rms_db, peak_db), published live.
     pub input_band_dynamics: [(f32, f32); 4],
@@ -61,7 +62,7 @@ impl Default for Shared {
             recent_lufs: -70.0,
             true_peak: -70.0, limiter_gr: 0.0, bus_gr: 0.0,
             mb_gr: [0.0; 4], input_curve: [0.0; EQ_BANDS],
-            live_spectrum: [-70.0; 64],
+            live_spectrum: [-70.0; 64], live_modes: [[-70.0; 64]; 5],
             input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
             reset_analysis: false, update_status: String::new(), standalone: false,
@@ -108,6 +109,8 @@ pub struct MasteringParams {
     #[id = "eqq5"] pub eqq5: FloatParam, #[id = "eqq6"] pub eqq6: FloatParam,
     #[id = "eqq7"] pub eqq7: FloatParam, #[id = "eqq8"] pub eqq8: FloatParam,
     #[id = "mono_check"] pub mono_check: BoolParam,
+    /// Analyzer mode: 0 Off, 1 L+R sum (default), 2 L/R, 3 S/M.
+    #[id = "analyzer_mode"] pub analyzer_mode: FloatParam,
     // Per-band filter type: 0 bell, 1 low shelf, 2 high shelf.
     #[id = "eqt1"] pub eqt1: FloatParam, #[id = "eqt2"] pub eqt2: FloatParam,
     #[id = "eqt3"] pub eqt3: FloatParam, #[id = "eqt4"] pub eqt4: FloatParam,
@@ -199,6 +202,8 @@ impl Default for MasteringParams {
             eqq7: FloatParam::new("EQ7 Q", 1.1, FloatRange::Linear { min: 0.4, max: 8.0 }),
             eqq8: FloatParam::new("EQ8 Q", 0.7, FloatRange::Linear { min: 0.4, max: 8.0 }),
             mono_check: BoolParam::new("Mono check", false),
+            analyzer_mode: FloatParam::new("Analyzer mode", 1.0,
+                FloatRange::Linear { min: 0.0, max: 3.0 }),
             eqt1: FloatParam::new("EQ1 type", 1.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
             eqt2: FloatParam::new("EQ2 type", 0.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
             eqt3: FloatParam::new("EQ3 type", 0.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
@@ -479,7 +484,7 @@ impl Plugin for MasteringReality {
             let trim = 10f32.powf(p.input_trim.value() / 20.0);
             x = [x[0] * trim, x[1] * trim];
             // Analyze the input as it plays through.
-            self.spectrum.push(0.5 * (x[0] + x[1]), self.sr);
+            self.spectrum.push_stereo(x[0], x[1], self.sr);
             if p.hpf_on.value() {
                 for ch in 0..2 { x[ch] = self.hpf.0[ch].process(x[ch]); }
             }
@@ -559,6 +564,7 @@ impl Plugin for MasteringReality {
                 s.input_band_dynamics[i] = (st.rms_db, st.peak_db);
             }
             s.live_spectrum = self.spectrum.live_bins;
+            s.live_modes = self.spectrum.live_modes;
             s.input_peak_db = self.input_peak_db;
             let denom = (self.corr_acc[1] * self.corr_acc[2]).sqrt();
             s.correlation = if denom > 1e-12 {

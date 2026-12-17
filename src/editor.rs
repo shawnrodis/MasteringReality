@@ -398,7 +398,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
                params: &MasteringParams, input: &[f32; EQ_BANDS],
                reference: Option<&[f32; EQ_BANDS]>, auto: &[f32; EQ_BANDS],
                amount: f32, faders: &[f32; EQ_BANDS],
-               spectrum: &[f32; 64], mb_gr: &[f32; 4], height: f32) {
+               modes: &[[f32; 64]; 5], mb_gr: &[f32; 4], height: f32) {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::click_and_drag());
@@ -467,25 +467,33 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
                 egui::FontId::proportional(8.5), PINK);
         }
     }
-    // Live spectrum analyzer trace behind the curves (-60..0 dB
-    // mapped to plot height, log-frequency).
+    // Analyzer traces (TB modes): Off / L+R sum (default) /
+    // L/R pan / S/M width. Faint, behind the response curve.
     {
-        let mut pts = Vec::with_capacity(64);
-        for i in 0..64 {
-            let t = i as f32 / 63.0;
-            let x = plot.left() + t * plot.width();
-            let frac = ((spectrum[i] + 60.0) / 60.0).clamp(0.0, 1.0);
-            let y = plot.bottom() - frac * plot.height();
-            pts.push(egui::pos2(x, y));
-        }
-        for w in pts.windows(2) {
-            let quad = vec![w[0], w[1],
-                egui::pos2(w[1].x, plot.bottom()),
-                egui::pos2(w[0].x, plot.bottom())];
-            painter.add(egui::Shape::convex_polygon(
-                quad, VIOLET.gamma_multiply(0.14), egui::Stroke::NONE));
-            painter.line_segment([w[0], w[1]],
-                egui::Stroke::new(1.5, VIOLET.gamma_multiply(0.75)));
+        let mode = params.analyzer_mode.value().round() as i32;
+        let traces: &[(usize, egui::Color32)] = match mode {
+            0 => &[],
+            2 => &[(1, CYAN), (2, PINK)],
+            3 => &[(3, CYAN), (4, PINK)],
+            _ => &[(0, VIOLET)],
+        };
+        for (m, color) in traces {
+            let bins = &modes[*m];
+            let pts: Vec<egui::Pos2> = (0..64).map(|i| {
+                let t = i as f32 / 63.0;
+                let x = plot.left() + t * plot.width();
+                let frac = ((bins[i] + 60.0) / 60.0).clamp(0.0, 1.0);
+                egui::pos2(x, plot.bottom() - frac * plot.height())
+            }).collect();
+            for w in pts.windows(2) {
+                let quad = vec![w[0], w[1],
+                    egui::pos2(w[1].x, plot.bottom()),
+                    egui::pos2(w[0].x, plot.bottom())];
+                painter.add(egui::Shape::convex_polygon(
+                    quad, color.gamma_multiply(0.10), egui::Stroke::NONE));
+                painter.line_segment([w[0], w[1]],
+                    egui::Stroke::new(1.2, color.gamma_multiply(0.55)));
+            }
         }
     }
     // Smooth curve through the 8 band values: Catmull-Rom in
@@ -516,25 +524,32 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
             painter.line_segment([seg[0], seg[1]], egui::Stroke::new(w, color));
         }
     };
+    // PRIMARY curve = actual parametric filter response (combined
+    // biquad magnitude, like TB Parametric), 0 dB center, filled.
+    // Reference/track shape curves are faint behind it.
+    let gains: [f32; EQ_BANDS] = std::array::from_fn(
+        |i| faders[i] + auto[i] * amount);
+    let resp_at = |f: f32| crate::dsp::eq_response_db(
+        48000.0, f, &params.eq_freqs(), &params.eq_qs(),
+        &gains, &params.eq_types());
     let after: [f32; EQ_BANDS] = std::array::from_fn(
-        |i| input[i] + auto[i] * amount + faders[i]);
-    let after_pts = smooth(&after);
-    let input_pts = smooth(input);
-    // Fill between your track and after-EQ (the correction area).
-    if auto.iter().any(|v| v.abs() > 0.05)
-        || faders.iter().any(|v| v.abs() > 0.05) {
-        for i in 0..input_pts.len() - 1 {
-            let quad = vec![input_pts[i], input_pts[i + 1],
-                            after_pts[i + 1], after_pts[i]];
-            painter.add(egui::Shape::convex_polygon(
-                quad, NEBULA.gamma_multiply(0.20), egui::Stroke::NONE));
-        }
+        |i| resp_at(params.eq_freqs()[i]));
+    let resp_pts: Vec<egui::Pos2> = (0..=160).map(|i| {
+        let lf = fmin.ln() + (fmax.ln() - fmin.ln()) * i as f32 / 160.0;
+        egui::pos2(x_of(lf.exp()), y_of(resp_at(lf.exp())))
+    }).collect();
+    let zero_y = y_of(0.0);
+    for w in resp_pts.windows(2) {
+        let quad = vec![w[0], w[1],
+            egui::pos2(w[1].x, zero_y), egui::pos2(w[0].x, zero_y)];
+        painter.add(egui::Shape::convex_polygon(
+            quad, NEBULA.gamma_multiply(0.22), egui::Stroke::NONE));
     }
     if let Some(r) = reference {
-        stroke_curve(&smooth(r), CYAN, 2.0);
+        stroke_curve(&smooth(r), CYAN.gamma_multiply(0.55), 1.5);
     }
-    stroke_curve(&input_pts, VIOLET, 2.0);
-    stroke_curve(&after_pts, NEBULA, 2.5);
+    stroke_curve(&smooth(input), VIOLET.gamma_multiply(0.55), 1.5);
+    stroke_curve(&resp_pts, NEBULA, 3.0);
     // True parametric nodes (Shawn): drag = frequency/gain,
     // scroll over a node = Q, double-click resets the band.
     let freqs = params.eq_freqs();
@@ -566,7 +581,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
                 setter.end_set_parameter(freq_params[i]);
                 let db = ((plot.bottom() - pos.y) / plot.height())
                     .clamp(0.0, 1.0) * 24.0 - 18.0;
-                let gain = (db - input[i] - auto[i] * amount).clamp(-12.0, 12.0);
+                let gain = (db - auto[i] * amount).clamp(-12.0, 12.0);
                 setter.begin_set_parameter(gain_params[i]);
                 setter.set_parameter(gain_params[i], gain);
                 setter.end_set_parameter(gain_params[i]);
@@ -614,8 +629,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
                 egui::FontId::proportional(11.0), STAR);
         }
     }
-    let legend = [("Reference", CYAN), ("Your track", VIOLET),
-                  ("After EQ", NEBULA)];
+    let legend = [("Response", NEBULA), ("Reference", CYAN), ("Your track", VIOLET)];
     for (i, (text, color)) in legend.iter().enumerate() {
         painter.text(egui::pos2(plot.left() + 8.0, plot.top() + 10.0 + 14.0 * i as f32),
             egui::Align2::LEFT_CENTER, format!("\u{2014} {text}"),
@@ -964,11 +978,11 @@ pub fn create(
                  s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs, r.band_dynamics, r.true_peak_db)),
                  s.input_band_dynamics,
                  s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone,
-                 s.live_spectrum, s.recent_lufs, s.input_peak_db, s.input_rms_db, s.correlation)
+                 s.live_spectrum, s.live_modes, s.recent_lufs, s.input_peak_db, s.input_rms_db, s.correlation)
             };
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
-                 update_status, standalone, live_spectrum, recent_lufs,
+                 update_status, standalone, live_spectrum, live_modes, recent_lufs,
                  input_peak_db, input_rms_db, correlation) = snap;
 
             // ---- AUTO engine (one switch, Shawn 2026-12-16) ----
@@ -2337,7 +2351,7 @@ pub fn create(
                     curve_graph(ui, setter, &params, &input_curve,
                         reference.as_ref().map(|(_, c, _, _, _)| c), &auto_eq,
                         params.eq_amount.value(), &params.eq_gains(),
-                        &live_spectrum, &mb_gr, layout::LEFT_GRAPH_H);
+                        &live_modes, &mb_gr, layout::LEFT_GRAPH_H);
                     // Selected-node readout row (TB Parametric style):
                     // section, filter type, frequency, gain, Q.
                     {
@@ -2357,6 +2371,18 @@ pub fn create(
                                     + auto_eq[sel] * params.eq_amount.value(),
                                 params.eq_qs()[sel]))
                                 .color(STAR).size(12.0).monospace());
+                            {
+                                let mode = params.analyzer_mode.value().round() as i32;
+                                let name = match mode { 0 => "Analyzer: Off",
+                                    2 => "Analyzer: L/R", 3 => "Analyzer: S/M",
+                                    _ => "Analyzer: L+R" };
+                                if engaged_button(ui, name, mode != 0).clicked() {
+                                    setter.begin_set_parameter(&params.analyzer_mode);
+                                    setter.set_parameter(&params.analyzer_mode,
+                                        ((mode + 1) % 4) as f32);
+                                    setter.end_set_parameter(&params.analyzer_mode);
+                                }
+                            }
                             if engaged_button(ui, "Cycle type", false).clicked() {
                                 let next = ((params.eq_types()[sel] + 1) % 3) as f32;
                                 setter.begin_set_parameter(type_params[sel]);
