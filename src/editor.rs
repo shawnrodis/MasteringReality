@@ -629,6 +629,30 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
     let mut selected = ui.ctx().data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(3);
     if response.clicked() {
         if let Some(i) = hovered { selected = i; }
+        else if let Some(pos) = response.interact_pointer_pos() {
+            // Pro-Q style: click anywhere on the curve moves the
+            // nearest band there (freq + gain), selects it.
+            if plot.contains(pos) {
+                let t = ((pos.x - plot.left()) / plot.width())
+                    .clamp(0.0, 1.0);
+                let f = (fmin.ln() + t * (fmax.ln() - fmin.ln())).exp();
+                let i = (0..EQ_BANDS).min_by(|a, b| {
+                    (freqs[*a].ln() - f.ln()).abs()
+                        .partial_cmp(&(freqs[*b].ln() - f.ln()).abs())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                }).unwrap_or(0);
+                selected = i;
+                setter.begin_set_parameter(freq_params[i]);
+                setter.set_parameter(freq_params[i], f);
+                setter.end_set_parameter(freq_params[i]);
+                let db = ((plot.bottom() - pos.y) / plot.height())
+                    .clamp(0.0, 1.0) * 24.0 - 18.0;
+                let gain = (db - auto[i] * amount).clamp(-12.0, 12.0);
+                setter.begin_set_parameter(gain_params[i]);
+                setter.set_parameter(gain_params[i], gain);
+                setter.end_set_parameter(gain_params[i]);
+            }
+        }
     }
     if response.dragged() {
         if let Some(i) = hovered { selected = i; }
@@ -644,7 +668,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
         painter.text(pt, egui::Align2::CENTER_CENTER,
             format!("{}", i + 1), egui::FontId::proportional(11.5),
             if selected == i { egui::Color32::from_rgb(8, 16, 28) } else { STAR });
-        if hovered == Some(i) {
+        if hovered == Some(i) || drag_node == Some(i) {
             painter.text(egui::pos2(pt.x, pt.y - 20.0),
                 egui::Align2::CENTER_CENTER,
                 format!("{:.0} Hz {:+.1} dB Q {:.1}",
@@ -1137,7 +1161,7 @@ pub fn create(
                     let tick_id = egui::Id::new("mr_auto_tick");
                     let last = ctx.data(|d| d.get_temp::<f64>(tick_id))
                         .unwrap_or(0.0);
-                    if !prev_on || now - last >= 0.8 {
+                    if !prev_on || now - last >= 0.3 {
                         ctx.data_mut(|d| d.insert_temp(tick_id, now));
                         let first = !prev_on;
                         // EQ match toward the reference.
@@ -1307,7 +1331,7 @@ pub fn create(
                         let tick_id = egui::Id::new(format!("mr_learn_{key}_tick"));
                         let last = ctx.data(|d| d.get_temp::<f64>(tick_id))
                             .unwrap_or(0.0);
-                        if now - last < 0.8 { continue; }
+                        if now - last < 0.3 { continue; }
                         ctx.data_mut(|d| d.insert_temp(tick_id, now));
                         // Compute targets + apply lerped; track move.
                         let mut max_move = 0.0f32;
@@ -2551,88 +2575,100 @@ pub fn create(
                         reference.as_ref().map(|(_, c, _, _, _)| c), &auto_eq,
                         params.eq_amount.value(), &params.eq_gains(),
                         &live_modes, &mb_gr, layout::LEFT_GRAPH_H);
-                    // Selected-node readout row (TB Parametric style):
-                    // section, filter type, frequency, gain, Q.
+                    // Selected-node controls: EVERY field editable
+                    // (Shawn): section prev/next, type dropdown,
+                    // freq/gain/Q DragValues (type exact or scrub).
                     {
-                        let sel = ctx.data(|d| d.get_temp::<usize>(
-                            egui::Id::new("mr_eq_selected"))).unwrap_or(3);
+                        let mut sel = ctx.data(|d| d.get_temp::<usize>(
+                            egui::Id::new("mr_eq_selected"))).unwrap_or(3)
+                            .min(EQ_BANDS - 1);
                         let type_params = [&params.eqt1, &params.eqt2, &params.eqt3,
                             &params.eqt4, &params.eqt5, &params.eqt6,
                             &params.eqt7, &params.eqt8];
-                        let type_name = match params.eq_types()[sel] {
-                            1 => "Low shelf", 2 => "High shelf", _ => "Bell",
-                        };
+                        let freq_params = [&params.eqf1, &params.eqf2,
+                            &params.eqf3, &params.eqf4, &params.eqf5,
+                            &params.eqf6, &params.eqf7, &params.eqf8];
+                        let gain_params = [&params.eq1, &params.eq2,
+                            &params.eq3, &params.eq4, &params.eq5,
+                            &params.eq6, &params.eq7, &params.eq8];
+                        let q_params = [&params.eqq1, &params.eqq2,
+                            &params.eqq3, &params.eqq4, &params.eqq5,
+                            &params.eqq6, &params.eqq7, &params.eqq8];
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!(
-                                "Section {} · {type_name} · {:.0} Hz · {:+.1} dB · Q {:.2}",
-                                sel + 1, params.eq_freqs()[sel],
-                                params.eq_gains()[sel]
-                                    + auto_eq[sel] * params.eq_amount.value(),
-                                params.eq_qs()[sel]))
-                                .color(STAR).size(12.0).monospace());
-                            {
-                                let mode = params.analyzer_mode.value().round() as i32;
-                                ui.label(egui::RichText::new("Analyzer")
-                                    .color(MUTED).size(10.5));
-                                for (m, name) in [(1, "L+R sum"), (2, "L/R"),
-                                                  (3, "S/M"), (0, "Off")] {
-                                    if engaged_button(ui, name, mode == m).clicked() {
-                                        setter.begin_set_parameter(&params.analyzer_mode);
-                                        setter.set_parameter(&params.analyzer_mode, m as f32);
-                                        setter.end_set_parameter(&params.analyzer_mode);
-                                    }
-                                }
+                            if engaged_button(ui, "◀", false).clicked() {
+                                sel = (sel + EQ_BANDS - 1) % EQ_BANDS;
                             }
-                            if engaged_button(ui, "Cycle type", false).clicked() {
-                                let next = ((params.eq_types()[sel] + 1) % 3) as f32;
-                                setter.begin_set_parameter(type_params[sel]);
-                                setter.set_parameter(type_params[sel], next);
-                                setter.end_set_parameter(type_params[sel]);
+                            ui.label(egui::RichText::new(format!(
+                                "Section {}", sel + 1))
+                                .color(STAR).size(12.0).strong());
+                            if engaged_button(ui, "▶", false).clicked() {
+                                sel = (sel + 1) % EQ_BANDS;
+                            }
+                            ctx.data_mut(|d| d.insert_temp(
+                                egui::Id::new("mr_eq_selected"), sel));
+                            let mut ty = params.eq_types()[sel];
+                            egui::ComboBox::from_id_salt("mr_eq_type")
+                                .selected_text(match ty {
+                                    1 => "Low shelf", 2 => "High shelf",
+                                    _ => "Bell" })
+                                .width(92.0)
+                                .show_ui(ui, |ui| {
+                                    for (v, name) in [(0, "Bell"),
+                                        (1, "Low shelf"), (2, "High shelf")] {
+                                        if ui.selectable_value(&mut ty, v, name)
+                                            .clicked() {
+                                            setter.begin_set_parameter(type_params[sel]);
+                                            setter.set_parameter(type_params[sel], v as f32);
+                                            setter.end_set_parameter(type_params[sel]);
+                                        }
+                                    }
+                                });
+                            let mut freq = params.eq_freqs()[sel];
+                            ui.label(egui::RichText::new("Hz")
+                                .color(MUTED).size(10.5));
+                            if ui.add(egui::DragValue::new(&mut freq)
+                                .range(30.0..=18000.0).speed(4.0)
+                                .max_decimals(0)).changed() {
+                                setter.begin_set_parameter(freq_params[sel]);
+                                setter.set_parameter(freq_params[sel], freq);
+                                setter.end_set_parameter(freq_params[sel]);
+                            }
+                            let mut gain = params.eq_gains()[sel];
+                            ui.label(egui::RichText::new("dB")
+                                .color(MUTED).size(10.5));
+                            if ui.add(egui::DragValue::new(&mut gain)
+                                .range(-12.0..=12.0).speed(0.05)
+                                .fixed_decimals(1)).changed() {
+                                setter.begin_set_parameter(gain_params[sel]);
+                                setter.set_parameter(gain_params[sel], gain);
+                                setter.end_set_parameter(gain_params[sel]);
+                            }
+                            let mut q = params.eq_qs()[sel];
+                            ui.label(egui::RichText::new("Q")
+                                .color(MUTED).size(10.5));
+                            if ui.add(egui::DragValue::new(&mut q)
+                                .range(0.4..=8.0).speed(0.02)
+                                .fixed_decimals(2)).changed() {
+                                setter.begin_set_parameter(q_params[sel]);
+                                setter.set_parameter(q_params[sel], q);
+                                setter.end_set_parameter(q_params[sel]);
                             }
                         });
-                        // Roomy steppers for the selected node:
-                        // freq by semitone, gain by 0.5 dB, Q steps.
                         ui.horizontal(|ui| {
-                            let freq_params = [&params.eqf1, &params.eqf2,
-                                &params.eqf3, &params.eqf4, &params.eqf5,
-                                &params.eqf6, &params.eqf7, &params.eqf8];
-                            let gain_params = [&params.eq1, &params.eq2,
-                                &params.eq3, &params.eq4, &params.eq5,
-                                &params.eq6, &params.eq7, &params.eq8];
-                            let q_params = [&params.eqq1, &params.eqq2,
-                                &params.eqq3, &params.eqq4, &params.eqq5,
-                                &params.eqq6, &params.eqq7, &params.eqq8];
-                            let mut step = |ui: &mut egui::Ui,
-                                            label: &str,
-                                            param: &FloatParam,
-                                            value: f32| {
-                                if engaged_button(ui, label, false).clicked() {
-                                    setter.begin_set_parameter(param);
-                                    setter.set_parameter(param, value);
-                                    setter.end_set_parameter(param);
+                            let mode = params.analyzer_mode.value().round() as i32;
+                            ui.label(egui::RichText::new("Analyzer")
+                                .color(MUTED).size(10.5));
+                            for (m, name) in [(1, "L+R sum"), (2, "L/R"),
+                                              (3, "S/M"), (0, "Off")] {
+                                if engaged_button(ui, name, mode == m).clicked() {
+                                    setter.begin_set_parameter(&params.analyzer_mode);
+                                    setter.set_parameter(&params.analyzer_mode, m as f32);
+                                    setter.end_set_parameter(&params.analyzer_mode);
                                 }
-                            };
-                            ui.label(egui::RichText::new("Freq")
-                                .color(MUTED).size(11.0));
-                            step(ui, "−", freq_params[sel],
-                                 (params.eq_freqs()[sel] / 1.0595).max(30.0));
-                            step(ui, "+", freq_params[sel],
-                                 (params.eq_freqs()[sel] * 1.0595).min(18000.0));
-                            ui.label(egui::RichText::new("Gain")
-                                .color(MUTED).size(11.0));
-                            step(ui, "−", gain_params[sel],
-                                 (params.eq_gains()[sel] - 0.5).clamp(-12.0, 12.0));
-                            step(ui, "+", gain_params[sel],
-                                 (params.eq_gains()[sel] + 0.5).clamp(-12.0, 12.0));
-                            ui.label(egui::RichText::new("Q")
-                                .color(MUTED).size(11.0));
-                            step(ui, "−", q_params[sel],
-                                 (params.eq_qs()[sel] / 1.25).clamp(0.4, 8.0));
-                            step(ui, "+", q_params[sel],
-                                 (params.eq_qs()[sel] * 1.25).clamp(0.4, 8.0));
+                            }
                             ui.label(egui::RichText::new(
-                                "Shift-drag node = fine")
-                                .color(MUTED).size(10.0));
+                                "Click curve: move nearest band · Shift-drag: fine · scroll node: Q")
+                                .color(MUTED).size(9.5));
                         });
                     }
                     ui.add_space(6.0);
