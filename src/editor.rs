@@ -1050,7 +1050,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
     ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
-    ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (127.0.0.1:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick from your installed models in the Model picker (remembered between sessions; a saved model that isn't installed is switched to one that is), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes. Typing: click the question box first. Spaces are rescued even when the DAW grabs the spacebar for transport; if other keystrokes still go missing, enable the DAW's send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper keyboard-focus option). Same applies to the preset-name and node value fields."),
+    ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (127.0.0.1:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick from your installed models in the Model picker (remembered between sessions; a saved model that isn't installed is switched to one that is), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it proposes a settings list under its answer — nothing changes until you press Apply advisor suggestions (guardrail-clamped, Undo snapshot taken first); answers take as long as your local model takes. Typing: click the question box first. Spaces are rescued even when the DAW grabs the spacebar for transport; if other keystrokes still go missing, enable the DAW's send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper keyboard-focus option). Same applies to the preset-name and node value fields."),
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
     ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP."),
     ("Presets", "Header selector: < > steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
@@ -1289,6 +1289,57 @@ fn read_rs_mode(ctx: &egui::Context) -> bool {
 ///    real typing activity, so hitting play in the DAW later
 ///    doesn't type spaces into a still-focused field.
 /// Returns true if a space was injected.
+
+/// Advisor Apply (Shawn: "advisor move knobs too?"): the advisor
+/// emits a machine-readable ```settings block (id=value lines).
+/// Parse + guardrail-clamp to sane ranges; nothing applies
+/// without Shawn pressing Apply (Undo snapshot taken first).
+fn advisor_clamp(id: &str, v: f32) -> Option<f32> {
+    if !v.is_finite() { return None; }
+    let (lo, hi) = match id {
+        "hpf_freq" => (10.0, 120.0),
+        "lowpass_freq" => (4000.0, 20000.0),
+        "lowpass_res" => (0.5, 2.0),
+        "lowpass_gain" | "input_trim" | "output_gain" => (-12.0, 12.0),
+        "eq_amount" => (0.0, 1.0),
+        "eq1"|"eq2"|"eq3"|"eq4"|"eq5"|"eq6"|"eq7"|"eq8" => (-6.0, 6.0),
+        "mb1_thr"|"mb2_thr"|"mb3_thr"|"mb4_thr"|"bus_thr" => (-40.0, 0.0),
+        "mb1_ratio"|"mb2_ratio"|"mb3_ratio"|"mb4_ratio"|"bus_ratio" => (1.0, 6.0),
+        "mb1_makeup"|"mb2_makeup"|"mb3_makeup"|"mb4_makeup"|"bus_makeup" => (0.0, 6.0),
+        "bus_attack" => (0.1, 100.0),
+        "bus_release" => (10.0, 1000.0),
+        "clip_drive" => (0.0, 6.0),
+        "ceiling" => (-3.0, -0.3),
+        "target_lufs" => (-19.0, -9.0),
+        _ => return None,
+    };
+    Some(v.clamp(lo, hi))
+}
+
+fn parse_advisor_settings(answer: &str) -> Vec<(String, f32)> {
+    let mut out: Vec<(String, f32)> = Vec::new();
+    let mut in_block = false;
+    for line in answer.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_block = t.contains("settings") && !in_block;
+            continue;
+        }
+        if !in_block { continue; }
+        if let Some((id, val)) = t.split_once('=') {
+            let id = id.trim().to_string();
+            if let Ok(v) = val.trim().trim_end_matches(',').parse::<f32>() {
+                if let Some(c) = advisor_clamp(&id, v) {
+                    out.retain(|(i, _)| *i != id);
+                    out.push((id, c));
+                }
+            }
+        }
+    }
+    out.truncate(24);
+    out
+}
+
 fn rescue_space_key(ctx: &egui::Context) -> bool {
     if !ctx.wants_keyboard_input() {
         return false;
@@ -2047,7 +2098,7 @@ pub fn create(
                         }
                         let manual_id = egui::Id::new("mr_manual_open");
                         let mut manual_open = ctx.data(|d| d.get_temp::<bool>(manual_id)).unwrap_or(false);
-                        if engaged_button(ui, if manual_open { "Manual" } else { "? Manual" }, manual_open).clicked() {
+                        if engaged_button(ui, "Manual", manual_open).clicked() {
                             manual_open = !manual_open;
                             ctx.data_mut(|d| {
                                 d.insert_temp(manual_id, manual_open);
@@ -2456,7 +2507,7 @@ pub fn create(
                                     });
                             }
                             ui.label(egui::RichText::new(
-                                "Local Ollama at 127.0.0.1:11434. Advisor only advises — it never changes settings.")
+                                "Local Ollama at 127.0.0.1:11434. Advisor proposes; nothing changes until you press Apply.")
                                 .color(MUTED).size(11.0));
                         });
                         ui.add_space(6.0);
@@ -2509,7 +2560,7 @@ pub fn create(
                                 None => vec!["no reference loaded".into()],
                             };
                             let prompt = format!(
-                                "You are a mastering advisor inside the Mastering Reality plugin.                                  Explain in plain language and suggest concrete tweaks. Do not claim you changed anything.\n                                 Preset: {preset_name}. Reference: {}.\n                                 Integrated {integrated:.1} LUFS (target {:.1}), true peak {true_peak:.1} dBTP,                                  limiter GR {lim_gr:.1} dB, glue GR {bus_gr:.1} dB, multiband GR {:?}.\n                                 Curve difference vs reference per band: {}.\n                                 Current settings: {}.\nQuestion: {}",
+                                "You are a mastering advisor inside the Mastering Reality plugin.                                  Explain in plain language and suggest concrete tweaks. Do not claim you changed anything. After your explanation, end with a machine-readable block exactly like:\n```settings\neq3=1.5\nbus_thr=-14\n```\nOnly include settings you recommend changing, using these ids: hpf_freq, lowpass_freq, eq_amount, eq1-eq8 (band gains dB), mb1_thr..mb4_thr, mb1_ratio..mb4_ratio, mb1_makeup..mb4_makeup, bus_thr, bus_ratio, bus_attack, bus_release, bus_makeup, clip_drive, ceiling, target_lufs, output_gain, input_trim. Values are absolute settings, not deltas. If no changes, emit an empty settings block.\n                                 Preset: {preset_name}. Reference: {}.\n                                 Integrated {integrated:.1} LUFS (target {:.1}), true peak {true_peak:.1} dBTP,                                  limiter GR {lim_gr:.1} dB, glue GR {bus_gr:.1} dB, multiband GR {:?}.\n                                 Curve difference vs reference per band: {}.\n                                 Current settings: {}.\nQuestion: {}",
                                 reference.as_ref().map(|(n, _, _, _, _)| n.as_str()).unwrap_or("none"),
                                 params.target_lufs.value(), mb_gr,
                                 curve_diff.join(", "), settings.join(", "),
@@ -2554,12 +2605,70 @@ pub fn create(
                             });
                         }
                         ui.add_space(8.0);
-                        egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                             ui.label(egui::RichText::new(if answer.is_empty() {
                                     "Ask a question and the advisor will read the measurements and suggest tweaks."
                                 } else { &answer })
                                 .color(STAR).size(13.0));
                         });
+                        // Advisor Apply: proposed changes list,
+                        // guardrail-clamped, never auto-applied.
+                        let proposals = parse_advisor_settings(&answer);
+                        let dismissed = ctx.data(|d| d.get_temp::<String>(
+                            egui::Id::new("mr_advisor_dismissed")))
+                            .unwrap_or_default();
+                        if !proposals.is_empty() && dismissed != answer {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new(
+                                "Proposed changes (nothing applied yet):")
+                                .color(accent_light()).strong().size(12.0));
+                            for (id, v) in &proposals {
+                                let cur = float_params(&params).iter()
+                                    .find(|(i, _)| i == id)
+                                    .map(|(_, p)| p.value());
+                                ui.label(egui::RichText::new(match cur {
+                                    Some(c) => format!("{id}: {c:.2} -> {v:.2}"),
+                                    None => format!("{id}: -> {v:.2}"),
+                                }).color(STAR).size(12.0).monospace());
+                            }
+                            ui.horizontal(|ui| {
+                                if engaged_button(ui,
+                                    "Apply advisor suggestions", false).clicked() {
+                                    // Undo snapshot first.
+                                    let undo_id = egui::Id::new("mr_undo_stack");
+                                    let mut stack = ctx.data(|d| d.get_temp::<
+                                        Vec<(Vec<f32>, [f32; EQ_BANDS], f32, [f32; EQ_BANDS])>>(undo_id))
+                                        .unwrap_or_default();
+                                    stack.push((comp_snapshot(&params), auto_eq,
+                                                params.output_gain.value(),
+                                                params.eq_gains()));
+                                    if stack.len() > 20 { stack.remove(0); }
+                                    ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                                    let fps = float_params(&params);
+                                    for (id, v) in &proposals {
+                                        if let Some((_, par)) = fps.iter()
+                                            .find(|(i, _)| i == id) {
+                                            setter.begin_set_parameter(par);
+                                            setter.set_parameter(par, *v);
+                                            setter.end_set_parameter(par);
+                                        }
+                                    }
+                                    if let Ok(mut sh) = shared.lock() {
+                                        sh.status = format!(
+                                            "Applied {} advisor suggestion(s). Undo restores previous settings.",
+                                            proposals.len());
+                                    }
+                                    let ans = answer.clone();
+                                    ctx.data_mut(|d| d.insert_temp(
+                                        egui::Id::new("mr_advisor_dismissed"), ans));
+                                }
+                                if engaged_button(ui, "Discard", false).clicked() {
+                                    let ans = answer.clone();
+                                    ctx.data_mut(|d| d.insert_temp(
+                                        egui::Id::new("mr_advisor_dismissed"), ans));
+                                }
+                            });
+                        }
                         ctx.data_mut(|d| {
                             d.insert_temp(model_id, model);
                             d.insert_temp(q_id, question);
@@ -3707,6 +3816,17 @@ mod title_font_tests {
                 assert!(shapes <= 2, "normal mode shapes: {shapes}");
             }
         }
+    }
+
+
+    #[test]
+    fn advisor_settings_parse_and_clamp() {
+        let ans = "Try this.\n```settings\neq3=99\nbus_thr=-14\nclip_drive=-2\nbogus=1\nroom_gain=-15\n```\nDone";
+        let got = parse_advisor_settings(ans);
+        assert_eq!(got, vec![("eq3".to_string(), 6.0),
+                             ("bus_thr".to_string(), -14.0),
+                             ("clip_drive".to_string(), 0.0)]);
+        assert!(parse_advisor_settings("no block eq3=1").is_empty());
     }
 
     /// String audit, enforced (Shawn screenshot: "Interstellar
