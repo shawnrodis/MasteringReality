@@ -25,6 +25,22 @@ const GREEN: egui::Color32 = egui::Color32::from_rgb(74, 199, 120);
 const AMBER: egui::Color32 = egui::Color32::from_rgb(230, 170, 60);
 const TRACK: egui::Color32 = egui::Color32::from_rgb(44, 54, 72);
 
+/// Register Orbitron (SIL OFL 1.1, embedded) for the title only —
+/// segmented sci-fi lettering like the Reality Shift artwork
+/// (Shawn). Body UI stays clean neutral sans.
+fn register_title_font(ctx: &egui::Context) {
+    let id = egui::Id::new("mr_orbitron_registered");
+    if ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) { return; }
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("orbitron".to_owned(),
+        egui::FontData::from_static(
+            include_bytes!("../assets/Orbitron.ttf")).into());
+    fonts.families.insert(egui::FontFamily::Name("orbitron".into()),
+        vec!["orbitron".to_owned()]);
+    ctx.set_fonts(fonts);
+    ctx.data_mut(|d| d.insert_temp(id, true));
+}
+
 fn starfield(ui: &egui::Ui) {
     let rect = ui.ctx().screen_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::background());
@@ -697,7 +713,7 @@ fn gr_strip(ui: &mut egui::Ui, items: &[(&str, f32)], peaks: &mut [f32; 6]) {
             peaks[i] = peaks[i].max(*gr);
             peaks[i] += 0.02; // decay toward 0 (gr is negative dB)
             if peaks[i] > 0.0 { peaks[i] = 0.0; }
-            cell(ui, 48.0, 82.0, |ui| {
+            cell(ui, 46.0, 82.0, |ui| {
                 let frac = (-gr / 12.0).clamp(0.0, 1.0);
                 let peak_frac = (-peaks[i] / 12.0).clamp(0.0, 1.0);
                 let (rect, _) = ui.allocate_exact_size(
@@ -1470,6 +1486,7 @@ pub fn create(
             egui::CentralPanel::default()
                 .frame(egui::Frame::none())
                 .show(ctx, |ui| {
+                register_title_font(ctx);
                 starfield(ui);
                 let full = ui.max_rect();
                 let lay = layout::compute(full.width(), full.height());
@@ -1497,7 +1514,9 @@ pub fn create(
                             painter.circle_filled(c + egui::vec2(15.0, 0.0), 2.0, STAR);
                         }
                         ui.label(egui::RichText::new("MASTERING REALITY")
-                            .color(STAR).strong().size(21.0));
+                            .font(egui::FontId::new(20.0,
+                                egui::FontFamily::Name("orbitron".into())))
+                            .color(STAR));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
                             .color(CYAN).size(12.0));
                         let advisor_id = egui::Id::new("mr_advisor_open");
@@ -2253,7 +2272,7 @@ pub fn create(
                 section_at(ui, rect(lay.bridge),
                     "Loudness — Spotify / DistroKid", |ui| {
                     ui.horizontal_top(|ui| {
-                        cell(ui, 130.0, 104.0, |ui| {
+                        cell(ui, 118.0, 104.0, |ui| {
                             ui.label(egui::RichText::new(
                                 if integrated <= -70.0 { "—".to_string() }
                                 else { format!("{integrated:.1}") })
@@ -2320,16 +2339,16 @@ pub fn create(
                             ui.horizontal(|ui| {
                                 ui.add_sized([74.0, 14.0], egui::Label::new(
                                     egui::RichText::new("Limiter GR").color(MUTED).size(10.5)));
-                                gr_meter(ui, lim_gr, 152.0);
+                                gr_meter(ui, lim_gr, 140.0);
                                 ui.label(egui::RichText::new(format!("{lim_gr:.1} dB"))
                                     .color(STAR).size(10.5).monospace());
                             });
                         });
                         ui.separator();
                         ui.horizontal(|ui| {
-                            knob(ui, setter, &params.target_lufs, "Target", 56.0);
-                            knob(ui, setter, &params.output_gain, "Output gain", 56.0);
-                            knob(ui, setter, &params.ceiling, "Ceiling", 56.0);
+                            knob(ui, setter, &params.target_lufs, "Target", 52.0);
+                            knob(ui, setter, &params.output_gain, "Output gain", 52.0);
+                            knob(ui, setter, &params.ceiling, "Ceiling", 52.0);
                         });
                         ui.vertical(|ui| {
                             // Auto loudness is a toggle: ON maintains
@@ -2409,7 +2428,7 @@ pub fn create(
                                 ("Glue", bus_gr), ("Limiter", lim_gr),
                             ], &mut peaks);
                             ctx.data_mut(|d| d.insert_temp(peak_id, peaks));
-                            lufs_history(ui, ctx, short_term, 288.0);
+                            lufs_history(ui, ctx, short_term, 276.0);
                         });
                     });
                 });
@@ -2553,14 +2572,15 @@ pub fn create(
                                 .color(STAR).size(12.0).monospace());
                             {
                                 let mode = params.analyzer_mode.value().round() as i32;
-                                let name = match mode { 0 => "Analyzer: Off",
-                                    2 => "Analyzer: L/R", 3 => "Analyzer: S/M",
-                                    _ => "Analyzer: L+R" };
-                                if engaged_button(ui, name, mode != 0).clicked() {
-                                    setter.begin_set_parameter(&params.analyzer_mode);
-                                    setter.set_parameter(&params.analyzer_mode,
-                                        ((mode + 1) % 4) as f32);
-                                    setter.end_set_parameter(&params.analyzer_mode);
+                                ui.label(egui::RichText::new("Analyzer")
+                                    .color(MUTED).size(10.5));
+                                for (m, name) in [(1, "L+R sum"), (2, "L/R"),
+                                                  (3, "S/M"), (0, "Off")] {
+                                    if engaged_button(ui, name, mode == m).clicked() {
+                                        setter.begin_set_parameter(&params.analyzer_mode);
+                                        setter.set_parameter(&params.analyzer_mode, m as f32);
+                                        setter.end_set_parameter(&params.analyzer_mode);
+                                    }
                                 }
                             }
                             if engaged_button(ui, "Cycle type", false).clicked() {

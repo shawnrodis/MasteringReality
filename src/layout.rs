@@ -102,10 +102,10 @@ pub fn content_budgets() -> [Budget; 12] {
     [
         // Bridge: readout + meters + 3 knobs + buttons + GR strip
         Budget { name: "bridge width", available: inner(l.bridge), needed:
-            130.0 + 104.0
-            + (74.0 + ITEM_SPACING + 152.0 + ITEM_SPACING + 62.0)
-            + 3.0 * knob_cell(56.0) + 150.0
-            + (6.0 * 48.0 + 5.0 * ITEM_SPACING)
+            118.0 + 104.0
+            + (74.0 + ITEM_SPACING + 140.0 + ITEM_SPACING + 62.0)
+            + 3.0 * knob_cell(52.0) + 150.0
+            + (6.0 * 46.0 + 5.0 * ITEM_SPACING)
             + 5.0 * SEPARATOR_W + 9.0 * ITEM_SPACING },
         // Left: widest of (Amount knob + band-gain readouts)
         // and (Load reference + A/B toggle + big AUTO switch 176)
