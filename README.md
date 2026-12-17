@@ -14,9 +14,9 @@ Free and open source (GPL-3.0).
 
 ## Demo
 
-[![Mastering Reality demo — mastering a track in the DAW (click to watch)](docs/demo-poster.jpg)](https://github.com/shawnrodis/MasteringReality/blob/main/docs/demo.mp4)
+https://github.com/user-attachments/assets/e37ef656-0836-432e-bf99-3c37f514e0dd
 
-*▶ Click the image to watch. One minute of Mastering Reality at work
+*One minute of Mastering Reality at work
 in a DAW session: Full Auto
 has learned from the reference track and locked, and the loudness
 meters settle in around the -14 LUFS streaming target with true peak
