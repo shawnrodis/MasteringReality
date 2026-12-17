@@ -542,26 +542,53 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
                     &params.eqq5, &params.eqq6, &params.eqq7, &params.eqq8];
     let mut hovered: Option<usize> = None;
     if let Some(pos) = response.hover_pos() {
-        let mut best = 18.0f32;
+        let mut best = 28.0f32; // generous node hit target
         for i in 0..EQ_BANDS {
             let pt = egui::pos2(x_of(freqs[i]), y_of(after[i]));
             let d = pt.distance(pos);
             if d < best { best = d; hovered = Some(i); }
         }
     }
-    if let Some(i) = hovered {
+    // Drag capture: once grabbed, the node stays grabbed even if
+    // the pointer outruns it (comfortable frequency sweeps).
+    let drag_id = egui::Id::new("mr_eq_drag_node");
+    if response.drag_started() {
+        if let Some(i) = hovered {
+            ui.ctx().data_mut(|d| d.insert_temp(drag_id, i));
+        }
+    }
+    if response.drag_stopped() {
+        ui.ctx().data_mut(|d| d.insert_temp(drag_id, usize::MAX));
+    }
+    let drag_node = ui.ctx().data(|d| d.get_temp::<usize>(drag_id))
+        .filter(|i| *i < EQ_BANDS);
+    if let Some(i) = drag_node.or(hovered) {
         if response.dragged() {
             if let Some(pos) = response.interact_pointer_pos() {
-                // Horizontal -> frequency (log), vertical -> gain
-                // (node sits on input+auto+fader; solve fader).
-                let t = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
-                let f = (fmin.ln() + t * (fmax.ln() - fmin.ln())).exp();
+                // Horizontal -> frequency (log), vertical -> gain.
+                // Shift = fine drag (quarter-speed relative moves).
+                let fine = ui.input(|inp| inp.modifiers.shift);
+                let (f, gain) = if fine {
+                    let d = response.drag_delta();
+                    let octaves = d.x / plot.width()
+                        * ((fmax / fmin).log2()) * 0.25;
+                    let f = (freqs[i] * 2f32.powf(octaves))
+                        .clamp(fmin, fmax);
+                    let db_per_px = 24.0 / plot.height();
+                    let gain = (faders[i] - d.y * db_per_px * 0.25)
+                        .clamp(-12.0, 12.0);
+                    (f, gain)
+                } else {
+                    let t = ((pos.x - plot.left()) / plot.width())
+                        .clamp(0.0, 1.0);
+                    let f = (fmin.ln() + t * (fmax.ln() - fmin.ln())).exp();
+                    let db = ((plot.bottom() - pos.y) / plot.height())
+                        .clamp(0.0, 1.0) * 24.0 - 18.0;
+                    (f, (db - auto[i] * amount).clamp(-12.0, 12.0))
+                };
                 setter.begin_set_parameter(freq_params[i]);
                 setter.set_parameter(freq_params[i], f);
                 setter.end_set_parameter(freq_params[i]);
-                let db = ((plot.bottom() - pos.y) / plot.height())
-                    .clamp(0.0, 1.0) * 24.0 - 18.0;
-                let gain = (db - auto[i] * amount).clamp(-12.0, 12.0);
                 setter.begin_set_parameter(gain_params[i]);
                 setter.set_parameter(gain_params[i], gain);
                 setter.end_set_parameter(gain_params[i]);
@@ -593,16 +620,16 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
     ui.ctx().data_mut(|d| d.insert_temp(sel_id, selected));
     for i in 0..EQ_BANDS {
         let pt = egui::pos2(x_of(freqs[i]), y_of(after[i]));
-        let r = if selected == i { 11.0 } else if hovered == Some(i) { 9.0 } else { 8.0 };
+        let r = if selected == i { 13.0 } else if hovered == Some(i) { 11.5 } else { 10.0 };
         painter.circle_filled(pt, r,
             if selected == i { STAR } else { NEBULA });
         painter.circle_stroke(pt, r, egui::Stroke::new(1.5,
             if selected == i { NEBULA } else { STAR }));
         painter.text(pt, egui::Align2::CENTER_CENTER,
-            format!("{}", i + 1), egui::FontId::proportional(10.0),
+            format!("{}", i + 1), egui::FontId::proportional(11.5),
             if selected == i { egui::Color32::from_rgb(8, 16, 28) } else { STAR });
         if hovered == Some(i) {
-            painter.text(egui::pos2(pt.x, pt.y - 16.0),
+            painter.text(egui::pos2(pt.x, pt.y - 20.0),
                 egui::Align2::CENTER_CENTER,
                 format!("{:.0} Hz {:+.1} dB Q {:.1}",
                     freqs[i], faders[i] + auto[i] * amount, qs[i]),
@@ -2499,10 +2526,54 @@ pub fn create(
                                 setter.end_set_parameter(type_params[sel]);
                             }
                         });
+                        // Roomy steppers for the selected node:
+                        // freq by semitone, gain by 0.5 dB, Q steps.
+                        ui.horizontal(|ui| {
+                            let freq_params = [&params.eqf1, &params.eqf2,
+                                &params.eqf3, &params.eqf4, &params.eqf5,
+                                &params.eqf6, &params.eqf7, &params.eqf8];
+                            let gain_params = [&params.eq1, &params.eq2,
+                                &params.eq3, &params.eq4, &params.eq5,
+                                &params.eq6, &params.eq7, &params.eq8];
+                            let q_params = [&params.eqq1, &params.eqq2,
+                                &params.eqq3, &params.eqq4, &params.eqq5,
+                                &params.eqq6, &params.eqq7, &params.eqq8];
+                            let mut step = |ui: &mut egui::Ui,
+                                            label: &str,
+                                            param: &FloatParam,
+                                            value: f32| {
+                                if engaged_button(ui, label, false).clicked() {
+                                    setter.begin_set_parameter(param);
+                                    setter.set_parameter(param, value);
+                                    setter.end_set_parameter(param);
+                                }
+                            };
+                            ui.label(egui::RichText::new("Freq")
+                                .color(MUTED).size(11.0));
+                            step(ui, "−", freq_params[sel],
+                                 (params.eq_freqs()[sel] / 1.0595).max(30.0));
+                            step(ui, "+", freq_params[sel],
+                                 (params.eq_freqs()[sel] * 1.0595).min(18000.0));
+                            ui.label(egui::RichText::new("Gain")
+                                .color(MUTED).size(11.0));
+                            step(ui, "−", gain_params[sel],
+                                 (params.eq_gains()[sel] - 0.5).clamp(-12.0, 12.0));
+                            step(ui, "+", gain_params[sel],
+                                 (params.eq_gains()[sel] + 0.5).clamp(-12.0, 12.0));
+                            ui.label(egui::RichText::new("Q")
+                                .color(MUTED).size(11.0));
+                            step(ui, "−", q_params[sel],
+                                 (params.eq_qs()[sel] / 1.25).clamp(0.4, 8.0));
+                            step(ui, "+", q_params[sel],
+                                 (params.eq_qs()[sel] * 1.25).clamp(0.4, 8.0));
+                            ui.label(egui::RichText::new(
+                                "Shift-drag node = fine")
+                                .color(MUTED).size(10.0));
+                        });
                     }
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
-                        knob(ui, setter, &params.eq_amount, "Amount", 80.0);
+                        knob(ui, setter, &params.eq_amount, "Amount", 64.0);
                         ui.separator();
                         // Band gains at a glance (node values; the
                         // old fader row duplicated these — removed,
