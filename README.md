@@ -153,6 +153,11 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
   gain reduction, LUFS/true peak, settings, preset); it cannot hear
   your audio and never changes parameters itself. If Ollama isn't
   reachable it just says so; everything else works without it.
+  Typing: click the question box first; if your DAW still eats
+  keystrokes (spacebar starts playback), enable its
+  send-all-keyboard-input-to-plugin option for this plugin
+  (REAPER: right-click the plugin in the FX chain). Same applies
+  to the preset-name and node value fields.
 
 ## Genre preset notes
 

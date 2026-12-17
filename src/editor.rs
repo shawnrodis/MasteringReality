@@ -959,7 +959,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
     ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
-    ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes."),
+    ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes. Typing: click the question box first; if your DAW still eats keystrokes (spacebar starts playback), enable its send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain). Same applies to the preset-name and node value fields."),
     ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
@@ -1669,6 +1669,9 @@ pub fn create(
                                 if advisor_open {
                                     // One overlay at a time.
                                     d.insert_temp(egui::Id::new("mr_manual_open"), false);
+                                    // Refocus question field on open.
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_advisor_focus_done"), false);
                                 }
                             });
                         }
@@ -1862,8 +1865,12 @@ pub fn create(
                                 flash_active(ctx, "mr_preset_save_flash", 2.0)
                                 || ctx.data(|d| d.get_temp::<bool>(
                                     egui::Id::new("mr_preset_save_open"))).unwrap_or(false)).clicked() {
-                            ctx.data_mut(|d| d.insert_temp(
-                                egui::Id::new("mr_preset_save_open"), true));
+                            ctx.data_mut(|d| {
+                                d.insert_temp(
+                                    egui::Id::new("mr_preset_save_open"), true);
+                                d.insert_temp(
+                                    egui::Id::new("mr_preset_focus_done"), false);
+                            });
                         }
                         let is_user = all_presets[idx].factory == false;
                         if ui.add_enabled(is_user,
@@ -1928,7 +1935,17 @@ pub fn create(
                         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                         .show(ctx, |ui| {
                             ui.label("Preset name:");
-                            ui.text_edit_singleline(&mut name);
+                            let name_resp = ui.add(
+                                egui::TextEdit::singleline(&mut name)
+                                    .id_salt("mr_preset_name_field"));
+                            // Focus the field when the dialog opens
+                            // so typing works immediately.
+                            let focus_id = egui::Id::new("mr_preset_focus_done");
+                            if !ctx.data(|d| d.get_temp::<bool>(focus_id))
+                                .unwrap_or(false) {
+                                name_resp.request_focus();
+                                ctx.data_mut(|d| d.insert_temp(focus_id, true));
+                            }
                             ui.horizontal(|ui| {
                                 if engaged_button(ui, "Save",
                                         flash_active(ctx, "mr_preset_save_flash", 2.0)).clicked()
@@ -1975,7 +1992,9 @@ pub fn create(
                         let mut question = ctx.data(|d| d.get_temp::<String>(q_id)).unwrap_or_default();
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Model:").color(MUTED).size(11.0));
-                            ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(&mut model));
+                            ui.add_sized([220.0, 22.0],
+                                egui::TextEdit::singleline(&mut model)
+                                    .id_salt("mr_advisor_model_field"));
                             ui.label(egui::RichText::new(
                                 "Local Ollama at localhost:11434. Advisor only advises — it never changes settings.")
                                 .color(MUTED).size(11.0));
@@ -1983,9 +2002,21 @@ pub fn create(
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("Your question (or leave blank for a general read):")
                             .color(MUTED).size(11.0));
-                        ui.add_sized([900.0, 60.0],
-                            egui::TextEdit::multiline(&mut question).hint_text(
+                        let q_resp = ui.add_sized([900.0, 60.0],
+                            egui::TextEdit::multiline(&mut question)
+                                .id_salt("mr_advisor_question_field")
+                                .hint_text(
                                 "e.g. Why does the low end feel boomy? What should I tweak first?"));
+                        // Focus the question field when the advisor
+                        // opens so typing works immediately (with
+                        // the egui-baseview Windows keyboard-focus
+                        // workaround enabled in Cargo.toml).
+                        let focus_id = egui::Id::new("mr_advisor_focus_done");
+                        if !ctx.data(|d| d.get_temp::<bool>(focus_id))
+                            .unwrap_or(false) {
+                            q_resp.request_focus();
+                            ctx.data_mut(|d| d.insert_temp(focus_id, true));
+                        }
                         ui.add_space(6.0);
                         let (busy, answer) = {
                             let sh = shared.lock().unwrap();

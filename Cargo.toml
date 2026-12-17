@@ -11,6 +11,12 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", features = ["standalone"] }
 nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
+# Direct dep only to enable egui-baseview's Windows keyboard-focus
+# workaround via feature unification (same rev nih_plug_egui pins):
+# without it the parented plugin window never gets keyboard focus
+# on Windows, so TextEdit fields (advisor, preset name) can't be
+# typed into in the VST3/standalone. See egui-baseview issue #20.
+egui-baseview = { git = "https://github.com/BillyDM/egui-baseview.git", rev = "ec70c3fe6b2f070dcacbc22924431edbe24bd1c0", features = ["windows_keyboard_workaround"] }
 rustfft = "6.2"
 symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "pcm"] }
 rfd = "0.15"
