@@ -1896,7 +1896,7 @@ pub fn create(
                             current = all_presets[next].name.clone();
                         }
                         egui::ComboBox::from_id_salt("mr_preset_combo")
-                            .width(214.0)
+                            .width(178.0)
                             .selected_text(format!("{} — {}", all_presets[idx].genre, current))
                             .show_ui(ui, |ui| {
                                 let mut last_genre = String::new();
