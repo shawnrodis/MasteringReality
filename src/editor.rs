@@ -459,7 +459,7 @@ fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32, label: &str) -> bool {
         label_color);
     // ON/OFF state centered under the label, same text area.
     painter.text(egui::pos2(text_rect.center().x, text_rect.center().y + 9.0),
-        egui::Align2::CENTER_CENTER, if on { "● ON" } else { "○ OFF" },
+        egui::Align2::CENTER_CENTER, if on { "ON" } else { "OFF" },
         egui::FontId::proportional(11.0),
         if on { CYAN } else { MUTED });
     response.clicked()
@@ -972,7 +972,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes. Typing: click the question box first; if your DAW still eats keystrokes (spacebar starts playback), enable its send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain). Same applies to the preset-name and node value fields."),
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
     ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP."),
-    ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
+    ("Presets", "Header selector: < > steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
 
@@ -991,7 +991,7 @@ fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 fn engaged_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
     if active {
         ui.add(egui::Button::new(
-            egui::RichText::new(format!("\u{25cf} {text}"))
+            egui::RichText::new(text.to_string())
                 .color(egui::Color32::from_rgb(8, 16, 28)).strong().size(11.5))
             .fill(NEBULA)
             .stroke(egui::Stroke::new(1.5, VIOLET))
@@ -1823,7 +1823,7 @@ pub fn create(
                             .color(CYAN).size(12.0));
                         let advisor_id = egui::Id::new("mr_advisor_open");
                         let mut advisor_open = ctx.data(|d| d.get_temp::<bool>(advisor_id)).unwrap_or(false);
-                        if engaged_button(ui, if advisor_open { "✕ Advisor" } else { "Advisor" }, advisor_open).clicked() {
+                        if engaged_button(ui, if advisor_open { "Advisor" } else { "Advisor" }, advisor_open).clicked() {
                             advisor_open = !advisor_open;
                             ctx.data_mut(|d| {
                                 d.insert_temp(advisor_id, advisor_open);
@@ -1838,7 +1838,7 @@ pub fn create(
                         }
                         let manual_id = egui::Id::new("mr_manual_open");
                         let mut manual_open = ctx.data(|d| d.get_temp::<bool>(manual_id)).unwrap_or(false);
-                        if engaged_button(ui, if manual_open { "✕ Manual" } else { "? Manual" }, manual_open).clicked() {
+                        if engaged_button(ui, if manual_open { "Manual" } else { "? Manual" }, manual_open).clicked() {
                             manual_open = !manual_open;
                             ctx.data_mut(|d| {
                                 d.insert_temp(manual_id, manual_open);
@@ -1892,7 +1892,7 @@ pub fn create(
                         let mut current = ctx.data(|d| d.get_temp::<String>(current_id))
                             .unwrap_or_else(|| "Default / Flat".to_string());
                         let idx = all_presets.iter().position(|p| p.name == current).unwrap_or(0);
-                        if engaged_button(ui, "◀",
+                        if engaged_button(ui, "<",
                                 flash_active(ctx, "mr_preset_prev_flash", 0.8)).clicked()
                                 && !all_presets.is_empty() {
                             mark_flash(ctx, "mr_preset_prev_flash");
@@ -1990,7 +1990,7 @@ pub fn create(
                                     }
                                 }
                             });
-                        if engaged_button(ui, "▶",
+                        if engaged_button(ui, ">",
                                 flash_active(ctx, "mr_preset_next_flash", 0.8)).clicked()
                                 && !all_presets.is_empty() {
                             mark_flash(ctx, "mr_preset_next_flash");
@@ -2102,8 +2102,8 @@ pub fn create(
                         ui.with_layout(egui::Layout::right_to_left(
                             egui::Align::Center), |ui| {
                             if engaged_button(ui,
-                                if rs_mode { "● Reality Shift Mode" }
-                                else { "○ Reality Shift Mode" },
+                                if rs_mode { "Reality Shift Mode" }
+                                else { "Reality Shift Mode" },
                                 rs_mode).clicked() {
                                 let on = !rs_mode;
                                 ctx.data_mut(|d| d.insert_temp(rs_id, on));
@@ -2216,7 +2216,7 @@ pub fn create(
                         };
                         if ui.add_enabled(!busy, egui::Button::new(
                                 egui::RichText::new(
-                                    if busy { "\u{25cf} Asking…" } else { "Ask advisor" })
+                                    if busy { "Asking…" } else { "Ask advisor" })
                                     .color(if busy {
                                         egui::Color32::from_rgb(8, 16, 28)
                                     } else { STAR }).strong())
@@ -2451,7 +2451,7 @@ pub fn create(
                             });
                             if correlation < 0.0 {
                                 ui.label(egui::RichText::new(
-                                    "⚠ Negative correlation — mono will lose level/cancel.")
+                                    "Negative correlation — mono will lose level/cancel.")
                                     .color(PINK).size(10.0));
                             }
                             let reset_active = flash_active(ctx, "mr_reset_flash", 1.5);
@@ -2546,7 +2546,7 @@ pub fn create(
                             let ab = params.ab_ref.value();
                             if ui.add_sized([150.0, 30.0], egui::Button::new(
                                 egui::RichText::new(if ab {
-                                    "▶ REFERENCE (A/B)" } else {
+                                    "REFERENCE (A/B)" } else {
                                     "A/B REFERENCE" })
                                 .strong().size(13.0)
                                 .color(if ab { egui::Color32::from_rgb(10, 18, 30) } else { STAR }))
@@ -2728,13 +2728,13 @@ pub fn create(
                             &params.eqq3, &params.eqq4, &params.eqq5,
                             &params.eqq6, &params.eqq7, &params.eqq8];
                         ui.horizontal(|ui| {
-                            if engaged_button(ui, "◀", false).clicked() {
+                            if engaged_button(ui, "<", false).clicked() {
                                 sel = (sel + EQ_BANDS - 1) % EQ_BANDS;
                             }
                             ui.label(egui::RichText::new(format!(
                                 "Section {}", sel + 1))
                                 .color(STAR).size(12.0).strong());
-                            if engaged_button(ui, "▶", false).clicked() {
+                            if engaged_button(ui, ">", false).clicked() {
                                 sel = (sel + 1) % EQ_BANDS;
                             }
                             ctx.data_mut(|d| d.insert_temp(
@@ -3101,7 +3101,7 @@ pub fn create(
                             egui::Stroke::new(3.0, col));
                         painter.text(egui::pos2(c.x, rect.bottom() - 9.0),
                             egui::Align2::CENTER_CENTER,
-                            if on { "● ENGAGED" } else { "OFF" },
+                            if on { "ENGAGED" } else { "OFF" },
                             egui::FontId::proportional(10.0),
                             if on { VIOLET } else { MUTED });
                         ui.allocate_ui_with_layout(egui::vec2(228.0, 78.0),
@@ -3211,8 +3211,8 @@ pub fn create(
                         // Codec preview toggle (monitor only).
                         let codec = params.codec_on.value();
                         if engaged_button(ui,
-                            if codec { "● Codec preview" }
-                            else { "○ Codec preview" }, codec)
+                            if codec { "Codec preview" }
+                            else { "Codec preview" }, codec)
                             .on_hover_text("Preview only: rough streaming-encode approximation (16 kHz lowpass + quantization). Monitor only, never prints in render.")
                             .clicked() {
                             setter.begin_set_parameter(&params.codec_on);
@@ -3340,6 +3340,23 @@ mod title_font_tests {
         }
         assert_eq!(families[0], "Proportional");
         assert!(families[1].contains("orbitron"), "got {}", families[1]);
+    }
+
+
+    /// Regression: Reality Shift Mode toggle showed two tofu
+    /// squares (engaged_button prepended a filled-circle glyph and
+    /// the label carried another; neither exists in the embedded
+    /// font). No UI string may use glyphs outside the font.
+    #[test]
+    fn no_tofu_glyphs_in_ui_strings() {
+        let src = include_str!("editor.rs");
+        for g in ['\u{25cf}', '\u{25cb}', '\u{25c0}', '\u{25b6}',
+                  '\u{2715}', '\u{26a0}'] {
+            // Skip this test's own escape list.
+            let hits = src.matches(g).count();
+            assert_eq!(hits, 0, "tofu glyph U+{:04X} in editor.rs", g as u32);
+        }
+        assert!(!src.contains("\\u{25cf}"), "escaped tofu glyph");
     }
 
     /// Text fields must accept typed input once focused (advisor
