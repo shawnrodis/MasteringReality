@@ -9,34 +9,34 @@ use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui};
 use std::sync::{Arc, Mutex};
 
-// Hardware-console palette: deep charcoal/graphite, ONE warm amber
-// accent (studio hardware), muted steel for data, muted red for
-// warnings. No purple nebula gradients.
-const SPACE_BG: egui::Color32 = egui::Color32::from_rgb(17, 18, 20);
-const PANEL_TOP: egui::Color32 = egui::Color32::from_rgb(34, 36, 40);
-const PANEL_BOT: egui::Color32 = egui::Color32::from_rgb(24, 26, 29);
-const NEBULA: egui::Color32 = egui::Color32::from_rgb(217, 164, 65); // amber accent
-const VIOLET: egui::Color32 = egui::Color32::from_rgb(232, 190, 110); // light amber
+// Hardware-console palette: deep-space-tinted charcoal/graphite, ONE
+// clear ion-blue accent (Shawn, 2026-12-16: blue, "not quite purple",
+// a bit more space touch — distinctly blue, no violet/AI-purple).
+const SPACE_BG: egui::Color32 = egui::Color32::from_rgb(11, 16, 26);
+const PANEL_TOP: egui::Color32 = egui::Color32::from_rgb(27, 34, 48);
+const PANEL_BOT: egui::Color32 = egui::Color32::from_rgb(17, 22, 33);
+const NEBULA: egui::Color32 = egui::Color32::from_rgb(64, 156, 255); // ion blue accent
+const VIOLET: egui::Color32 = egui::Color32::from_rgb(140, 200, 255); // light ion blue
 const STAR: egui::Color32 = egui::Color32::from_rgb(232, 233, 235);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(150, 154, 160);
 const CYAN: egui::Color32 = egui::Color32::from_rgb(130, 165, 185); // muted steel
 const PINK: egui::Color32 = egui::Color32::from_rgb(205, 95, 80); // muted red
-const TRACK: egui::Color32 = egui::Color32::from_rgb(52, 55, 60);
+const TRACK: egui::Color32 = egui::Color32::from_rgb(44, 54, 72);
 
 fn starfield(ui: &egui::Ui) {
     let rect = ui.ctx().screen_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::background());
     painter.rect_filled(rect, 0.0, SPACE_BG);
     let mut seed = 0x2545F491u32;
-    for _ in 0..140 {
+    for _ in 0..260 {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let x = rect.left() + (seed % 10000) as f32 / 10000.0 * rect.width();
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let y = rect.top() + (seed % 10000) as f32 / 10000.0 * rect.height();
         let r = 0.5 + (seed % 10) as f32 / 9.0;
-        painter.circle_filled(egui::pos2(x, y), r, STAR.gamma_multiply(0.22));
+        painter.circle_filled(egui::pos2(x, y), r, STAR.gamma_multiply(0.34));
     }
-    // Quiet nod only: faint star specks above, no nebula glows.
+    // Space touch: present but restrained starfield, no nebula glows.
 }
 
 /// Panel with a subtle vertical gradient, thin nebula border, and a
@@ -489,12 +489,12 @@ const MANUAL: &[(&str, &str)] = &[
 fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(
         egui::RichText::new(text).color(STAR).size(11.5))
-        .fill(egui::Color32::from_rgb(44, 46, 50))
+        .fill(egui::Color32::from_rgb(34, 42, 56))
         .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.6)))
         .rounding(8.0))
 }
 
-/// Action button with an OBVIOUS engaged state: amber fill + dark
+/// Action button with an OBVIOUS engaged state: blue fill + dark
 /// text + dot when active, plain dark when idle (Shawn, 2026-12-16:
 /// "make it more obvious when the auto loudness and reset meters
 /// are engaged").
@@ -502,7 +502,7 @@ fn engaged_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response
     if active {
         ui.add(egui::Button::new(
             egui::RichText::new(format!("\u{25cf} {text}"))
-                .color(egui::Color32::from_rgb(24, 20, 12)).strong().size(11.5))
+                .color(egui::Color32::from_rgb(8, 16, 28)).strong().size(11.5))
             .fill(NEBULA)
             .stroke(egui::Stroke::new(1.5, VIOLET))
             .rounding(8.0))
@@ -708,13 +708,13 @@ pub fn create(
                             .color(CYAN).size(12.0));
                         let advisor_id = egui::Id::new("mr_advisor_open");
                         let mut advisor_open = ctx.data(|d| d.get_temp::<bool>(advisor_id)).unwrap_or(false);
-                        if action_button(ui, if advisor_open { "✕ Advisor" } else { "Advisor" }).clicked() {
+                        if engaged_button(ui, if advisor_open { "✕ Advisor" } else { "Advisor" }, advisor_open).clicked() {
                             advisor_open = !advisor_open;
                             ctx.data_mut(|d| d.insert_temp(advisor_id, advisor_open));
                         }
                         let manual_id = egui::Id::new("mr_manual_open");
                         let mut manual_open = ctx.data(|d| d.get_temp::<bool>(manual_id)).unwrap_or(false);
-                        if action_button(ui, if manual_open { "✕ Manual" } else { "? Manual" }).clicked() {
+                        if engaged_button(ui, if manual_open { "✕ Manual" } else { "? Manual" }, manual_open).clicked() {
                             manual_open = !manual_open;
                             ctx.data_mut(|d| d.insert_temp(manual_id, manual_open));
                         }
@@ -732,7 +732,10 @@ pub fn create(
                         let mut current = ctx.data(|d| d.get_temp::<String>(current_id))
                             .unwrap_or_else(|| "Default / Flat".to_string());
                         let idx = all_presets.iter().position(|p| p.name == current).unwrap_or(0);
-                        if action_button(ui, "◀").clicked() && !all_presets.is_empty() {
+                        if engaged_button(ui, "◀",
+                                flash_active(ctx, "mr_preset_prev_flash", 0.8)).clicked()
+                                && !all_presets.is_empty() {
+                            mark_flash(ctx, "mr_preset_prev_flash");
                             let next = (idx + all_presets.len() - 1) % all_presets.len();
                             apply_preset(setter, &params, &all_presets[next].clone());
                             current = all_presets[next].name.clone();
@@ -755,12 +758,18 @@ pub fn create(
                                     }
                                 }
                             });
-                        if action_button(ui, "▶").clicked() && !all_presets.is_empty() {
+                        if engaged_button(ui, "▶",
+                                flash_active(ctx, "mr_preset_next_flash", 0.8)).clicked()
+                                && !all_presets.is_empty() {
+                            mark_flash(ctx, "mr_preset_next_flash");
                             let next = (idx + 1) % all_presets.len();
                             apply_preset(setter, &params, &all_presets[next].clone());
                             current = all_presets[next].name.clone();
                         }
-                        if action_button(ui, "Save preset…").clicked() {
+                        if engaged_button(ui, "Save preset…",
+                                flash_active(ctx, "mr_preset_save_flash", 2.0)
+                                || ctx.data(|d| d.get_temp::<bool>(
+                                    egui::Id::new("mr_preset_save_open"))).unwrap_or(false)).clicked() {
                             ctx.data_mut(|d| d.insert_temp(
                                 egui::Id::new("mr_preset_save_open"), true));
                         }
@@ -799,7 +808,10 @@ pub fn create(
                             ui.label("Preset name:");
                             ui.text_edit_singleline(&mut name);
                             ui.horizontal(|ui| {
-                                if action_button(ui, "Save").clicked() && !name.trim().is_empty() {
+                                if engaged_button(ui, "Save",
+                                        flash_active(ctx, "mr_preset_save_flash", 2.0)).clicked()
+                                        && !name.trim().is_empty() {
+                                    mark_flash(ctx, "mr_preset_save_flash");
                                     let preset = capture_preset(&params, name.trim());
                                     let msg = match crate::presets::save_user_preset(&preset) {
                                         Ok(_) => format!("Saved preset '{}' to Documents/Mastering Reality/Presets.", preset.name),
@@ -815,7 +827,7 @@ pub fn create(
                                         d.insert_temp(egui::Id::new("mr_preset_save_open"), false);
                                     });
                                 }
-                                if action_button(ui, "Cancel").clicked() {
+                                if engaged_button(ui, "Cancel", false).clicked() {
                                     ctx.data_mut(|d| d.insert_temp(
                                         egui::Id::new("mr_preset_save_open"), false));
                                 }
@@ -858,7 +870,14 @@ pub fn create(
                             (sh.advisor_busy, sh.advisor_answer.clone())
                         };
                         if ui.add_enabled(!busy, egui::Button::new(
-                                if busy { "Asking…" } else { "Ask advisor" })).clicked() {
+                                egui::RichText::new(
+                                    if busy { "\u{25cf} Asking…" } else { "Ask advisor" })
+                                    .color(if busy {
+                                        egui::Color32::from_rgb(8, 16, 28)
+                                    } else { STAR }).strong())
+                                .fill(if busy { NEBULA }
+                                      else { egui::Color32::from_rgb(34, 42, 56) })
+                                .rounding(8.0)).clicked() {
                             // Persist model choice.
                             let dir = crate::presets::user_preset_dir();
                             if let Some(parent) = dir.parent() {
@@ -1045,7 +1064,7 @@ pub fn create(
                 section_at(ui, rect(lay.left),
                     "01 · Reference Match", |ui| {
                     ui.horizontal(|ui| {
-                        if action_button(ui, "Load reference…").clicked() {
+                        if engaged_button(ui, "Load reference…", reference.is_some()).clicked() {
                             let shared2 = shared.clone();
                             std::thread::spawn(move || {
                                 if let Some(path) = rfd::FileDialog::new()
@@ -1317,7 +1336,9 @@ pub fn create(
                             ui.label(egui::RichText::new(&update_status).color(CYAN).size(11.0));
                         }
                         ui.horizontal(|ui| {
-                            if action_button(ui, "Check for updates").clicked() {
+                            if engaged_button(ui, "Check for updates",
+                                    flash_active(ctx, "mr_check_flash", 2.0)).clicked() {
+                                mark_flash(ctx, "mr_check_flash");
                                 let shared2 = shared.clone();
                                 std::thread::spawn(move || {
                                     let msg = match updater::fetch_latest() {
@@ -1329,7 +1350,9 @@ pub fn create(
                                     if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
                                 });
                             }
-                            if action_button(ui, "Reinstall / patch").clicked() {
+                            if engaged_button(ui, "Reinstall / patch",
+                                    flash_active(ctx, "mr_reinstall_flash", 3.0)).clicked() {
+                                mark_flash(ctx, "mr_reinstall_flash");
                                 let shared2 = shared.clone();
                                 std::thread::spawn(move || {
                                     let msg = match updater::fetch_latest() {
@@ -1346,7 +1369,9 @@ pub fn create(
                             }
                         });
                         ui.add_space(6.0);
-                        if action_button(ui, "Screenshot").clicked() {
+                        if engaged_button(ui, "Screenshot",
+                                flash_active(ctx, "mr_shot_flash", 2.0)).clicked() {
+                            mark_flash(ctx, "mr_shot_flash");
                             // baseview (nih-plug standalone) does not
                             // deliver egui Screenshot events, so capture
                             // the window via Win32 instead. Status is
