@@ -352,9 +352,16 @@ documented in the
 and the installer asset is replaced with the patched build (version
 number unchanged), which the fingerprint check now detects.
 Reinstall / patch in the standalone always installs the latest
-build.
+build. **To check for updates, open the standalone app** — the
+VST3 never checks (nothing self-swaps inside your DAW), and
+updating via the standalone also updates the VST3, since one
+installer carries both.
 
-**Patched 2026-12-17 (same version):** icon-cache bust — the
+**Patched 2026-12-17 (same version):** standalone no longer leaves
+a console window open (panics log to
+`%LOCALAPPDATA%\MasteringReality\standalone.log`), and the default
+audio period is 2048 samples so WASAPI's device period no longer
+panics the audio backend. Icon-cache bust — the
 installed shortcut icon now uses a new filename
 (`MasteringReality-icon-v2.ico`), old icon file removed, shortcuts
 recreated, and the shell notified, so Windows stops showing the
