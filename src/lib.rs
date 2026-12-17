@@ -55,6 +55,10 @@ pub struct Shared {
     pub input_rms_db: f32,
     pub advisor_answer: String,
     pub advisor_busy: bool,
+    /// Installed Ollama models from /api/tags (advisor picker).
+    /// State: 0 = not checked, 1 = checking, 2 = checked.
+    pub advisor_models: Vec<String>,
+    pub advisor_models_state: u8,
 }
 
 impl Default for Shared {
@@ -72,6 +76,7 @@ impl Default for Shared {
             offline: false, input_peak_db: -70.0, live_input_peak_db: -70.0,
             live_input_rms_db: -70.0, correlation: 1.0, input_rms_db: -70.0,
             advisor_answer: String::new(), advisor_busy: false,
+            advisor_models: Vec::new(), advisor_models_state: 0,
         }
     }
 }

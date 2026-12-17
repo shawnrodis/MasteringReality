@@ -1047,7 +1047,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
     ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
-    ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes. Typing: click the question box first; if your DAW still eats keystrokes (spacebar starts playback), enable its send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain). Same applies to the preset-name and node value fields."),
+    ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (127.0.0.1:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick from your installed models in the Model picker (remembered between sessions; a saved model that isn't installed is switched to one that is), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes. Typing: click the question box first. Spaces are rescued even when the DAW grabs the spacebar for transport; if other keystrokes still go missing, enable the DAW's send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper keyboard-focus option). Same applies to the preset-name and node value fields."),
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
     ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP."),
     ("Presets", "Header selector: < > steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
@@ -1273,6 +1273,106 @@ fn read_rs_mode(ctx: &egui::Context) -> bool {
     })
 }
 
+/// Space-key rescue for text fields (Shawn: advisor question
+/// arrived as "Couldsoundabitbrighteronthehighend" — letters
+/// typed fine, every space missing). DAWs commonly intercept
+/// the spacebar for transport before the plugin window sees
+/// WM_CHAR, so egui gets the letters but never a Text(" ")
+/// event. Two layers, both only while a text field is focused:
+/// 1. A Key::Space press arrived but no space text with it —
+///    inject the missing Text(" ").
+/// 2. Windows only: poll GetAsyncKeyState(VK_SPACE) for a press
+///    edge the host swallowed entirely, but only shortly after
+///    real typing activity, so hitting play in the DAW later
+///    doesn't type spaces into a still-focused field.
+/// Returns true if a space was injected.
+fn rescue_space_key(ctx: &egui::Context) -> bool {
+    if !ctx.wants_keyboard_input() {
+        return false;
+    }
+    let now = ctx.input(|i| i.time);
+    let (has_space_key, has_space_text, has_text) = ctx.input(|i| {
+        let mut key = false;
+        let mut space_text = false;
+        let mut text = false;
+        for e in &i.events {
+            match e {
+                egui::Event::Key { key: egui::Key::Space,
+                                   pressed: true, .. } => key = true,
+                egui::Event::Text(t) => {
+                    text = true;
+                    if t.contains(' ') { space_text = true; }
+                }
+                _ => {}
+            }
+        }
+        (key, space_text, text)
+    });
+    let activity_id = egui::Id::new("mr_last_typing_at");
+    // Clicking into the field counts as activity too, so a
+    // leading space right after opening the advisor works.
+    let clicked = ctx.input(|i| i.pointer.any_pressed());
+    if has_text || clicked {
+        ctx.data_mut(|d| d.insert_temp(activity_id, now));
+    }
+    if has_space_key && !has_space_text {
+        ctx.input_mut(|i| i.events.push(egui::Event::Text(" ".into())));
+        ctx.data_mut(|d| d.insert_temp(activity_id, now));
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // VK_SPACE = 0x20; high bit set while held.
+        extern "system" { fn GetAsyncKeyState(vk: i32) -> i16; }
+        let down = unsafe { GetAsyncKeyState(0x20) } < 0;
+        let down_id = egui::Id::new("mr_space_was_down");
+        let was_down = ctx.data(|d| d.get_temp::<bool>(down_id))
+            .unwrap_or(false);
+        ctx.data_mut(|d| d.insert_temp(down_id, down));
+        let last_typing = ctx.data(|d| d.get_temp::<f64>(activity_id))
+            .unwrap_or(f64::NEG_INFINITY);
+        if down && !was_down && !has_space_key && !has_space_text
+            && now - last_typing < 15.0 {
+            ctx.input_mut(|i| i.events.push(egui::Event::Text(" ".into())));
+            ctx.data_mut(|d| d.insert_temp(activity_id, now));
+            return true;
+        }
+        if down {
+            // Keep frames coming while held so the release edge
+            // (and key repeat via host events) is seen promptly.
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+    false
+}
+
+/// Pick an installed advisor model: keep the saved choice if it
+/// is installed; otherwise prefer qwen2.5:3b (File Namer AI's
+/// model), then any qwen, then the first installed model.
+/// Migrates the stale pre-2026-12-16 default "llama3.1" that
+/// persisted in advisor-model.txt and 404'd on Ask.
+fn pick_advisor_model(saved: &str, installed: &[String]) -> String {
+    if installed.is_empty() {
+        // Not checked yet: don't trust the stale old default.
+        return if saved == "llama3.1" || saved.is_empty() {
+            "qwen2.5:3b".to_string()
+        } else {
+            saved.to_string()
+        };
+    }
+    if installed.iter().any(|m| m == saved) {
+        return saved.to_string();
+    }
+    if let Some(m) = installed.iter().find(|m| *m == "qwen2.5:3b") {
+        return m.clone();
+    }
+    if let Some(m) = installed.iter()
+        .find(|m| m.to_lowercase().starts_with("qwen")) {
+        return m.clone();
+    }
+    installed[0].clone()
+}
+
 pub fn create(
     params: Arc<MasteringParams>,
     shared: Arc<Mutex<Shared>>,
@@ -1325,6 +1425,9 @@ pub fn create(
             ctx.style_mut(|style| {
                 style.spacing.item_spacing = egui::vec2(6.0, 4.0);
             });
+            // Spacebar rescue: DAW transport interception eats
+            // spaces typed into advisor/preset/model fields.
+            rescue_space_key(ctx);
 
             let screenshot = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
@@ -2275,23 +2378,82 @@ pub fn create(
                     // ONLY when Ask is pressed; zero impact otherwise.
                     section_at(ui, rect(lay.manual),
                         "Advisor — local Ollama (optional)", |ui| {
+                        // Installed-model auto-detect (Shawn: the
+                        // persisted old default llama3.1 404'd —
+                        // it was never installed). On first open,
+                        // ask Ollama /api/tags what's installed;
+                        // pick from that list, migrating stale
+                        // saved names to an installed model.
+                        let (installed_models, models_state) = {
+                            let sh = shared.lock().unwrap();
+                            (sh.advisor_models.clone(), sh.advisor_models_state)
+                        };
+                        if models_state == 0 {
+                            if let Ok(mut sh) = shared.lock() {
+                                sh.advisor_models_state = 1;
+                            }
+                            let shared_tags = shared.clone();
+                            std::thread::spawn(move || {
+                                let models = ureq::get(
+                                        "http://127.0.0.1:11434/api/tags")
+                                    .timeout(std::time::Duration::from_secs(3))
+                                    .call().ok()
+                                    .and_then(|r| r.into_json::<serde_json::Value>().ok())
+                                    .and_then(|v| v.get("models")
+                                        .and_then(|m| m.as_array()).cloned())
+                                    .map(|arr| arr.iter()
+                                        .filter_map(|m| m.get("name")
+                                            .and_then(|n| n.as_str())
+                                            .map(|s| s.to_string()))
+                                        .collect::<Vec<String>>())
+                                    .unwrap_or_default();
+                                if let Ok(mut sh) = shared_tags.lock() {
+                                    sh.advisor_models = models;
+                                    sh.advisor_models_state = 2;
+                                }
+                            });
+                        }
                         let model_id = egui::Id::new("mr_advisor_model");
-                        let mut model = ctx.data(|d| d.get_temp::<String>(model_id))
+                        let saved_model = ctx.data(|d| d.get_temp::<String>(model_id))
                             .unwrap_or_else(|| {
                                 std::fs::read_to_string(crate::presets::user_preset_dir()
                                     .parent().unwrap().join("advisor-model.txt"))
                                     .map(|t| t.trim().to_string())
                                     .unwrap_or_else(|_| "qwen2.5:3b".to_string())
                             });
+                        let mut model = pick_advisor_model(
+                            &saved_model, &installed_models);
+                        if model != saved_model && !installed_models.is_empty() {
+                            // Persist the migration so the stale
+                            // name never comes back.
+                            let dir = crate::presets::user_preset_dir();
+                            if let Some(parent) = dir.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                                let _ = std::fs::write(
+                                    parent.join("advisor-model.txt"), &model);
+                            }
+                        }
                         let q_id = egui::Id::new("mr_advisor_question");
                         let mut question = ctx.data(|d| d.get_temp::<String>(q_id)).unwrap_or_default();
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Model:").color(MUTED).size(11.0));
-                            ui.add_sized([220.0, 22.0],
-                                egui::TextEdit::singleline(&mut model)
-                                    .id_salt("mr_advisor_model_field"));
+                            if installed_models.is_empty() {
+                                ui.add_sized([220.0, 22.0],
+                                    egui::TextEdit::singleline(&mut model)
+                                        .id_salt("mr_advisor_model_field"));
+                            } else {
+                                egui::ComboBox::from_id_salt("mr_advisor_model_picker")
+                                    .selected_text(model.clone())
+                                    .width(220.0)
+                                    .show_ui(ui, |ui| {
+                                        for m in &installed_models {
+                                            ui.selectable_value(
+                                                &mut model, m.clone(), m);
+                                        }
+                                    });
+                            }
                             ui.label(egui::RichText::new(
-                                "Local Ollama at localhost:11434. Advisor only advises — it never changes settings.")
+                                "Local Ollama at 127.0.0.1:11434. Advisor only advises — it never changes settings.")
                                 .color(MUTED).size(11.0));
                         });
                         ui.add_space(6.0);
@@ -3524,5 +3686,72 @@ mod title_font_tests {
             });
         });
         assert_eq!(text, "why boomy?");
+    }
+
+    /// Regression (Shawn screenshot): advisor question typed as
+    /// "Couldsoundabitbrighteronthehighend" — DAW transport
+    /// interception ate every space. A Key::Space press with no
+    /// accompanying Text(" ") must still insert one space into
+    /// the focused field, and a normal space (Key + Text) must
+    /// not double-insert.
+    #[test]
+    fn space_key_rescued_into_focused_text_field() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let run = |ctx: &egui::Context, text: &mut String,
+                   events: Vec<egui::Event>| {
+            let mut input = egui::RawInput::default();
+            input.events = events;
+            let _ = ctx.run(input, |ctx| {
+                rescue_space_key(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let resp = ui.add_sized([900.0, 60.0],
+                        egui::TextEdit::multiline(text)
+                            .id_salt("mr_advisor_question_field"));
+                    resp.request_focus();
+                });
+            });
+        };
+        run(&ctx, &mut text, vec![]);
+        // Letters arrive normally.
+        run(&ctx, &mut text,
+            vec![egui::Event::Text("Could".to_owned())]);
+        // Space: host delivered the key press, ate the character.
+        run(&ctx, &mut text, vec![egui::Event::Key {
+            key: egui::Key::Space, physical_key: None,
+            pressed: true, repeat: false,
+            modifiers: egui::Modifiers::NONE }]);
+        run(&ctx, &mut text,
+            vec![egui::Event::Text("sound".to_owned())]);
+        assert_eq!(text, "Could sound");
+        // Normal space (Key + Text together): exactly one space.
+        run(&ctx, &mut text, vec![
+            egui::Event::Key { key: egui::Key::Space,
+                physical_key: None, pressed: true, repeat: false,
+                modifiers: egui::Modifiers::NONE },
+            egui::Event::Text(" ".to_owned())]);
+        run(&ctx, &mut text,
+            vec![egui::Event::Text("brighter".to_owned())]);
+        assert_eq!(text, "Could sound brighter");
+    }
+
+    /// Regression (Shawn screenshot): persisted advisor model
+    /// "llama3.1" (old default, never installed) 404'd on Ask.
+    /// Saved-but-not-installed models migrate to an installed
+    /// one; installed saved choices are kept.
+    #[test]
+    fn advisor_model_migrates_to_installed() {
+        let installed = vec!["qwen2.5:3b".to_string(),
+                             "llama3.2:latest".to_string()];
+        assert_eq!(pick_advisor_model("llama3.1", &installed),
+                   "qwen2.5:3b");
+        assert_eq!(pick_advisor_model("llama3.2:latest", &installed),
+                   "llama3.2:latest");
+        assert_eq!(pick_advisor_model("gone:7b",
+                       &["mistral:latest".to_string()]),
+                   "mistral:latest");
+        // Before /api/tags answers, stale default is not trusted.
+        assert_eq!(pick_advisor_model("llama3.1", &[]), "qwen2.5:3b");
+        assert_eq!(pick_advisor_model("custom:1b", &[]), "custom:1b");
     }
 }
