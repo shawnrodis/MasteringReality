@@ -74,9 +74,9 @@ pub fn compute(win_w: f32, win_h: f32) -> Layout {
         left: r(10.0, 236.0, 520.0, 654.0),
         mid_top: r(540.0, 236.0, 460.0, 352.0),
         mid_bottom: r(540.0, 596.0, 460.0, 294.0),
-        right_top: r(1010.0, 236.0, 360.0, 262.0),
-        right_mid: r(1010.0, 506.0, 360.0, 188.0),
-        right_bottom: r(1010.0, 702.0, 360.0, 188.0),
+        right_top: r(1010.0, 236.0, 360.0, 238.0),
+        right_mid: r(1010.0, 482.0, 360.0, 188.0),
+        right_bottom: r(1010.0, 678.0, 360.0, 212.0),
     }
 }
 
@@ -175,6 +175,12 @@ pub fn content_budgets() -> [Budget; 14] {
         // App buttons row
         Budget { name: "app width", available: inner(l.right_bottom), needed:
             132.0 + ITEM_SPACING + 142.0 },
+        // App height: header + 4 button rows + status + hint
+        // (Shawn screenshot: hint clipped at panel edge at 188).
+        Budget { name: "app height", available: l.right_bottom.h, needed:
+            24.0 + 4.0 * 28.0 + 3.0 * 6.0 + 8.0 + 16.0 + 4.0 + 13.0 + 22.0 },
+        Budget { name: "front end height", available: l.right_top.h, needed:
+            24.0 + 96.0 + 4.0 + 74.0 + 22.0 },
     ]
 }
 
