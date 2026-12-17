@@ -6,7 +6,7 @@ All-in-one mastering plugin for Windows (VST3 + standalone), named for
 the band Reality Shift. Built to replace a whole mastering chain with
 one window — load a reference track, let it learn and auto-dial the
 settings, then fine-tune by ear. Two looks: a clean professional
-Normal mode based on iZotope Ozone 12 Advanced, and Reality Shift
+Normal mode, and Reality Shift
 Mode, a full space theme with section names from Reality Shift songs.
 Free and open source (GPL-3.0).
 
@@ -16,7 +16,7 @@ Free and open source (GPL-3.0).
 
 ### Normal mode
 
-Clean professional look based on iZotope Ozone 12 Advanced.
+Clean professional look: dark charcoal modules with a restrained teal accent.
 
 ![Mastering Reality — Normal mode, main window](docs/screenshots/normal-main.jpg)
 
@@ -247,8 +247,7 @@ Drive, Zero Oxygen Front End, Moonlight Room Corrector, Shattering
 Limiter, Interstellar Auto — in a full space theme (starfield, violet
 nebula, amber corona glow). Normal mode is the default view; leave
 Reality Shift Mode off for plain functional titles
-(Full Auto, Drive, and so on) and a clean professional look based on
-iZotope Ozone 12 Advanced: dark charcoal modules, restrained
+(Full Auto, Drive, and so on) and a clean professional look: dark charcoal modules, restrained
 teal/cyan accent, subtle header dividers.
 
 ## Genre preset notes
