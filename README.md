@@ -163,7 +163,10 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
 clever Reality Shift song-title section names — Fractured Match EQ,
 Atomic Multiband Compressor, Elephant Glue + Soft Clip, Pineapple
 Drive, Zero Oxygen Front End, Moonlight Room Corrector, Shattering
-Limiter, Interstellar Auto. Turn it off for plain functional titles.
+Limiter, Interstellar Auto, in a full space theme. Turn it off for
+plain functional titles and a clean professional look based on
+iZotope Ozone 12 Advanced: dark charcoal modules, restrained
+teal/cyan accent, subtle header dividers.
 
 ## Genre preset notes
 

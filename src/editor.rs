@@ -15,15 +15,47 @@ use std::sync::{Arc, Mutex};
 const SPACE_BG: egui::Color32 = egui::Color32::from_rgb(11, 16, 26);
 const PANEL_TOP: egui::Color32 = egui::Color32::from_rgb(27, 34, 48);
 const PANEL_BOT: egui::Color32 = egui::Color32::from_rgb(17, 22, 33);
-const NEBULA: egui::Color32 = egui::Color32::from_rgb(64, 156, 255); // ion blue accent
-const VIOLET: egui::Color32 = egui::Color32::from_rgb(140, 200, 255); // light ion blue
 const STAR: egui::Color32 = egui::Color32::from_rgb(232, 233, 235);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(150, 154, 160);
-const CYAN: egui::Color32 = egui::Color32::from_rgb(130, 165, 185); // muted steel
 const PINK: egui::Color32 = egui::Color32::from_rgb(205, 95, 80); // muted red
 const GREEN: egui::Color32 = egui::Color32::from_rgb(74, 199, 120);
 const AMBER: egui::Color32 = egui::Color32::from_rgb(230, 170, 60);
-const TRACK: egui::Color32 = egui::Color32::from_rgb(44, 54, 72);
+
+// ---- Mode-aware palette (Shawn, 2026-12-16: "Base the normal
+// mode aesthetic on ozone 12 advanced") ----
+// Reality Shift Mode: ion blue on deep-space charcoal (unchanged).
+// Normal mode: Ozone 12 Advanced-inspired professional look —
+// dark neutral charcoal modules, restrained teal/cyan accent,
+// clean sans, subtle dividers. Inspired by, no assets copied.
+thread_local! {
+    static RS_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+fn rs() -> bool { RS_MODE.with(|c| c.get()) }
+fn set_rs_mode(on: bool) { RS_MODE.with(|c| c.set(on)); }
+/// Primary accent: ion blue (RS) / Ozone teal-cyan (normal).
+fn accent() -> egui::Color32 {
+    if rs() { egui::Color32::from_rgb(64, 156, 255) } else { egui::Color32::from_rgb(0, 194, 200) }
+}
+fn accent_light() -> egui::Color32 {
+    if rs() { egui::Color32::from_rgb(140, 200, 255) } else { egui::Color32::from_rgb(110, 231, 224) }
+}
+fn steel() -> egui::Color32 {
+    if rs() { egui::Color32::from_rgb(130, 165, 185) } else { egui::Color32::from_rgb(120, 165, 170) }
+}
+fn track() -> egui::Color32 {
+    if rs() { egui::Color32::from_rgb(44, 54, 72) } else { egui::Color32::from_rgb(46, 51, 56) }
+}
+fn panel_fill() -> egui::Color32 {
+    if rs() { egui::Color32::TRANSPARENT }
+    else { egui::Color32::from_rgb(30, 33, 37) }
+}
+fn panel_border() -> egui::Color32 {
+    if rs() { egui::Color32::from_rgb(64, 156, 255).gamma_multiply(0.4) }
+    else { egui::Color32::from_rgb(52, 58, 64) }
+}
+fn bg() -> egui::Color32 {
+    if rs() { SPACE_BG } else { egui::Color32::from_rgb(19, 20, 22) }
+}
 
 /// Register Orbitron (SIL OFL 1.1, embedded) for the title only —
 /// segmented sci-fi lettering like the Reality Shift artwork
@@ -74,10 +106,10 @@ fn starfield(ui: &egui::Ui, space_theme: bool) {
     // Normal mode: clean charcoal pro look, no decoration.
     // Reality Shift Mode: deep space + nebula glow + starfield.
     painter.rect_filled(rect, 0.0,
-        if space_theme { SPACE_BG } else { egui::Color32::from_rgb(22, 23, 25) });
+        if space_theme { SPACE_BG } else { egui::Color32::from_rgb(19, 20, 22) });
     if !space_theme { return; }
-    for (fx, fy, r, c) in [(0.18, 0.22, 260.0, NEBULA), (0.82, 0.75, 320.0, VIOLET),
-                           (0.65, 0.15, 180.0, CYAN)] {
+    for (fx, fy, r, c) in [(0.18, 0.22, 260.0, accent()), (0.82, 0.75, 320.0, accent_light()),
+                           (0.65, 0.15, 180.0, steel())] {
         painter.circle_filled(
             egui::pos2(rect.left() + rect.width() * fx,
                        rect.top() + rect.height() * fy),
@@ -99,13 +131,14 @@ fn starfield(ui: &egui::Ui, space_theme: bool) {
 /// small-caps style header with an accent tick.
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     let frame = egui::Frame::none()
-        .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.4)))
-        .rounding(12.0)
+        .fill(panel_fill())
+        .stroke(egui::Stroke::new(1.0, panel_border()))
+        .rounding(if rs() { 12.0 } else { 6.0 })
         .inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 12 });
     let response = frame.show(ui, |ui| {
         ui.horizontal(|ui| {
             let (tick, _) = ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
-            ui.painter().rect_filled(tick, 1.5, NEBULA);
+            ui.painter().rect_filled(tick, 1.5, accent());
             ui.label(egui::RichText::new(title.to_uppercase())
                 .color(STAR).strong().size(12.0));
         });
@@ -122,7 +155,7 @@ fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     painter.line_segment(
         [egui::pos2(rect.left() + 12.0, rect.top() + 0.5),
          egui::pos2(rect.right() - 12.0, rect.top() + 0.5)],
-        egui::Stroke::new(1.0, VIOLET.gamma_multiply(0.35)));
+        egui::Stroke::new(1.0, accent_light().gamma_multiply(0.35)));
     ui.add_space(10.0);
 }
 
@@ -136,15 +169,16 @@ fn section_at(ui: &mut egui::Ui, rect: egui::Rect, title: &str,
         ui.set_min_size(rect.size());
         ui.set_max_size(rect.size());
         let frame = egui::Frame::none()
-            .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.4)))
-            .rounding(12.0)
+            .fill(panel_fill())
+            .stroke(egui::Stroke::new(1.0, panel_border()))
+            .rounding(if rs() { 12.0 } else { 6.0 })
             .inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 10 });
         frame.show(ui, |ui| {
             ui.set_min_size(egui::vec2(rect.width() - 24.0, rect.height() - 18.0));
             ui.set_max_size(egui::vec2(rect.width() - 24.0, rect.height() - 18.0));
             ui.horizontal(|ui| {
                 let (tick, _) = ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
-                ui.painter().rect_filled(tick, 1.5, NEBULA);
+                ui.painter().rect_filled(tick, 1.5, accent());
                 // Measured header fit: clever titles must never
                 // clip/wrap (Shawn) — shrink font until it fits.
                 let text = title.to_uppercase();
@@ -158,7 +192,18 @@ fn section_at(ui: &mut egui::Ui, rect: egui::Rect, title: &str,
                 ui.label(egui::RichText::new(text)
                     .color(STAR).strong().size(size));
             });
-            ui.add_space(4.0);
+            if rs() {
+                ui.add_space(4.0);
+            } else {
+                // Ozone-style module header divider.
+                // Same 4px total as RS spacing: no layout shift.
+                ui.add_space(1.5);
+                let (div, _) = ui.allocate_exact_size(
+                    egui::vec2(rect.width() - 24.0, 1.0), egui::Sense::hover());
+                ui.painter().rect_filled(div, 0.0,
+                    egui::Color32::from_rgb(52, 58, 64));
+                ui.add_space(1.5);
+            }
             body(ui);
         });
     });
@@ -186,11 +231,11 @@ fn progress_bar(ui: &mut egui::Ui, label: &str, frac: f32, done: bool,
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, 12.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, TRACK);
+    painter.rect_filled(rect, 4.0, track());
     if f > 0.0 {
         let mut fill = rect;
         fill.set_right(rect.left() + rect.width() * f);
-        painter.rect_filled(fill, 4.0, if done { GREEN } else { NEBULA });
+        painter.rect_filled(fill, 4.0, if done { GREEN } else { accent() });
     }
 }
 
@@ -235,7 +280,7 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str
         // Outer glow ring + body with radial-ish shading (layered circles).
         painter.circle_filled(center, radius, egui::Color32::from_rgb(14, 15, 17));
         painter.circle_stroke(center, radius - 0.5,
-            egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.55)));
+            egui::Stroke::new(1.0, accent().gamma_multiply(0.55)));
         // Metallic body: dark gunmetal with a brushed highlight sweep.
         painter.circle_filled(center, radius * 0.78, egui::Color32::from_rgb(38, 40, 44));
         painter.circle_stroke(center, radius * 0.78,
@@ -267,14 +312,14 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str
             painter.line_segment(
                 [center + egui::vec2(a0.cos(), a0.sin()) * arc_r,
                  center + egui::vec2(a1.cos(), a1.sin()) * arc_r],
-                egui::Stroke::new(3.0, TRACK));
+                egui::Stroke::new(3.0, track()));
         }
         // Value arc (nebula -> cyan as it rises).
         let lit = (steps as f32 * norm) as usize;
         for i in 0..lit {
             let a0 = start + sweep * i as f32 / steps as f32;
             let a1 = start + sweep * (i + 1) as f32 / steps as f32;
-            let color = NEBULA; // single-color arc
+            let color = accent(); // single-color arc
             painter.line_segment(
                 [center + egui::vec2(a0.cos(), a0.sin()) * arc_r,
                  center + egui::vec2(a1.cos(), a1.sin()) * arc_r],
@@ -286,7 +331,7 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str
         painter.line_segment(
             [center + dir * radius * 0.30, center + dir * radius * 0.68],
             egui::Stroke::new(2.5, STAR));
-        painter.circle_filled(center, 2.5, VIOLET);
+        painter.circle_filled(center, 2.5, accent_light());
         ui.label(egui::RichText::new(label).color(MUTED).size(10.0));
         ui.label(egui::RichText::new(param.normalized_value_to_string(norm, true))
             .color(STAR).size(10.5).monospace());
@@ -304,7 +349,7 @@ fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &st
         setter.end_set_parameter(param);
     }
     let painter = ui.painter();
-    let bg = if on { NEBULA } else { TRACK };
+    let bg = if on { accent() } else { track() };
     painter.rect_filled(rect, 11.0, bg);
     let knob_cx = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
     painter.circle_filled(egui::pos2(knob_cx, rect.center().y), 8.0, STAR);
@@ -331,14 +376,14 @@ fn big_switch(ui: &mut egui::Ui, label: &str, on: bool, width: f32) -> bool {
     // Glow ring when on.
     if on {
         painter.rect_stroke(rect.expand(2.0), 17.0,
-            egui::Stroke::new(2.0, NEBULA.gamma_multiply(0.45)),
+            egui::Stroke::new(2.0, accent().gamma_multiply(0.45)),
             egui::StrokeKind::Outside);
     }
     // Recessed track.
     painter.rect_filled(rect, 17.0,
-        if on { NEBULA } else { egui::Color32::from_rgb(24, 30, 42) });
+        if on { accent() } else if rs() { egui::Color32::from_rgb(24, 30, 42) } else { egui::Color32::from_rgb(38, 42, 47) });
     painter.rect_stroke(rect, 17.0,
-        egui::Stroke::new(1.5, if on { VIOLET } else { MUTED.gamma_multiply(0.8) }),
+        egui::Stroke::new(1.5, if on { accent_light() } else { MUTED.gamma_multiply(0.8) }),
         egui::StrokeKind::Inside);
     // Sliding lever (chunky thumb with grip lines).
     let lever_w = 46.0;
@@ -400,7 +445,7 @@ fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32, label: &str) -> bool {
     if on {
         for (expand, alpha) in [(5.0, 0.18), (3.0, 0.30), (1.5, 0.45)] {
             painter.rect_stroke(rect.expand(expand), 22.0,
-                egui::Stroke::new(2.0, NEBULA.gamma_multiply(alpha)),
+                egui::Stroke::new(2.0, accent().gamma_multiply(alpha)),
                 egui::StrokeKind::Outside);
         }
     }
@@ -408,7 +453,7 @@ fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32, label: &str) -> bool {
         if on { egui::Color32::from_rgb(10, 32, 64) }
         else { egui::Color32::from_rgb(8, 12, 22) });
     painter.rect_stroke(rect, 22.0,
-        egui::Stroke::new(1.5, if on { NEBULA } else { MUTED.gamma_multiply(0.8) }),
+        egui::Stroke::new(1.5, if on { accent() } else { MUTED.gamma_multiply(0.8) }),
         egui::StrokeKind::Inside);
     // Deterministic starfield inside the track.
     for i in 0..28 {
@@ -436,10 +481,10 @@ fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32, label: &str) -> bool {
     }).collect();
     for w in ring_pts.windows(2) {
         painter.line_segment([w[0], w[1]],
-            egui::Stroke::new(1.5, if on { CYAN } else { MUTED }));
+            egui::Stroke::new(1.5, if on { steel() } else { MUTED }));
     }
     painter.circle_filled(center, planet_r,
-        if on { NEBULA } else { egui::Color32::from_rgb(70, 78, 92) });
+        if on { accent() } else { egui::Color32::from_rgb(70, 78, 92) });
     painter.circle_filled(center - egui::vec2(5.0, 5.0), planet_r * 0.55,
         STAR.gamma_multiply(if on { 0.55 } else { 0.25 }));
     painter.circle_stroke(center, planet_r,
@@ -474,7 +519,7 @@ fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32, label: &str) -> bool {
     painter.text(egui::pos2(text_rect.center().x, text_rect.center().y + 9.0),
         egui::Align2::CENTER_CENTER, if on { "ON" } else { "OFF" },
         egui::FontId::proportional(11.0),
-        if on { CYAN } else { MUTED });
+        if on { steel() } else { MUTED });
     response.clicked()
 }
 
@@ -486,10 +531,10 @@ fn meter(ui: &mut egui::Ui, label: &str, value: f32, min: f32, max: f32,
         let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 12.0), egui::Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rect, 4.0, TRACK);
+        painter.rect_filled(rect, 4.0, track());
         let mut fill = rect;
         fill.set_width(rect.width() * frac);
-        let color = if frac > 0.92 { PINK } else if frac > 0.75 { NEBULA } else { CYAN };
+        let color = if frac > 0.92 { PINK } else if frac > 0.75 { accent() } else { steel() };
         painter.rect_filled(fill, 4.0, color);
         // Scale ticks every quarter.
         for t in [0.25f32, 0.5, 0.75] {
@@ -507,7 +552,7 @@ fn gr_meter(ui: &mut egui::Ui, gr_db: f32, width: f32) {
     let frac = (-gr_db / 12.0).clamp(0.0, 1.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 8.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 3.0, TRACK);
+    painter.rect_filled(rect, 3.0, track());
     let mut fill = rect;
     fill.set_left(rect.right() - rect.width() * frac);
     painter.rect_filled(fill, 3.0, PINK);
@@ -536,7 +581,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
     let painter = ui.painter();
     painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(20, 21, 24));
     painter.rect_stroke(rect, 8.0,
-        egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+        egui::Stroke::new(1.0, accent().gamma_multiply(0.35)), egui::StrokeKind::Inside);
     // Plot area leaves room for dB labels (left) + freq labels (bottom).
     let plot = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 30.0, rect.top() + 8.0),
@@ -555,7 +600,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
         let x = x_of(f);
         painter.line_segment([egui::pos2(x, plot.top()),
                               egui::pos2(x, plot.bottom())],
-            egui::Stroke::new(1.0, TRACK.gamma_multiply(0.55)));
+            egui::Stroke::new(1.0, track().gamma_multiply(0.55)));
         painter.text(egui::pos2(x, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER,
             if f >= 1000.0 { format!("{:.0}k", f / 1000.0) } else { format!("{f:.0}") },
             egui::FontId::proportional(8.5), MUTED);
@@ -566,7 +611,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
                               egui::pos2(plot.right(), y)],
             egui::Stroke::new(if db == 0.0 { 1.5 } else { 1.0 },
                 if db == 0.0 { MUTED.gamma_multiply(0.8) }
-                else { TRACK.gamma_multiply(0.55) }));
+                else { track().gamma_multiply(0.55) }));
         painter.text(egui::pos2(rect.left() + 15.0, y), egui::Align2::CENTER_CENTER,
             format!("{db:+.0}"), egui::FontId::proportional(8.5), MUTED);
     }
@@ -604,9 +649,9 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
         let mode = params.analyzer_mode.value().round() as i32;
         let traces: &[(usize, egui::Color32)] = match mode {
             0 => &[],
-            2 => &[(1, CYAN), (2, PINK)],
-            3 => &[(3, CYAN), (4, PINK)],
-            _ => &[(0, VIOLET)],
+            2 => &[(1, steel()), (2, PINK)],
+            3 => &[(3, steel()), (4, PINK)],
+            _ => &[(0, accent_light())],
         };
         for (m, color) in traces {
             let bins = &modes[*m];
@@ -674,13 +719,13 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
         let quad = vec![w[0], w[1],
             egui::pos2(w[1].x, zero_y), egui::pos2(w[0].x, zero_y)];
         painter.add(egui::Shape::convex_polygon(
-            quad, NEBULA.gamma_multiply(0.22), egui::Stroke::NONE));
+            quad, accent().gamma_multiply(0.22), egui::Stroke::NONE));
     }
     if let Some(r) = reference {
-        stroke_curve(&smooth(r), CYAN.gamma_multiply(0.55), 1.5);
+        stroke_curve(&smooth(r), steel().gamma_multiply(0.55), 1.5);
     }
-    stroke_curve(&smooth(input), VIOLET.gamma_multiply(0.55), 1.5);
-    stroke_curve(&resp_pts, NEBULA, 3.0);
+    stroke_curve(&smooth(input), accent_light().gamma_multiply(0.55), 1.5);
+    stroke_curve(&resp_pts, accent(), 3.0);
     // True parametric nodes (Shawn): drag = frequency/gain,
     // scroll over a node = Q, double-click resets the band.
     let freqs = params.eq_freqs();
@@ -797,9 +842,9 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
         let pt = egui::pos2(x_of(freqs[i]), y_of(after[i]));
         let r = if selected == i { 13.0 } else if hovered == Some(i) { 11.5 } else { 10.0 };
         painter.circle_filled(pt, r,
-            if selected == i { STAR } else { NEBULA });
+            if selected == i { STAR } else { accent() });
         painter.circle_stroke(pt, r, egui::Stroke::new(1.5,
-            if selected == i { NEBULA } else { STAR }));
+            if selected == i { accent() } else { STAR }));
         painter.text(pt, egui::Align2::CENTER_CENTER,
             format!("{}", i + 1), egui::FontId::proportional(11.5),
             if selected == i { egui::Color32::from_rgb(8, 16, 28) } else { STAR });
@@ -811,7 +856,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
                 egui::FontId::proportional(11.0), STAR);
         }
     }
-    let legend = [("Response", NEBULA), ("Reference", CYAN), ("Your track", VIOLET)];
+    let legend = [("Response", accent()), ("Reference", steel()), ("Your track", accent_light())];
     for (i, (text, color)) in legend.iter().enumerate() {
         painter.text(egui::pos2(plot.left() + 8.0, plot.top() + 10.0 + 14.0 * i as f32),
             egui::Align2::LEFT_CENTER, format!("\u{2014} {text}"),
@@ -840,14 +885,14 @@ fn lufs_history(ui: &mut egui::Ui, ctx: &egui::Context,
     let (hrect, _) = ui.allocate_exact_size(
         egui::vec2(width, 32.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(hrect, 3.0, TRACK);
+    painter.rect_filled(hrect, 3.0, track());
     let ty = hrect.bottom() - ((-14.0f32 + 30.0) / 24.0) * hrect.height();
     painter.line_segment(
         [egui::pos2(hrect.left(), ty), egui::pos2(hrect.right(), ty)],
-        egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.8)));
+        egui::Stroke::new(1.0, accent().gamma_multiply(0.8)));
     painter.text(egui::pos2(hrect.right() - 3.0, ty - 6.0),
         egui::Align2::RIGHT_CENTER, "-14",
-        egui::FontId::proportional(9.0), NEBULA);
+        egui::FontId::proportional(9.0), accent());
     painter.text(egui::pos2(hrect.left() + 3.0, hrect.top() + 6.0),
         egui::Align2::LEFT_CENTER, "-6",
         egui::FontId::proportional(9.0), MUTED);
@@ -863,7 +908,7 @@ fn lufs_history(ui: &mut egui::Ui, ctx: &egui::Context,
             .collect();
         for w in pts.windows(2) {
             painter.line_segment([w[0], w[1]],
-                egui::Stroke::new(1.5, CYAN));
+                egui::Stroke::new(1.5, steel()));
         }
     }
 }
@@ -884,10 +929,10 @@ fn gr_strip(ui: &mut egui::Ui, items: &[(&str, f32)], peaks: &mut [f32; 6]) {
                 let (rect, _) = ui.allocate_exact_size(
                     egui::vec2(16.0, 34.0), egui::Sense::hover());
                 let painter = ui.painter();
-                painter.rect_filled(rect, 3.0, TRACK);
+                painter.rect_filled(rect, 3.0, track());
                 let mut fill = rect;
                 fill.set_top(rect.bottom() - rect.height() * frac);
-                let color = if frac > 0.5 { PINK } else if frac > 0.2 { NEBULA } else { CYAN };
+                let color = if frac > 0.5 { PINK } else if frac > 0.2 { accent() } else { steel() };
                 painter.rect_filled(fill, 3.0, color);
                 let py = rect.bottom() - rect.height() * peak_frac;
                 painter.line_segment(
@@ -911,7 +956,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
     let painter = ui.painter();
     painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(20, 21, 24));
     painter.rect_stroke(rect, 8.0,
-        egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+        egui::Stroke::new(1.0, accent().gamma_multiply(0.35)), egui::StrokeKind::Inside);
     let resp_db = |f: f32| -> f32 {
         let mut db = 0.0f32;
         if hpf_on {
@@ -943,9 +988,9 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
                 egui::pos2(w[1].x, rect.bottom() - 4.0),
                 egui::pos2(w[0].x, rect.bottom() - 4.0)];
             painter.add(egui::Shape::convex_polygon(
-                quad, VIOLET.gamma_multiply(0.14), egui::Stroke::NONE));
+                quad, accent_light().gamma_multiply(0.14), egui::Stroke::NONE));
             painter.line_segment([w[0], w[1]],
-                egui::Stroke::new(1.5, VIOLET.gamma_multiply(0.75)));
+                egui::Stroke::new(1.5, accent_light().gamma_multiply(0.75)));
         }
     }
     let mut pts = Vec::new();
@@ -962,8 +1007,8 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
             egui::pos2(w[1].x, rect.bottom() - 4.0),
             egui::pos2(w[0].x, rect.bottom() - 4.0)];
         painter.add(egui::Shape::convex_polygon(
-            quad, NEBULA.gamma_multiply(0.16), egui::Stroke::NONE));
-        painter.line_segment([w[0], w[1]], egui::Stroke::new(2.0, VIOLET));
+            quad, accent().gamma_multiply(0.16), egui::Stroke::NONE));
+        painter.line_segment([w[0], w[1]], egui::Stroke::new(2.0, accent_light()));
     }
     painter.text(egui::pos2(rect.left() + 10.0, rect.bottom() - 10.0),
         egui::Align2::LEFT_CENTER, "20 Hz",
@@ -992,8 +1037,8 @@ const MANUAL: &[(&str, &str)] = &[
 fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(
         egui::RichText::new(text).color(STAR).size(11.5))
-        .fill(egui::Color32::from_rgb(34, 42, 56))
-        .stroke(egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.6)))
+        .fill(if rs() { egui::Color32::from_rgb(34, 42, 56) } else { egui::Color32::from_rgb(42, 46, 51) })
+        .stroke(egui::Stroke::new(1.0, accent().gamma_multiply(0.6)))
         .rounding(8.0))
 }
 
@@ -1006,8 +1051,8 @@ fn engaged_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response
         ui.add(egui::Button::new(
             egui::RichText::new(text.to_string())
                 .color(egui::Color32::from_rgb(8, 16, 28)).strong().size(11.5))
-            .fill(NEBULA)
-            .stroke(egui::Stroke::new(1.5, VIOLET))
+            .fill(accent())
+            .stroke(egui::Stroke::new(1.5, accent_light()))
             .rounding(8.0))
     } else {
         action_button(ui, text)
@@ -1192,6 +1237,22 @@ fn capture_preset(params: &MasteringParams, name: &str) -> crate::presets::Prese
     }
 }
 
+/// Reality Shift Mode (Shawn): clever names + space theme on,
+/// plain professional (Ozone-style) normal mode off. Persisted,
+/// default on.
+fn read_rs_mode(ctx: &egui::Context) -> bool {
+    let rs_id = egui::Id::new("mr_reality_shift_mode");
+    ctx.data(|d| d.get_temp::<bool>(rs_id)).unwrap_or_else(|| {
+        let on = std::fs::read_to_string(
+            crate::presets::user_preset_dir().parent()
+                .map(|p| p.join("reality-shift-mode.txt"))
+                .unwrap_or_default())
+            .map(|t| t.trim() != "off").unwrap_or(true);
+        ctx.data_mut(|d| d.insert_temp(rs_id, on));
+        on
+    })
+}
+
 pub fn create(
     params: Arc<MasteringParams>,
     shared: Arc<Mutex<Shared>>,
@@ -1217,11 +1278,29 @@ pub fn create(
         (),
         |_, _| {},
         move |ctx, setter, _state| {
+            // Reality Shift Mode read first so the whole frame
+            // (visuals included) uses one consistent theme.
+            let rs_mode_top = read_rs_mode(ctx);
+            set_rs_mode(rs_mode_top);
             let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = SPACE_BG;
-            visuals.window_fill = PANEL_BOT;
+            visuals.panel_fill = bg();
+            visuals.window_fill = if rs() { PANEL_BOT }
+                else { egui::Color32::from_rgb(30, 33, 37) };
             visuals.widgets.noninteractive.fg_stroke.color = STAR;
-            visuals.selection.bg_fill = NEBULA;
+            visuals.selection.bg_fill = accent();
+            if !rs() {
+                // Ozone-style widget surfaces: neutral charcoal,
+                // hairline borders, teal only for active states.
+                visuals.widgets.inactive.bg_fill =
+                    egui::Color32::from_rgb(42, 46, 51);
+                visuals.widgets.inactive.bg_stroke =
+                    egui::Stroke::new(1.0, egui::Color32::from_rgb(62, 68, 75));
+                visuals.widgets.hovered.bg_fill =
+                    egui::Color32::from_rgb(52, 57, 63);
+                visuals.widgets.active.bg_fill = accent();
+                visuals.extreme_bg_color =
+                    egui::Color32::from_rgb(22, 24, 27);
+            }
             ctx.set_visuals(visuals);
             ctx.style_mut(|style| {
                 style.spacing.item_spacing = egui::vec2(6.0, 4.0);
@@ -1799,17 +1878,8 @@ pub fn create(
                 // Reality Shift Mode (Shawn): clever song-title
                 // names on/off, top-right toggle, persisted,
                 // default on. Off = plain functional titles.
-                let rs_id = egui::Id::new("mr_reality_shift_mode");
-                let rs_mode = ctx.data(|d| d.get_temp::<bool>(rs_id))
-                    .unwrap_or_else(|| {
-                        let on = std::fs::read_to_string(
-                            crate::presets::user_preset_dir().parent()
-                                .map(|p| p.join("reality-shift-mode.txt"))
-                                .unwrap_or_default())
-                            .map(|t| t.trim() != "off").unwrap_or(true);
-                        ctx.data_mut(|d| d.insert_temp(rs_id, on));
-                        on
-                    });
+                let rs_mode = read_rs_mode(ctx);
+                set_rs_mode(rs_mode);
                 starfield(ui, rs_mode);
 
                 // ---- Header (36) ----
@@ -1821,7 +1891,7 @@ pub fn create(
                         if rs_mode {
                             let painter = ui.painter();
                             let c = orbit.center();
-                            painter.circle_filled(c, 5.0, NEBULA);
+                            painter.circle_filled(c, 5.0, accent());
                             for i in 0..28 {
                                 let a = std::f32::consts::TAU * i as f32 / 28.0;
                                 let pt = c + egui::vec2(a.cos() * 15.0, a.sin() * 6.0);
@@ -1833,7 +1903,7 @@ pub fn create(
                             .font(title_font_id_themed(ctx, rs_mode))
                             .color(STAR));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
-                            .color(CYAN).size(12.0));
+                            .color(steel()).size(12.0));
                         let advisor_id = egui::Id::new("mr_advisor_open");
                         let mut advisor_open = ctx.data(|d| d.get_temp::<bool>(advisor_id)).unwrap_or(false);
                         if engaged_button(ui, if advisor_open { "Advisor" } else { "Advisor" }, advisor_open).clicked() {
@@ -1957,7 +2027,7 @@ pub fn create(
                                 for preset in all_presets.clone() {
                                     if preset.genre != last_genre {
                                         ui.label(egui::RichText::new(preset.genre.to_uppercase())
-                                            .color(NEBULA).strong().size(10.0));
+                                            .color(accent()).strong().size(10.0));
                                         last_genre = preset.genre.clone();
                                     }
                                     if ui.selectable_label(preset.name == current,
@@ -2233,7 +2303,7 @@ pub fn create(
                                     .color(if busy {
                                         egui::Color32::from_rgb(8, 16, 28)
                                     } else { STAR }).strong())
-                                .fill(if busy { NEBULA }
+                                .fill(if busy { accent() }
                                       else { egui::Color32::from_rgb(34, 42, 56) })
                                 .rounding(8.0)).clicked() {
                             // Persist model choice.
@@ -2322,7 +2392,7 @@ pub fn create(
                             for (i, (head, body)) in MANUAL.iter().enumerate() {
                                 let ui = &mut cols[i % 2];
                                 ui.label(egui::RichText::new(*head)
-                                    .color(VIOLET).strong().size(13.0));
+                                    .color(accent_light()).strong().size(13.0));
                                 ui.label(egui::RichText::new(*body)
                                     .color(STAR).size(12.0));
                                 ui.add_space(10.0);
@@ -2348,7 +2418,7 @@ pub fn create(
                             ui.label(egui::RichText::new(
                                 if true_peak <= -69.0 { "True peak -- dBTP".to_string() }
                                 else { format!("True peak {true_peak:.1} dBTP") })
-                                .color(if true_peak > -1.0 { PINK } else { CYAN })
+                                .color(if true_peak > -1.0 { PINK } else { steel() })
                                 .size(11.0).monospace());
                         });
                         ui.separator();
@@ -2472,8 +2542,8 @@ pub fn create(
                                 ui.label(egui::RichText::new(format!(
                                     "corr {correlation:+.2}"))
                                     .color(if correlation < 0.0 { PINK }
-                                           else if correlation < 0.3 { NEBULA }
-                                           else { CYAN })
+                                           else if correlation < 0.3 { accent() }
+                                           else { steel() })
                                     .size(11.0).monospace());
                             });
                             if correlation < 0.0 {
@@ -2534,7 +2604,7 @@ pub fn create(
                                     egui::pos2(br.center().x, br.top() + 14.0),
                                     egui::Align2::CENTER_CENTER, label,
                                     egui::FontId::proportional(13.0),
-                                    CYAN.gamma_multiply(alpha));
+                                    steel().gamma_multiply(alpha));
                             }
                             ctx.request_repaint_after(
                                 std::time::Duration::from_millis(50));
@@ -2577,7 +2647,7 @@ pub fn create(
                                     "A/B REFERENCE" })
                                 .strong().size(13.0)
                                 .color(if ab { egui::Color32::from_rgb(10, 18, 30) } else { STAR }))
-                                .fill(if ab { CYAN } else {
+                                .fill(if ab { steel() } else {
                                     egui::Color32::from_rgb(30, 40, 58) }))
                                 .on_hover_text("Level-matched A/B against the reference track")
                                 .clicked() {
@@ -2589,7 +2659,7 @@ pub fn create(
                         if let Some(r) = &reference {
                             ui.label(egui::RichText::new(format!(
                                 "Ref: {:.1} LUFS · {:.1} dBTP", r.2, r.4))
-                                .color(CYAN).size(12.0).strong());
+                                .color(steel()).size(12.0).strong());
                         }
                     });
                     // Interstellar Auto row: switch + description beside it,
@@ -2633,7 +2703,7 @@ pub fn create(
                             ui.add_space(2.0);
                             ui.label(egui::RichText::new(
                                 "Learn from reference:")
-                                .color(VIOLET).size(11.5).strong())
+                                .color(accent_light()).size(11.5).strong())
                                 .on_hover_text("Full-chain learn-then-lock: matches EQ to the reference and dials multiband + glue while the song plays, then locks and switches off. 'Auto match EQ only' below learns just the EQ.");
                             ui.label(egui::RichText::new(
                                 "EQ + compressors, then lock")
@@ -2703,7 +2773,7 @@ pub fn create(
                         if let Some((name, _c, ref_lufs, _, _)) = &reference {
                             ui.label(egui::RichText::new(format!(
                                 "{name} · {ref_lufs:.1} LUFS"))
-                                .color(CYAN).size(11.0));
+                                .color(steel()).size(11.0));
                         } else {
                             ui.label(egui::RichText::new(
                                 "Load a reference, play through, flip Interstellar Auto on.")
@@ -3107,12 +3177,12 @@ pub fn create(
                         let c = egui::pos2(rect.center().x, rect.top() + 28.0);
                         if on {
                             painter.circle_stroke(c, 26.0,
-                                egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.5)));
+                                egui::Stroke::new(1.0, accent().gamma_multiply(0.5)));
                         }
                         painter.circle_filled(c, 23.0,
                             egui::Color32::from_rgb(30, 32, 35));
                         painter.circle_stroke(c, 23.0, egui::Stroke::new(2.5,
-                            if on { VIOLET } else { MUTED.gamma_multiply(0.6) }));
+                            if on { accent_light() } else { MUTED.gamma_multiply(0.6) }));
                         let col = if on { STAR } else { MUTED };
                         for i in 0..24 {
                             let a0 = -std::f32::consts::FRAC_PI_2 + 0.6
@@ -3131,7 +3201,7 @@ pub fn create(
                             egui::Align2::CENTER_CENTER,
                             if on { "ENGAGED" } else { "OFF" },
                             egui::FontId::proportional(10.0),
-                            if on { VIOLET } else { MUTED });
+                            if on { accent_light() } else { MUTED });
                         ui.allocate_ui_with_layout(egui::vec2(228.0, 78.0),
                             egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.label(egui::RichText::new(
@@ -3155,7 +3225,7 @@ pub fn create(
                     "App", |ui| {
                     if standalone {
                         if !update_status.is_empty() {
-                            ui.label(egui::RichText::new(&update_status).color(CYAN).size(11.0));
+                            ui.label(egui::RichText::new(&update_status).color(steel()).size(11.0));
                         }
                         ui.horizontal(|ui| {
                             if engaged_button(ui, "Check for updates",
@@ -3331,7 +3401,7 @@ pub fn create(
                     ui.add_space(8.0);
                     if !status.is_empty() {
                         ui.label(egui::RichText::new(&status)
-                            .color(CYAN).size(11.0));
+                            .color(steel()).size(11.0));
                         ui.add_space(4.0);
                     }
                     ui.label(egui::RichText::new(
