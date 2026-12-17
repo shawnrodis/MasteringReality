@@ -159,6 +159,12 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
   (REAPER: right-click the plugin in the FX chain). Same applies
   to the preset-name and node value fields.
 
+**Reality Shift Mode** (top-right toggle, on by default, remembered):
+clever Reality Shift song-title section names — Fractured Match EQ,
+Atomic Multiband Compressor, Elephant Glue + Soft Clip, Pineapple
+Drive, Zero Oxygen Front End, Moonlight Room Corrector, Shattering
+Limiter, Interstellar Auto. Turn it off for plain functional titles.
+
 ## Genre preset notes
 
 Preset values follow well-published mastering guidance (iZotope's

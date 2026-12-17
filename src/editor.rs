@@ -380,7 +380,7 @@ fn big_switch(ui: &mut egui::Ui, label: &str, on: bool, width: f32) -> bool {
 /// this look like a normal auto button"): starfield track, planet
 /// lever with orbit ring, glow when engaged, segmented sci-fi
 /// label. Still unmistakably a toggle: ON/OFF readable at a glance.
-fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32) -> bool {
+fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32, label: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(width, 44.0), egui::Sense::click());
     let painter = ui.painter();
@@ -450,12 +450,12 @@ fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32) -> bool {
     let mut font = title_font_id(ui.ctx());
     font.size = 13.0;
     while font.size > 8.0
-        && painter.layout_no_wrap("INTERSTELLAR AUTO".to_owned(),
+        && painter.layout_no_wrap(label.to_owned(),
                font.clone(), label_color).size().x > text_rect.width() {
         font.size -= 0.5;
     }
     painter.text(egui::pos2(text_rect.center().x, text_rect.center().y - 8.0),
-        egui::Align2::CENTER_CENTER, "INTERSTELLAR AUTO", font,
+        egui::Align2::CENTER_CENTER, label, font,
         label_color);
     // ON/OFF state centered under the label, same text area.
     painter.text(egui::pos2(text_rect.center().x, text_rect.center().y + 9.0),
@@ -1743,6 +1743,21 @@ pub fn create(
                         egui::vec2(r.w, r.h))
                 };
 
+                // Reality Shift Mode (Shawn): clever song-title
+                // names on/off, top-right toggle, persisted,
+                // default on. Off = plain functional titles.
+                let rs_id = egui::Id::new("mr_reality_shift_mode");
+                let rs_mode = ctx.data(|d| d.get_temp::<bool>(rs_id))
+                    .unwrap_or_else(|| {
+                        let on = std::fs::read_to_string(
+                            crate::presets::user_preset_dir().parent()
+                                .map(|p| p.join("reality-shift-mode.txt"))
+                                .unwrap_or_default())
+                            .map(|t| t.trim() != "off").unwrap_or(true);
+                        ctx.data_mut(|d| d.insert_temp(rs_id, on));
+                        on
+                    });
+
                 // ---- Header (36) ----
                 ui.allocate_ui_at_rect(rect(lay.header), |ui| {
                     ui.horizontal_centered(|ui| {
@@ -2042,6 +2057,24 @@ pub fn create(
                             d.insert_temp(presets_id, all_presets);
                             d.insert_temp(current_id, current);
                         });
+                        // Reality Shift Mode toggle — top right.
+                        ui.with_layout(egui::Layout::right_to_left(
+                            egui::Align::Center), |ui| {
+                            if engaged_button(ui,
+                                if rs_mode { "● Reality Shift Mode" }
+                                else { "○ Reality Shift Mode" },
+                                rs_mode).clicked() {
+                                let on = !rs_mode;
+                                ctx.data_mut(|d| d.insert_temp(rs_id, on));
+                                let dir = crate::presets::user_preset_dir();
+                                if let Some(parent) = dir.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                    let _ = std::fs::write(
+                                        parent.join("reality-shift-mode.txt"),
+                                        if on { "on" } else { "off" });
+                                }
+                            }
+                        });
                     });
                 });
 
@@ -2234,7 +2267,7 @@ pub fn create(
 
                 // ---- Meter bridge (158) ----
                 section_at(ui, rect(lay.bridge),
-                    "Shattering Limiter — Spotify / DistroKid", |ui| {
+                    if rs_mode { "Shattering Limiter — Spotify / DistroKid" } else { "Limiter — Spotify / DistroKid" }, |ui| {
                     ui.horizontal_top(|ui| {
                         cell(ui, 128.0, 118.0, |ui| {
                             ui.add_space(4.0);
@@ -2409,7 +2442,7 @@ pub fn create(
 
                 // LEFT: reference match (full height)
                 section_at(ui, rect(lay.left),
-                    "01 · Fractured Match EQ", |ui| {
+                    if rs_mode { "01 · Fractured Match EQ" } else { "01 · Reference Match EQ" }, |ui| {
                     ui.horizontal(|ui| {
                         if engaged_button(ui, "Load reference…", reference.is_some()).clicked() {
                             let shared2 = shared.clone();
@@ -2443,7 +2476,8 @@ pub fn create(
                     // under the buttons row).
                     ui.horizontal(|ui| {
                         if hero_switch(ui, params.auto_on.value(),
-                                       layout::HERO_SWITCH_W) {
+                                       layout::HERO_SWITCH_W,
+                                       if rs_mode { "INTERSTELLAR AUTO" } else { "AUTO" }) {
                             {
                                     let undo_id = egui::Id::new("mr_undo_stack");
                                     let mut stack = ctx.data(|d| d.get_temp::<
@@ -2708,7 +2742,7 @@ pub fn create(
 
                 // MIDDLE: multiband 330 + glue 302
                 section_at(ui, rect(lay.mid_top),
-                    "02 · Atomic Multiband Compressor", |ui| {
+                    if rs_mode { "02 · Atomic Multiband Compressor" } else { "02 · Multiband Compressor" }, |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.mb_on, "");
                         let learn_id = egui::Id::new("mr_learn_mb");
@@ -2790,7 +2824,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.mid_bottom),
-                    "03 · Elephant Glue + Soft Clip", |ui| {
+                    if rs_mode { "03 · Elephant Glue + Soft Clip" } else { "03 · Glue + Soft Clip" }, |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.bus_on, "Glue compressor");
                         let learn_id = egui::Id::new("mr_learn_glue");
@@ -2854,7 +2888,8 @@ pub fn create(
                         knob(ui, setter, &params.bus_ratio, "Ratio", 50.0);
                         knob(ui, setter, &params.bus_attack, "Attack", 50.0);
                         knob(ui, setter, &params.bus_release, "Release", 50.0);
-                        knob(ui, setter, &params.clip_drive, "Soft clip drive", 58.0);
+                        knob(ui, setter, &params.clip_drive,
+                            if rs_mode { "Pineapple Drive" } else { "Drive" }, 58.0);
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -2872,7 +2907,7 @@ pub fn create(
 
                 // RIGHT: front end 254 + room 170 + app 200
                 section_at(ui, rect(lay.right_top),
-                    "04 · Zero Oxygen Front End", |ui| {
+                    if rs_mode { "04 · Zero Oxygen Front End" } else { "04 · Front End" }, |ui| {
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(egui::vec2(78.0, 96.0),
                             egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -2897,7 +2932,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.right_mid),
-                    "05 · Moonlight Room Corrector", |ui| {
+                    if rs_mode { "05 · Moonlight Room Corrector" } else { "05 · Room Corrector" }, |ui| {
                     ui.horizontal(|ui| {
                         let on = params.room_on.value();
                         let (rect, response) = ui.allocate_exact_size(

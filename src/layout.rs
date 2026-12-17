@@ -162,7 +162,8 @@ pub fn content_budgets() -> [Budget; 14] {
         // (big AUTO switch moved to Reference Match, Shawn)
         Budget { name: "header width", available: l.header.w, needed:
             34.0 + 262.0 + 44.0 + 74.0 + 84.0 + SEPARATOR_W
-            + 34.0 + 214.0 + 34.0 + 104.0 + 62.0 + 110.0 + 76.0 + 15.0 * ITEM_SPACING },
+            + 34.0 + 214.0 + 34.0 + 104.0 + 62.0 + 110.0 + 76.0
+            + 170.0 + 16.0 * ITEM_SPACING }, // + Reality Shift Mode toggle
         // Section titles (clever Reality Shift song-title names,
         // Shawn — meaning first, watch length): longest title per
         // column at ~7.6px/char (12pt strong uppercase) + tick.
