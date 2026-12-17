@@ -2191,7 +2191,7 @@ pub fn create(
                                 std::fs::read_to_string(crate::presets::user_preset_dir()
                                     .parent().unwrap().join("advisor-model.txt"))
                                     .map(|t| t.trim().to_string())
-                                    .unwrap_or_else(|_| "llama3.1".to_string())
+                                    .unwrap_or_else(|_| "qwen2.5:3b".to_string())
                             });
                         let q_id = egui::Id::new("mr_advisor_question");
                         let mut question = ctx.data(|d| d.get_temp::<String>(q_id)).unwrap_or_default();
@@ -2266,17 +2266,31 @@ pub fn create(
                             let shared2 = shared.clone();
                             let model2 = model.clone();
                             std::thread::spawn(move || {
-                                let answer = match ureq::post("http://localhost:11434/api/generate")
-                                    .timeout(std::time::Duration::from_secs(120))
+                                // Match File Namer AI's working setup:
+                                // 127.0.0.1 (localhost can resolve to
+                                // IPv6 ::1, which Ollama may not
+                                // listen on), /api/chat, qwen2.5:3b
+                                // default. Surface the real error.
+                                let answer = match ureq::post("http://127.0.0.1:11434/api/chat")
+                                    .timeout(std::time::Duration::from_secs(180))
                                     .send_json(serde_json::json!({
-                                        "model": model2, "prompt": prompt, "stream": false }))
+                                        "model": model2, "stream": false,
+                                        "messages": [{ "role": "user",
+                                                       "content": prompt }] }))
                                 {
                                     Ok(resp) => resp.into_json::<serde_json::Value>()
                                         .ok()
-                                        .and_then(|v| v.get("response")
+                                        .and_then(|v| v.get("message")
+                                            .and_then(|m| m.get("content"))
                                             .and_then(|r| r.as_str()).map(|t| t.to_string()))
                                         .unwrap_or_else(|| "Ollama replied without text.".into()),
-                                    Err(_) => "Ollama not reachable at localhost:11434 — advisor is optional, everything else works.".into(),
+                                    Err(ureq::Error::Status(code, resp)) => {
+                                        let body = resp.into_string().unwrap_or_default();
+                                        format!("Ollama error {code}: {} (model '{model2}' — check it is installed, e.g. ollama list). Advisor is optional, everything else works.",
+                                            body.trim().chars().take(200).collect::<String>())
+                                    }
+                                    Err(e) => format!(
+                                        "Ollama not reachable at 127.0.0.1:11434 ({e}) — advisor is optional, everything else works."),
                                 };
                                 if let Ok(mut sh) = shared2.lock() {
                                     sh.advisor_answer = answer;
