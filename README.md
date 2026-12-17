@@ -90,6 +90,9 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
   response curve.
 - **Room Corrector**: one button, monitor-only 120 Hz notch,
   auto-bypassed during offline render — never prints.
+- **Presets**: every factory preset targets -14 LUFS with a
+  -1.0 dBTP ceiling; genre character lives in EQ/compression/
+  drive. Target knob remains adjustable after loading.
 - **Standalone**: Screenshot to Downloads, Check for updates,
   Reinstall / patch.
 - **Knobs**: drag vertically, Shift for fine, double-click resets.
