@@ -319,6 +319,15 @@ completely optional — any amount is good, and no amount is expected.
 - **Venmo:** [@Shawn-Rodis](https://venmo.com/u/Shawn-Rodis)
 - **Cash App:** [$ShawnRodis](https://cash.app/$ShawnRodis)
 
+You can also support the band **Reality Shift** — the plugin's
+namesake — by following them on
+[Facebook](https://www.facebook.com/realityshiftrva) and
+[Instagram](https://www.instagram.com/realityshift.rva), and checking
+them out on all major streaming platforms
+([Spotify](https://open.spotify.com/artist/31NOkHyPoOhlVaEwMGkXLR),
+[Bandcamp](https://realityshiftrva.bandcamp.com), Apple Music, and
+more).
+
 ## License
 
 GPL-3.0 — see [LICENSE](LICENSE).
