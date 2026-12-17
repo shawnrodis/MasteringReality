@@ -658,10 +658,10 @@ const MANUAL: &[(&str, &str)] = &[
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
-    ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The header AUTO switch dials both (and the EQ match) and keeps refining while on; touching any of those knobs switches AUTO off for manual control."),
+    ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The big AUTO switch (Reference Match) learns all of it; the individual Auto suggest buttons learn just their section. Everything auto learns during playthrough and locks when settled — no one-shot guesses, no continuous riding. Touching multiband/glue knobs during big-AUTO learning switches it off for manual control."),
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
     ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
-    ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping AUTO on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset switches AUTO off. Nothing changes while AUTO is off."),
+    ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping AUTO on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps AUTO/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes."),
     ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset\u2019s saved values (undoing AUTO/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
@@ -1069,6 +1069,138 @@ pub fn create(
                     d.insert_temp(prev_id, auto_on);
                     d.insert_temp(track_id, tracked);
                 });
+
+                // Individual section learn-then-settle (Shawn:
+                // bring back Auto match / Auto suggest; "all
+                // should just auto learn when it should settle").
+                // Each button learns during playthrough, applies
+                // suggestions smoothly, and locks (button off +
+                // status) once analysis is stable >=15 s. Same
+                // targets/tuning as big AUTO; absolute/idempotent.
+                {
+                    let pairs = [(input_curve[0], input_curve[1]),
+                                 (input_curve[2], input_curve[3]),
+                                 (input_curve[4], input_curve[5]),
+                                 (input_curve[6], input_curve[7])];
+                    let band_target = |band: usize| -> (f32, f32, f32) {
+                        let mut stats = BandStats::default();
+                        if analyzed && input_dyn[band].0 > -69.0 {
+                            stats.rms_db = input_dyn[band].0;
+                            stats.peak_db = input_dyn[band].1;
+                        } else {
+                            stats.peak_db = -6.0 + pairs[band].0.max(pairs[band].1);
+                            stats.rms_db = stats.peak_db - 12.0;
+                        }
+                        let (thr, ratio, _, _) = match &reference {
+                            Some((_, _, _, ref_dyn, _)) =>
+                                suggest_comp_ref(&stats, ref_dyn[band], band),
+                            None => suggest_comp(&stats, band),
+                        };
+                        let peak = if analyzed && input_dyn[band].1 > -69.0 {
+                            input_dyn[band].1
+                        } else { stats.peak_db };
+                        let makeup = ((peak - thr).max(0.0)
+                            * (1.0 - 1.0 / ratio.max(1.0)) * 0.5).clamp(0.0, 3.0);
+                        (thr, ratio, makeup)
+                    };
+                    // (state key, display name)
+                    for key in ["eq", "mb", "glue"] {
+                        let on_id = egui::Id::new(format!("mr_learn_{key}"));
+                        let on = ctx.data(|d| d.get_temp::<bool>(on_id))
+                            .unwrap_or(false);
+                        if !on { continue; }
+                        let start_id = egui::Id::new(format!("mr_learn_{key}_start"));
+                        let start = ctx.data(|d| d.get_temp::<f64>(start_id))
+                            .unwrap_or(now);
+                        let tick_id = egui::Id::new(format!("mr_learn_{key}_tick"));
+                        let last = ctx.data(|d| d.get_temp::<f64>(tick_id))
+                            .unwrap_or(0.0);
+                        if now - last < 0.8 { continue; }
+                        ctx.data_mut(|d| d.insert_temp(tick_id, now));
+                        // Compute targets + apply lerped; track move.
+                        let mut max_move = 0.0f32;
+                        match key {
+                            "eq" => {
+                                if let Some((_, ref_curve, _, _, _)) = &reference {
+                                    if analyzed {
+                                        let suggestion = suggest_eq(&input_curve, ref_curve);
+                                        if let Ok(mut sh) = shared.lock() {
+                                            for i in 0..EQ_BANDS {
+                                                let d = suggestion[i] - sh.auto_eq[i];
+                                                max_move = max_move.max(d.abs());
+                                                sh.auto_eq[i] += d * 0.35;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            "mb" => {
+                                let thr_p = [&params.mb1_thr, &params.mb2_thr,
+                                             &params.mb3_thr, &params.mb4_thr];
+                                let rat_p = [&params.mb1_ratio, &params.mb2_ratio,
+                                             &params.mb3_ratio, &params.mb4_ratio];
+                                let mk_p = [&params.mb1_makeup, &params.mb2_makeup,
+                                            &params.mb3_makeup, &params.mb4_makeup];
+                                for band in 0..4 {
+                                    let (thr, ratio, makeup) = band_target(band);
+                                    for (p, t) in [(thr_p[band], thr),
+                                                   (rat_p[band], ratio),
+                                                   (mk_p[band], makeup)] {
+                                        let d = t - p.value();
+                                        max_move = max_move.max(d.abs());
+                                        if d.abs() > 0.02 {
+                                            setter.begin_set_parameter(p);
+                                            setter.set_parameter(p, p.value() + d * 0.4);
+                                            setter.end_set_parameter(p);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => { // glue
+                                let (gthr, gratio) = match &reference {
+                                    Some((_, _, ref_lufs, _, ref_peak))
+                                        if integrated > -60.0 => {
+                                        let diff = ((true_peak - integrated)
+                                            - (ref_peak - ref_lufs)).clamp(-8.0, 8.0);
+                                        (((integrated + 3.0) - diff * 0.25).clamp(-40.0, -6.0),
+                                         (1.8 + diff * 0.07).clamp(1.2, 2.5))
+                                    }
+                                    _ => ((integrated + 3.0).clamp(-40.0, -6.0), 1.8),
+                                };
+                                let makeup = ((integrated + 6.0 - gthr).max(0.0)
+                                    * (1.0 - 1.0 / gratio.max(1.0)) * 0.4).clamp(0.0, 2.5);
+                                for (p, t) in [(&params.bus_thr, gthr),
+                                               (&params.bus_ratio, gratio),
+                                               (&params.bus_makeup, makeup)] {
+                                    let d = t - p.value();
+                                    max_move = max_move.max(d.abs());
+                                    if d.abs() > 0.02 {
+                                        setter.begin_set_parameter(p);
+                                        setter.set_parameter(p, p.value() + d * 0.4);
+                                        setter.end_set_parameter(p);
+                                    }
+                                }
+                            }
+                        }
+                        let stable_id = egui::Id::new(format!("mr_learn_{key}_stable"));
+                        let mut stable = ctx.data(|d|
+                            d.get_temp::<u8>(stable_id)).unwrap_or(0);
+                        if analyzed && max_move < 0.1 {
+                            stable = stable.saturating_add(1);
+                        } else { stable = 0; }
+                        ctx.data_mut(|d| d.insert_temp(stable_id, stable));
+                        if analyzed && now - start >= 15.0 && stable >= 3 {
+                            ctx.data_mut(|d| d.insert_temp(on_id, false));
+                            if let Ok(mut sh) = shared.lock() {
+                                sh.status = match key {
+                                    "eq" => "Auto match locked — EQ fixed. Press again to re-learn.".into(),
+                                    "mb" => "Multiband auto suggest locked — settings fixed.".into(),
+                                    _ => "Glue auto suggest locked — settings fixed.".into(),
+                                };
+                            }
+                        }
+                    }
+                }
 
                 // Auto loudness: slow integral controller with
                 // memory (loudness::LoudnessController). Shawn bug
@@ -1662,6 +1794,33 @@ pub fn create(
                             }
                         }
                     });
+                    ui.horizontal(|ui| {
+                        let learn_id = egui::Id::new("mr_learn_eq");
+                        let learning = ctx.data(|d| d.get_temp::<bool>(learn_id))
+                            .unwrap_or(false);
+                        if engaged_button(ui,
+                            if learning { "Auto match learning…" } else { "Auto match EQ" },
+                            learning).clicked() {
+                            ctx.data_mut(|d| {
+                                d.insert_temp(learn_id, !learning);
+                                d.insert_temp(egui::Id::new("mr_learn_eq_start"), ctx.input(|i| i.time));
+                                d.insert_temp(egui::Id::new("mr_learn_eq_stable"), 0u8);
+                            });
+                        }
+                        if reference.is_some()
+                            && engaged_button(ui, "Remove reference", false).clicked() {
+                            // Clear reference analysis/curve/A-B;
+                            // settings (incl. auto EQ) stay.
+                            if let Ok(mut sh) = shared.lock() {
+                                sh.reference = None;
+                                sh.status = "Reference removed. Settings stay.".into();
+                            }
+                            ctx.data_mut(|d| d.insert_temp(learn_id, false));
+                            setter.begin_set_parameter(&params.ab_ref);
+                            setter.set_parameter(&params.ab_ref, false);
+                            setter.end_set_parameter(&params.ab_ref);
+                        }
+                    });
                     if let Some((name, _ref_curve, ref_lufs, _, _)) = &reference {
                         ui.label(egui::RichText::new(format!(
                             "Reference: {name} · {ref_lufs:.1} LUFS"))
@@ -1697,11 +1856,22 @@ pub fn create(
                     "02 · Multiband Compressor", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.mb_on, "");
+                        let learn_id = egui::Id::new("mr_learn_mb");
+                        let learning = ctx.data(|d| d.get_temp::<bool>(learn_id))
+                            .unwrap_or(false);
+                        if engaged_button(ui,
+                            if learning { "Auto suggest learning…" } else { "Auto suggest" },
+                            learning).clicked() {
+                            ctx.data_mut(|d| {
+                                d.insert_temp(learn_id, !learning);
+                                d.insert_temp(egui::Id::new("mr_learn_mb_start"), ctx.input(|i| i.time));
+                                d.insert_temp(egui::Id::new("mr_learn_mb_stable"), 0u8);
+                            });
+                        }
                         ui.label(egui::RichText::new(
-                            if params.auto_on.value() { "\u{25cf} AUTO dialing" }
-                            else { "AUTO off — manual" })
-                            .color(if params.auto_on.value() { NEBULA } else { MUTED })
-                            .size(11.0));
+                            if params.auto_on.value() { "\u{25cf} AUTO learning" }
+                            else { "" })
+                            .color(NEBULA).size(11.0));
                     });
                     let labels = ["Low", "Low-mid", "High-mid", "High"];
                     let thr_params = [&params.mb1_thr, &params.mb2_thr, &params.mb3_thr, &params.mb4_thr];
@@ -1730,11 +1900,22 @@ pub fn create(
                     "03 · Glue + Soft Clip", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.bus_on, "Glue compressor");
+                        let learn_id = egui::Id::new("mr_learn_glue");
+                        let learning = ctx.data(|d| d.get_temp::<bool>(learn_id))
+                            .unwrap_or(false);
+                        if engaged_button(ui,
+                            if learning { "Auto suggest learning…" } else { "Auto suggest" },
+                            learning).clicked() {
+                            ctx.data_mut(|d| {
+                                d.insert_temp(learn_id, !learning);
+                                d.insert_temp(egui::Id::new("mr_learn_glue_start"), ctx.input(|i| i.time));
+                                d.insert_temp(egui::Id::new("mr_learn_glue_stable"), 0u8);
+                            });
+                        }
                         ui.label(egui::RichText::new(
-                            if params.auto_on.value() { "\u{25cf} AUTO dialing" }
-                            else { "AUTO off — manual" })
-                            .color(if params.auto_on.value() { NEBULA } else { MUTED })
-                            .size(11.0));
+                            if params.auto_on.value() { "\u{25cf} AUTO learning" }
+                            else { "" })
+                            .color(NEBULA).size(11.0));
                     });
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {

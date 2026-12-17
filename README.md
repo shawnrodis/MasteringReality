@@ -87,6 +87,9 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
    learns, locks settings, switches off. Preset loads keep the
    locked gain and never switch either off. **Restore preset**
    resets everything to the selected preset's saved values.
+   Individual **Auto match EQ** / **Auto suggest** buttons learn
+   just their section the same way; **Remove reference** clears
+   the reference (settings stay).
 7. **A/B** against the reference (level-matched) to check your work.
 
 - **Front End**: low cut (30 Hz default) + low-pass (GLow replacement:
