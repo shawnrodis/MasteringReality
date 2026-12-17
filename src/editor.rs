@@ -32,9 +32,20 @@ thread_local! {
 }
 fn rs() -> bool { RS_MODE.with(|c| c.get()) }
 fn set_rs_mode(on: bool) { RS_MODE.with(|c| c.set(on)); }
+/// The big auto switch name per mode (Shawn: "Interstellar Auto"
+/// must never leak into normal mode — normal is Full Auto).
+fn auto_name_for(rs_mode: bool) -> &'static str {
+    if rs_mode { "Interstellar Auto" } else { "Full Auto" }
+}
+fn auto_name() -> &'static str { auto_name_for(rs()) }
+/// Mode-aware manual text: clever names only in Reality Shift Mode.
+fn manual_text(body: &str, rs_mode: bool) -> String {
+    if rs_mode { body.to_string() }
+    else { body.replace("Interstellar Auto", "Full Auto") }
+}
 /// Primary accent: ion blue (RS) / Ozone teal-cyan (normal).
 fn accent() -> egui::Color32 {
-    if rs() { egui::Color32::from_rgb(64, 156, 255) } else { egui::Color32::from_rgb(0, 194, 200) }
+    if rs() { egui::Color32::from_rgb(82, 172, 255) } else { egui::Color32::from_rgb(0, 194, 200) }
 }
 fn accent_light() -> egui::Color32 {
     if rs() { egui::Color32::from_rgb(140, 200, 255) } else { egui::Color32::from_rgb(110, 231, 224) }
@@ -50,7 +61,7 @@ fn panel_fill() -> egui::Color32 {
     else { egui::Color32::from_rgb(30, 33, 37) }
 }
 fn panel_border() -> egui::Color32 {
-    if rs() { egui::Color32::from_rgb(64, 156, 255).gamma_multiply(0.4) }
+    if rs() { egui::Color32::from_rgb(82, 172, 255).gamma_multiply(0.55) }
     else { egui::Color32::from_rgb(52, 58, 64) }
 }
 fn bg() -> egui::Color32 {
@@ -108,21 +119,30 @@ fn starfield(ui: &egui::Ui, space_theme: bool) {
     painter.rect_filled(rect, 0.0,
         if space_theme { SPACE_BG } else { egui::Color32::from_rgb(19, 20, 22) });
     if !space_theme { return; }
-    for (fx, fy, r, c) in [(0.18, 0.22, 260.0, accent()), (0.82, 0.75, 320.0, accent_light()),
-                           (0.65, 0.15, 180.0, steel())] {
+    // Richer nebula (Shawn: RS theme should pop more) — layered
+    // glows, still behind panels so readability holds.
+    for (fx, fy, r, c, a) in [(0.18, 0.22, 300.0, accent(), 0.10),
+                              (0.82, 0.75, 360.0, accent_light(), 0.08),
+                              (0.65, 0.15, 220.0, steel(), 0.08),
+                              (0.45, 0.85, 260.0, accent(), 0.07),
+                              (0.92, 0.18, 180.0, accent(), 0.09)] {
         painter.circle_filled(
             egui::pos2(rect.left() + rect.width() * fx,
                        rect.top() + rect.height() * fy),
-            r, c.gamma_multiply(0.05));
+            r, c.gamma_multiply(a));
+        painter.circle_filled(
+            egui::pos2(rect.left() + rect.width() * fx,
+                       rect.top() + rect.height() * fy),
+            r * 0.45, c.gamma_multiply(a * 0.9));
     }
     let mut seed = 0x2545F491u32;
-    for _ in 0..420 {
+    for _ in 0..700 {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let x = rect.left() + (seed % 10000) as f32 / 10000.0 * rect.width();
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let y = rect.top() + (seed % 10000) as f32 / 10000.0 * rect.height();
         let r = 0.5 + (seed % 10) as f32 / 9.0;
-        painter.circle_filled(egui::pos2(x, y), r, STAR.gamma_multiply(0.34));
+        painter.circle_filled(egui::pos2(x, y), r, if seed % 7 == 0 { accent_light().gamma_multiply(0.8) } else { STAR.gamma_multiply(0.55) });
     }
     // Space touch: present but restrained starfield, no nebula glows.
 }
@@ -1491,7 +1511,7 @@ pub fn create(
                     tracked.clear();
                     ctx.data_mut(|d| d.insert_temp(auto_hits_id, 0u8));
                     if let Ok(mut s) = shared.lock() {
-                        s.status = "Interstellar Auto off — manual control. Settings stay where they are.".into();
+                        s.status = format!("{} off — manual control. Settings stay where they are.", auto_name());
                     }
                 } else if auto_on {
                     // Learn-then-lock (Shawn): Interstellar Auto refines while
@@ -2189,7 +2209,7 @@ pub fn create(
                                 else { "Reality Shift Mode" },
                                 rs_mode).clicked() {
                                 let on = !rs_mode;
-                                ctx.data_mut(|d| d.insert_temp(rs_id, on));
+                                ctx.data_mut(|d| d.insert_temp(egui::Id::new("mr_reality_shift_mode"), on));
                                 let dir = crate::presets::user_preset_dir();
                                 if let Some(parent) = dir.parent() {
                                     let _ = std::fs::create_dir_all(parent);
@@ -2393,7 +2413,7 @@ pub fn create(
                                 let ui = &mut cols[i % 2];
                                 ui.label(egui::RichText::new(*head)
                                     .color(accent_light()).strong().size(13.0));
-                                ui.label(egui::RichText::new(*body)
+                                ui.label(egui::RichText::new(manual_text(body, rs_mode))
                                     .color(STAR).size(12.0));
                                 ui.add_space(10.0);
                             }
@@ -2616,6 +2636,9 @@ pub fn create(
                     ui.horizontal(|ui| {
                         if engaged_button(ui, "Load reference…", reference.is_some()).clicked() {
                             let shared2 = shared.clone();
+                            // Capture mode name: thread_local theme
+                            // does not cross into the dialog thread.
+                            let auto_label = auto_name();
                             std::thread::spawn(move || {
                                 if let Some(path) = rfd::FileDialog::new()
                                     .add_filter("Audio", &["mp3", "wav", "flac"])
@@ -2625,8 +2648,8 @@ pub fn create(
                                         Ok(info) => {
                                             if let Ok(mut s) = shared2.lock() {
                                                 s.status = format!(
-                                                    "Reference loaded: {} ({:.1} LUFS). Play your song through, then flip Interstellar Auto on.",
-                                                    info.name, info.integrated_lufs);
+                                                    "Reference loaded: {} ({:.1} LUFS). Play your song through, then flip {} on.",
+                                                    info.name, info.integrated_lufs, auto_label);
                                                 s.reference = Some(Arc::new(info));
                                             }
                                         }
@@ -2695,7 +2718,7 @@ pub fn create(
                             setter.end_set_parameter(&params.auto_on);
                             if !on {
                                 if let Ok(mut s) = shared.lock() {
-                                    s.status = "Interstellar Auto off — manual control. Settings stay where they are.".into();
+                                    s.status = format!("{} off — manual control. Settings stay where they are.", auto_name());
                                 }
                             }
                         }
@@ -2717,7 +2740,7 @@ pub fn create(
                         if engaged_button(ui,
                             if learning { "Auto match EQ only — learning…" } else { "Auto match EQ only" },
                             learning)
-                            .on_hover_text("EQ only: learns the reference curve match live, overriding manual node gains (Undo restores them), then locks. The Interstellar Auto switch learns EQ + multiband + glue together.")
+                            .on_hover_text(format!("EQ only: learns the reference curve match live, overriding manual node gains (Undo restores them), then locks. The {} switch learns EQ + multiband + glue together.", auto_name()))
                             .clicked() {
                             if reference.is_none() && !learning {
                                 // Nothing to match against: explain,
@@ -2775,8 +2798,8 @@ pub fn create(
                                 "{name} · {ref_lufs:.1} LUFS"))
                                 .color(steel()).size(11.0));
                         } else {
-                            ui.label(egui::RichText::new(
-                                "Load a reference, play through, flip Interstellar Auto on.")
+                            ui.label(egui::RichText::new(format!(
+                                "Load a reference, play through, flip {} on.", auto_name()))
                                 .color(MUTED).size(11.0));
                         }
                     });
@@ -2784,7 +2807,7 @@ pub fn create(
                         let done = ctx.data(|d| d.get_temp::<bool>(
                             egui::Id::new("mr_done_auto"))).unwrap_or(false);
                         if params.auto_on.value() || done {
-                            progress_bar(ui, "Interstellar Auto",
+                            progress_bar(ui, auto_name(),
                                 stored_progress(ctx, "mr_auto_learn_start",
                                     "mr_auto_stable", 20.0, analyzed),
                                 done && !params.auto_on.value(), 300.0);
@@ -3023,7 +3046,7 @@ pub fn create(
                                         analyzed),
                                     done && !learning, 150.0);
                             } else if params.auto_on.value() {
-                                progress_bar(ui, "Interstellar Auto",
+                                progress_bar(ui, auto_name(),
                                     stored_progress(ctx,
                                         "mr_auto_learn_start",
                                         "mr_auto_stable", 20.0, analyzed),
@@ -3105,7 +3128,7 @@ pub fn create(
                                         analyzed),
                                     done && !learning, 150.0);
                             } else if params.auto_on.value() {
-                                progress_bar(ui, "Interstellar Auto",
+                                progress_bar(ui, auto_name(),
                                     stored_progress(ctx,
                                         "mr_auto_learn_start",
                                         "mr_auto_stable", 20.0, analyzed),
@@ -3456,6 +3479,18 @@ mod title_font_tests {
         }
         let esc = format!("\\u{{{:x}}}", 0x25cf);
         assert_eq!(src.matches(&esc).count(), 0, "escaped tofu glyph");
+    }
+
+    /// String audit (Shawn screenshot): "Interstellar Auto" leaked
+    /// into normal mode hint/progress. Name selection per mode.
+    #[test]
+    fn auto_name_per_mode() {
+        assert_eq!(auto_name_for(true), "Interstellar Auto");
+        assert_eq!(auto_name_for(false), "Full Auto");
+        assert!(!manual_text("Flip Interstellar Auto on", false)
+            .contains("Interstellar"));
+        assert!(manual_text("Flip Interstellar Auto on", true)
+            .contains("Interstellar Auto"));
     }
 
     /// Text fields must accept typed input once focused (advisor
