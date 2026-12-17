@@ -544,7 +544,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
                               egui::pos2(x, plot.bottom())],
             egui::Stroke::new(1.0, TRACK.gamma_multiply(0.55)));
         painter.text(egui::pos2(x, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER,
-            if f >= 1000.0 { format!("{}k", f / 1000.0) } else { format!("{f:.0}") },
+            if f >= 1000.0 { format!("{:.0}k", f / 1000.0) } else { format!("{f:.0}") },
             egui::FontId::proportional(8.5), MUTED);
     }
     for db in [-12.0f32, -6.0, 0.0, 6.0] {
@@ -580,7 +580,7 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
                 egui::Stroke::new(1.0, PINK.gamma_multiply(0.55)));
             painter.text(egui::pos2(x + 3.0, plot.top() + 8.0),
                 egui::Align2::LEFT_CENTER,
-                if f >= 1000.0 { format!("{}k", f / 1000.0) }
+                if f >= 1000.0 { format!("{:.0}k", f / 1000.0) }
                 else { format!("{f:.0}") },
                 egui::FontId::proportional(8.5), PINK);
         }
@@ -2836,7 +2836,7 @@ pub fn create(
                     }
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
-                        knob(ui, setter, &params.eq_amount, "Amount", 64.0);
+                        knob(ui, setter, &params.eq_amount, "Amount", 50.0);
                         ui.separator();
                         // Band gains at a glance (node values; the
                         // old fader row duplicated these — removed,
@@ -3022,7 +3022,7 @@ pub fn create(
                         knob(ui, setter, &params.bus_attack, "Attack", 50.0);
                         knob(ui, setter, &params.bus_release, "Release", 50.0);
                         knob(ui, setter, &params.clip_drive,
-                            if rs_mode { "Pineapple Drive" } else { "Drive" }, 58.0);
+                            if rs_mode { "Pineapple Drive" } else { "Drive" }, 50.0);
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
