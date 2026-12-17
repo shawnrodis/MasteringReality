@@ -46,6 +46,8 @@ pub struct Shared {
     pub offline: bool,
     /// Pre-chain input assessment (raw, before input trim).
     pub input_peak_db: f32,
+    /// Stereo phase correlation -1..+1 (post-chain).
+    pub correlation: f32,
     pub input_rms_db: f32,
     pub advisor_answer: String,
     pub advisor_busy: bool,
@@ -63,7 +65,7 @@ impl Default for Shared {
             input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
             reset_analysis: false, update_status: String::new(), standalone: false,
-            offline: false, input_peak_db: -70.0, input_rms_db: -70.0,
+            offline: false, input_peak_db: -70.0, correlation: 1.0, input_rms_db: -70.0,
             advisor_answer: String::new(), advisor_busy: false,
         }
     }
@@ -96,6 +98,21 @@ pub struct MasteringParams {
     #[id = "eq6"] pub eq6: FloatParam,
     #[id = "eq7"] pub eq7: FloatParam,
     #[id = "eq8"] pub eq8: FloatParam,
+    // True parametric EQ: per-band frequency + Q (draggable nodes).
+    #[id = "eqf1"] pub eqf1: FloatParam, #[id = "eqf2"] pub eqf2: FloatParam,
+    #[id = "eqf3"] pub eqf3: FloatParam, #[id = "eqf4"] pub eqf4: FloatParam,
+    #[id = "eqf5"] pub eqf5: FloatParam, #[id = "eqf6"] pub eqf6: FloatParam,
+    #[id = "eqf7"] pub eqf7: FloatParam, #[id = "eqf8"] pub eqf8: FloatParam,
+    #[id = "eqq1"] pub eqq1: FloatParam, #[id = "eqq2"] pub eqq2: FloatParam,
+    #[id = "eqq3"] pub eqq3: FloatParam, #[id = "eqq4"] pub eqq4: FloatParam,
+    #[id = "eqq5"] pub eqq5: FloatParam, #[id = "eqq6"] pub eqq6: FloatParam,
+    #[id = "eqq7"] pub eqq7: FloatParam, #[id = "eqq8"] pub eqq8: FloatParam,
+    #[id = "mono_check"] pub mono_check: BoolParam,
+    // Per-band filter type: 0 bell, 1 low shelf, 2 high shelf.
+    #[id = "eqt1"] pub eqt1: FloatParam, #[id = "eqt2"] pub eqt2: FloatParam,
+    #[id = "eqt3"] pub eqt3: FloatParam, #[id = "eqt4"] pub eqt4: FloatParam,
+    #[id = "eqt5"] pub eqt5: FloatParam, #[id = "eqt6"] pub eqt6: FloatParam,
+    #[id = "eqt7"] pub eqt7: FloatParam, #[id = "eqt8"] pub eqt8: FloatParam,
     #[id = "mb_on"] pub mb_on: BoolParam,
     #[id = "mb1_thr"] pub mb1_thr: FloatParam,
     #[id = "mb1_ratio"] pub mb1_ratio: FloatParam,
@@ -165,6 +182,31 @@ impl Default for MasteringParams {
             eq6: db_param("EQ 5 kHz", 0.0, -12.0, 12.0),
             eq7: db_param("EQ 8 kHz", 0.0, -12.0, 12.0),
             eq8: db_param("EQ 12 kHz", 0.0, -12.0, 12.0),
+            eqf1: hz_param("EQ1 freq", 60.0, 25.0, 300.0),
+            eqf2: hz_param("EQ2 freq", 150.0, 60.0, 600.0),
+            eqf3: hz_param("EQ3 freq", 400.0, 150.0, 1500.0),
+            eqf4: hz_param("EQ4 freq", 1000.0, 400.0, 4000.0),
+            eqf5: hz_param("EQ5 freq", 2500.0, 1000.0, 8000.0),
+            eqf6: hz_param("EQ6 freq", 5000.0, 2000.0, 12000.0),
+            eqf7: hz_param("EQ7 freq", 8000.0, 3000.0, 16000.0),
+            eqf8: hz_param("EQ8 freq", 12000.0, 5000.0, 18000.0),
+            eqq1: FloatParam::new("EQ1 Q", 0.7, FloatRange::Linear { min: 0.4, max: 8.0 }),
+            eqq2: FloatParam::new("EQ2 Q", 0.9, FloatRange::Linear { min: 0.4, max: 8.0 }),
+            eqq3: FloatParam::new("EQ3 Q", 1.0, FloatRange::Linear { min: 0.4, max: 8.0 }),
+            eqq4: FloatParam::new("EQ4 Q", 1.0, FloatRange::Linear { min: 0.4, max: 8.0 }),
+            eqq5: FloatParam::new("EQ5 Q", 1.0, FloatRange::Linear { min: 0.4, max: 8.0 }),
+            eqq6: FloatParam::new("EQ6 Q", 1.1, FloatRange::Linear { min: 0.4, max: 8.0 }),
+            eqq7: FloatParam::new("EQ7 Q", 1.1, FloatRange::Linear { min: 0.4, max: 8.0 }),
+            eqq8: FloatParam::new("EQ8 Q", 0.7, FloatRange::Linear { min: 0.4, max: 8.0 }),
+            mono_check: BoolParam::new("Mono check", false),
+            eqt1: FloatParam::new("EQ1 type", 1.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
+            eqt2: FloatParam::new("EQ2 type", 0.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
+            eqt3: FloatParam::new("EQ3 type", 0.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
+            eqt4: FloatParam::new("EQ4 type", 0.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
+            eqt5: FloatParam::new("EQ5 type", 0.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
+            eqt6: FloatParam::new("EQ6 type", 0.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
+            eqt7: FloatParam::new("EQ7 type", 0.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
+            eqt8: FloatParam::new("EQ8 type", 2.0, FloatRange::Linear { min: 0.0, max: 2.0 }),
             mb_on: BoolParam::new("Multiband on", true),
             mb1_thr: db_param("Low thr", -18.0, -48.0, 0.0),
             mb1_ratio: FloatParam::new("Low ratio", 2.0, FloatRange::Linear { min: 1.0, max: 10.0 }),
@@ -206,6 +248,19 @@ impl MasteringParams {
         [self.eq1.value(), self.eq2.value(), self.eq3.value(), self.eq4.value(),
          self.eq5.value(), self.eq6.value(), self.eq7.value(), self.eq8.value()]
     }
+    pub fn eq_freqs(&self) -> [f32; EQ_BANDS] {
+        [self.eqf1.value(), self.eqf2.value(), self.eqf3.value(), self.eqf4.value(),
+         self.eqf5.value(), self.eqf6.value(), self.eqf7.value(), self.eqf8.value()]
+    }
+    pub fn eq_qs(&self) -> [f32; EQ_BANDS] {
+        [self.eqq1.value(), self.eqq2.value(), self.eqq3.value(), self.eqq4.value(),
+         self.eqq5.value(), self.eqq6.value(), self.eqq7.value(), self.eqq8.value()]
+    }
+    pub fn eq_types(&self) -> [i32; EQ_BANDS] {
+        [self.eqt1.value(), self.eqt2.value(), self.eqt3.value(), self.eqt4.value(),
+         self.eqt5.value(), self.eqt6.value(), self.eqt7.value(), self.eqt8.value()]
+            .map(|v| v.round() as i32)
+    }
     pub fn mb_makeup(&self) -> [f32; 4] {
         [self.mb1_makeup.value(), self.mb2_makeup.value(),
          self.mb3_makeup.value(), self.mb4_makeup.value()]
@@ -241,6 +296,7 @@ pub struct MasteringReality {
     room_notch: StereoBiquad,
     offline: bool,
     input_peak_db: f32,
+    corr_acc: [f64; 3],
     input_rms_acc: f64,
     input_rms_n: u64,
     coeff_counter: usize,
@@ -267,7 +323,7 @@ impl Default for MasteringReality {
             spectrum: Spectrum::new(),
             ref_pos: 0,
             room_notch: StereoBiquad::new(),
-            offline: false, input_peak_db: -70.0, input_rms_db: -70.0,
+            offline: false, input_peak_db: -70.0, correlation: 1.0, input_rms_db: -70.0,
             coeff_counter: 0,
         }
     }
@@ -286,13 +342,14 @@ impl MasteringReality {
             let s = self.shared.lock().unwrap();
             (s.auto_eq, p.eq_amount.value())
         };
+        let (freqs, qs) = (p.eq_freqs(), p.eq_qs());
         for i in 0..EQ_BANDS {
             let gain = fine[i] + auto[i] * amount;
             for b in &mut self.eq[i].0 {
-                match i {
-                    0 => b.lowshelf(sr, EQ_FREQS[i], EQ_QS[i], gain),
-                    7 => b.highshelf(sr, EQ_FREQS[i], EQ_QS[i], gain),
-                    _ => b.peaking(sr, EQ_FREQS[i], EQ_QS[i], gain),
+                match p.eq_types()[i] {
+                    1 => b.lowshelf(sr, freqs[i], qs[i], gain),
+                    2 => b.highshelf(sr, freqs[i], qs[i], gain),
+                    _ => b.peaking(sr, freqs[i], qs[i], gain),
                 }
             }
         }
@@ -467,6 +524,13 @@ impl Plugin for MasteringReality {
             x = [x[0] * out_gain, x[1] * out_gain];
             x = self.limiter.process(self.sr, x, p.ceiling.value());
             self.loudness.process(x);
+            self.corr_acc[0] += (x[0] as f64) * (x[1] as f64);
+            self.corr_acc[1] += (x[0] as f64).powi(2);
+            self.corr_acc[2] += (x[1] as f64).powi(2);
+            if p.mono_check.value() {
+                let m = 0.5 * (x[0] + x[1]);
+                x = [m, m];
+            }
             if room_active {
                 for ch in 0..2 { x[ch] = self.room_notch.0[ch].process(x[ch]); }
             }
@@ -496,6 +560,12 @@ impl Plugin for MasteringReality {
             }
             s.live_spectrum = self.spectrum.live_bins;
             s.input_peak_db = self.input_peak_db;
+            let denom = (self.corr_acc[1] * self.corr_acc[2]).sqrt();
+            s.correlation = if denom > 1e-12 {
+                (self.corr_acc[0] / denom).clamp(-1.0, 1.0) as f32
+            } else { 1.0 };
+            self.corr_acc = [self.corr_acc[0] * 0.9,
+                             self.corr_acc[1] * 0.9, self.corr_acc[2] * 0.9];
             s.input_rms_db = if self.input_rms_n > 0 {
                 (10.0 * (self.input_rms_acc / self.input_rms_n as f64 + 1e-12).log10()) as f32
             } else { -70.0 };

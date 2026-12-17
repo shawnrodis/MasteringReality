@@ -89,7 +89,7 @@ pub const ITEM_SPACING: f32 = 6.0;
 /// (Shawn's 2026-12-16 screenshot, "bottom left still look a bit
 /// wonky"); 195/235 brings content to ~634/640 with the caption
 /// anchored at the section bottom.
-pub const LEFT_GRAPH_H: f32 = 154.0;
+pub const LEFT_GRAPH_H: f32 = 132.0;
 pub const LEFT_FADER_H: f32 = 235.0;
 pub const SECTION_PAD: f32 = 24.0; // left+right inner margin
 pub const SEPARATOR_W: f32 = 12.0;

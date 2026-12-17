@@ -394,12 +394,14 @@ fn gr_meter(ui: &mut egui::Ui, gr_db: f32, width: f32) {
 /// reference, your track, and your track after EQ (auto correction
 /// x Amount + fader gains) with band nodes and fill between your
 /// track and the after-EQ curve. Not connected dots.
-fn curve_graph(ui: &mut egui::Ui, input: &[f32; EQ_BANDS],
+fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
+               params: &MasteringParams, input: &[f32; EQ_BANDS],
                reference: Option<&[f32; EQ_BANDS]>, auto: &[f32; EQ_BANDS],
                amount: f32, faders: &[f32; EQ_BANDS],
                spectrum: &[f32; 64], mb_gr: &[f32; 4], height: f32) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click_and_drag());
     let painter = ui.painter();
     painter.rect_filled(rect, 8.0, egui::Color32::from_rgb(20, 21, 24));
     painter.rect_stroke(rect, 8.0,
@@ -533,11 +535,84 @@ fn curve_graph(ui: &mut egui::Ui, input: &[f32; EQ_BANDS],
     }
     stroke_curve(&input_pts, VIOLET, 2.0);
     stroke_curve(&after_pts, NEBULA, 2.5);
-    // Band nodes on the after-EQ curve at the fader frequencies.
+    // True parametric nodes (Shawn): drag = frequency/gain,
+    // scroll over a node = Q, double-click resets the band.
+    let freqs = params.eq_freqs();
+    let qs = params.eq_qs();
+    let gain_params = [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
+                       &params.eq5, &params.eq6, &params.eq7, &params.eq8];
+    let freq_params = [&params.eqf1, &params.eqf2, &params.eqf3, &params.eqf4,
+                       &params.eqf5, &params.eqf6, &params.eqf7, &params.eqf8];
+    let q_params = [&params.eqq1, &params.eqq2, &params.eqq3, &params.eqq4,
+                    &params.eqq5, &params.eqq6, &params.eqq7, &params.eqq8];
+    let mut hovered: Option<usize> = None;
+    if let Some(pos) = response.hover_pos() {
+        let mut best = 18.0f32;
+        for i in 0..EQ_BANDS {
+            let pt = egui::pos2(x_of(freqs[i]), y_of(after[i]));
+            let d = pt.distance(pos);
+            if d < best { best = d; hovered = Some(i); }
+        }
+    }
+    if let Some(i) = hovered {
+        if response.dragged() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                // Horizontal -> frequency (log), vertical -> gain
+                // (node sits on input+auto+fader; solve fader).
+                let t = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+                let f = (fmin.ln() + t * (fmax.ln() - fmin.ln())).exp();
+                setter.begin_set_parameter(freq_params[i]);
+                setter.set_parameter(freq_params[i], f);
+                setter.end_set_parameter(freq_params[i]);
+                let db = ((plot.bottom() - pos.y) / plot.height())
+                    .clamp(0.0, 1.0) * 24.0 - 18.0;
+                let gain = (db - input[i] - auto[i] * amount).clamp(-12.0, 12.0);
+                setter.begin_set_parameter(gain_params[i]);
+                setter.set_parameter(gain_params[i], gain);
+                setter.end_set_parameter(gain_params[i]);
+            }
+        }
+        let scroll = ui.input(|inp| inp.smooth_scroll_delta.y);
+        if scroll.abs() > 0.1 {
+            let q = (qs[i] * (1.0 + scroll * 0.002)).clamp(0.4, 8.0);
+            setter.begin_set_parameter(q_params[i]);
+            setter.set_parameter(q_params[i], q);
+            setter.end_set_parameter(q_params[i]);
+        }
+        if response.double_clicked() {
+            for p in [gain_params[i], freq_params[i], q_params[i]] {
+                setter.begin_set_parameter(p);
+                setter.set_parameter_normalized(p, p.default_normalized_value());
+                setter.end_set_parameter(p);
+            }
+        }
+    }
+    let sel_id = egui::Id::new("mr_eq_selected");
+    let mut selected = ui.ctx().data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(3);
+    if response.clicked() {
+        if let Some(i) = hovered { selected = i; }
+    }
+    if response.dragged() {
+        if let Some(i) = hovered { selected = i; }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(sel_id, selected));
     for i in 0..EQ_BANDS {
-        let pt = egui::pos2(x_of(EQ_FREQS[i]), y_of(after[i]));
-        painter.circle_filled(pt, 4.0, NEBULA);
-        painter.circle_stroke(pt, 4.0, egui::Stroke::new(1.5, STAR));
+        let pt = egui::pos2(x_of(freqs[i]), y_of(after[i]));
+        let r = if selected == i { 11.0 } else if hovered == Some(i) { 9.0 } else { 8.0 };
+        painter.circle_filled(pt, r,
+            if selected == i { STAR } else { NEBULA });
+        painter.circle_stroke(pt, r, egui::Stroke::new(1.5,
+            if selected == i { NEBULA } else { STAR }));
+        painter.text(pt, egui::Align2::CENTER_CENTER,
+            format!("{}", i + 1), egui::FontId::proportional(10.0),
+            if selected == i { egui::Color32::from_rgb(8, 16, 28) } else { STAR });
+        if hovered == Some(i) {
+            painter.text(egui::pos2(pt.x, pt.y - 16.0),
+                egui::Align2::CENTER_CENTER,
+                format!("{:.0} Hz {:+.1} dB Q {:.1}",
+                    freqs[i], faders[i] + auto[i] * amount, qs[i]),
+                egui::FontId::proportional(11.0), STAR);
+        }
     }
     let legend = [("Reference", CYAN), ("Your track", VIOLET),
                   ("After EQ", NEBULA)];
@@ -654,7 +729,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history strip in the footer. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -889,12 +964,12 @@ pub fn create(
                  s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs, r.band_dynamics, r.true_peak_db)),
                  s.input_band_dynamics,
                  s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone,
-                 s.live_spectrum, s.recent_lufs, s.input_peak_db, s.input_rms_db)
+                 s.live_spectrum, s.recent_lufs, s.input_peak_db, s.input_rms_db, s.correlation)
             };
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
                  update_status, standalone, live_spectrum, recent_lufs,
-                 input_peak_db, input_rms_db) = snap;
+                 input_peak_db, input_rms_db, correlation) = snap;
 
             // ---- AUTO engine (one switch, Shawn 2026-12-16) ----
             // AUTO on: reference EQ match (if loaded+analyzed) +
@@ -1369,6 +1444,28 @@ pub fn create(
                                 }
                             });
                         }
+                        {
+                            let undo_id = egui::Id::new("mr_undo_stack");
+                            let stack = ctx.data(|d| d.get_temp::<
+                                Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                .unwrap_or_default();
+                            if ui.add_enabled(!stack.is_empty(),
+                                egui::Button::new(format!("Undo ({})", stack.len())))
+                                .clicked() {
+                                let mut stack = stack;
+                                if let Some((snap, eq, gain)) = stack.pop() {
+                                    comp_restore(setter, &params, &snap);
+                                    setter.begin_set_parameter(&params.output_gain);
+                                    setter.set_parameter(&params.output_gain, gain);
+                                    setter.end_set_parameter(&params.output_gain);
+                                    if let Ok(mut sh) = shared.lock() {
+                                        sh.auto_eq = eq;
+                                        sh.status = "Undone.".into();
+                                    }
+                                }
+                                ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                            }
+                        }
                         if engaged_button(ui, "Wizard",
                                 !ctx.data(|d| d.get_temp::<String>(
                                     egui::Id::new("mr_wizard_mode")))
@@ -1400,6 +1497,16 @@ pub fn create(
                                 && !all_presets.is_empty() {
                             mark_flash(ctx, "mr_preset_prev_flash");
                             let next = (idx + all_presets.len() - 1) % all_presets.len();
+                            {
+                                let undo_id = egui::Id::new("mr_undo_stack");
+                                let mut stack = ctx.data(|d| d.get_temp::<
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    .unwrap_or_default();
+                                stack.push((comp_snapshot(&params), auto_eq,
+                                            params.output_gain.value()));
+                                if stack.len() > 20 { stack.remove(0); }
+                                ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                            }
                             apply_preset(setter, &params, &all_presets[next].clone());
                             // Preset load is not a manual touch:
                             // AUTO re-dials from the preset,
@@ -1441,7 +1548,17 @@ pub fn create(
                                     }
                                     if ui.selectable_label(preset.name == current,
                                             &preset.name).clicked() {
-                                        apply_preset(setter, &params, &preset);
+                                        {
+                                let undo_id = egui::Id::new("mr_undo_stack");
+                                let mut stack = ctx.data(|d| d.get_temp::<
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    .unwrap_or_default();
+                                stack.push((comp_snapshot(&params), auto_eq,
+                                            params.output_gain.value()));
+                                if stack.len() > 20 { stack.remove(0); }
+                                ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                            }
+                            apply_preset(setter, &params, &preset);
                             // Preset load is not a manual touch:
                             // AUTO re-dials from the preset,
                             // loudness controller adopts the gain.
@@ -1476,6 +1593,16 @@ pub fn create(
                                 && !all_presets.is_empty() {
                             mark_flash(ctx, "mr_preset_next_flash");
                             let next = (idx + 1) % all_presets.len();
+                            {
+                                let undo_id = egui::Id::new("mr_undo_stack");
+                                let mut stack = ctx.data(|d| d.get_temp::<
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    .unwrap_or_default();
+                                stack.push((comp_snapshot(&params), auto_eq,
+                                            params.output_gain.value()));
+                                if stack.len() > 20 { stack.remove(0); }
+                                ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                            }
                             apply_preset(setter, &params, &all_presets[next].clone());
                             // Preset load is not a manual touch:
                             // AUTO re-dials from the preset,
@@ -1538,6 +1665,16 @@ pub fn create(
                                 flash_active(ctx, "mr_preset_restore_flash", 1.5)).clicked()
                                 && !all_presets.is_empty() {
                             mark_flash(ctx, "mr_preset_restore_flash");
+                            {
+                                let undo_id = egui::Id::new("mr_undo_stack");
+                                let mut stack = ctx.data(|d| d.get_temp::<
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    .unwrap_or_default();
+                                stack.push((comp_snapshot(&params), auto_eq,
+                                            params.output_gain.value()));
+                                if stack.len() > 20 { stack.remove(0); }
+                                ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                            }
                             apply_preset(setter, &params, &all_presets[idx].clone());
                             ctx.data_mut(|d| {
                                 d.insert_temp(egui::Id::new("mr_auto_tracked"),
@@ -2040,6 +2177,16 @@ pub fn create(
                             // the LUFS target, OFF is manual gain.
                             if big_switch(ui, if params.auto_loudness_on.value() { "Auto loudness learning" } else { "Auto loudness" },
                                     params.auto_loudness_on.value(), 150.0) {
+                                {
+                                    let undo_id = egui::Id::new("mr_undo_stack");
+                                    let mut stack = ctx.data(|d| d.get_temp::<
+                                        Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                        .unwrap_or_default();
+                                    stack.push((comp_snapshot(&params), auto_eq,
+                                                params.output_gain.value()));
+                                    if stack.len() > 20 { stack.remove(0); }
+                                    ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                                }
                                 let on = !params.auto_loudness_on.value();
                                 setter.begin_set_parameter(&params.auto_loudness_on);
                                 setter.set_parameter(&params.auto_loudness_on, on);
@@ -2053,6 +2200,20 @@ pub fn create(
                                 }
                             }
                             ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                toggle(ui, setter, &params.mono_check, "Mono");
+                                ui.label(egui::RichText::new(format!(
+                                    "corr {correlation:+.2}"))
+                                    .color(if correlation < 0.0 { PINK }
+                                           else if correlation < 0.3 { NEBULA }
+                                           else { CYAN })
+                                    .size(11.0).monospace());
+                            });
+                            if correlation < 0.0 {
+                                ui.label(egui::RichText::new(
+                                    "⚠ Negative correlation — mono will lose level/cancel.")
+                                    .color(PINK).size(10.0));
+                            }
                             let reset_active = flash_active(ctx, "mr_reset_flash", 1.5);
                             if engaged_button(ui, "Reset meters", reset_active).clicked() {
                                 if let Ok(mut s) = shared.lock() {
@@ -2113,7 +2274,17 @@ pub fn create(
                         // Match (Shawn: "the big auto on/off
                         // should be near reference match").
                                                 if big_switch(ui, if params.auto_on.value() { "AUTO learning" } else { "AUTO" }, params.auto_on.value(), 176.0) {
-                            let on = !params.auto_on.value();
+                            {
+                                    let undo_id = egui::Id::new("mr_undo_stack");
+                                    let mut stack = ctx.data(|d| d.get_temp::<
+                                        Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                        .unwrap_or_default();
+                                    stack.push((comp_snapshot(&params), auto_eq,
+                                                params.output_gain.value()));
+                                    if stack.len() > 20 { stack.remove(0); }
+                                    ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                                }
+                                let on = !params.auto_on.value();
                             setter.begin_set_parameter(&params.auto_on);
                             setter.set_parameter(&params.auto_on, on);
                             setter.end_set_parameter(&params.auto_on);
@@ -2163,10 +2334,37 @@ pub fn create(
                             .color(MUTED).size(11.0));
                     }
                     ui.add_space(4.0);
-                    curve_graph(ui, &input_curve,
+                    curve_graph(ui, setter, &params, &input_curve,
                         reference.as_ref().map(|(_, c, _, _, _)| c), &auto_eq,
                         params.eq_amount.value(), &params.eq_gains(),
                         &live_spectrum, &mb_gr, layout::LEFT_GRAPH_H);
+                    // Selected-node readout row (TB Parametric style):
+                    // section, filter type, frequency, gain, Q.
+                    {
+                        let sel = ctx.data(|d| d.get_temp::<usize>(
+                            egui::Id::new("mr_eq_selected"))).unwrap_or(3);
+                        let type_params = [&params.eqt1, &params.eqt2, &params.eqt3,
+                            &params.eqt4, &params.eqt5, &params.eqt6,
+                            &params.eqt7, &params.eqt8];
+                        let type_name = match params.eq_types()[sel] {
+                            1 => "Low shelf", 2 => "High shelf", _ => "Bell",
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!(
+                                "Section {} · {type_name} · {:.0} Hz · {:+.1} dB · Q {:.2}",
+                                sel + 1, params.eq_freqs()[sel],
+                                params.eq_gains()[sel]
+                                    + auto_eq[sel] * params.eq_amount.value(),
+                                params.eq_qs()[sel]))
+                                .color(STAR).size(12.0).monospace());
+                            if engaged_button(ui, "Cycle type", false).clicked() {
+                                let next = ((params.eq_types()[sel] + 1) % 3) as f32;
+                                setter.begin_set_parameter(type_params[sel]);
+                                setter.set_parameter(type_params[sel], next);
+                                setter.end_set_parameter(type_params[sel]);
+                            }
+                        });
+                    }
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
                         knob(ui, setter, &params.eq_amount, "Amount", 80.0);
@@ -2179,7 +2377,7 @@ pub fn create(
                         }
                     });
                     ui.add_space(2.0);
-                    ui.label(egui::RichText::new("Band gains in dB · drag faders · double-click resets")
+                    ui.label(egui::RichText::new("Drag nodes: frequency/gain · scroll node: Q · double-click node: reset · faders fine-tune")
                         .color(MUTED).size(9.5));
                 });
 
@@ -2463,6 +2661,48 @@ pub fn create(
                     }
                     if !status.is_empty() {
                         ui.label(egui::RichText::new(&status).color(CYAN).size(11.0));
+                    }
+                    // Loudness history (short-term LUFS strip).
+                    {
+                        let hist_id = egui::Id::new("mr_loud_history");
+                        let mut hist = ctx.data(|d|
+                            d.get_temp::<Vec<f32>>(hist_id)).unwrap_or_default();
+                        let tick_id = egui::Id::new("mr_loud_history_tick");
+                        let now = ctx.input(|i| i.time);
+                        let last = ctx.data(|d| d.get_temp::<f64>(tick_id))
+                            .unwrap_or(0.0);
+                        if now - last >= 0.25 && short_term > -69.0 {
+                            ctx.data_mut(|d| d.insert_temp(tick_id, now));
+                            hist.push(short_term);
+                            if hist.len() > 240 { hist.remove(0); }
+                            ctx.data_mut(|d| d.insert_temp(hist_id, hist.clone()));
+                        }
+                        let (hrect, _) = ui.allocate_exact_size(
+                            egui::vec2(300.0, 20.0), egui::Sense::hover());
+                        let painter = ui.painter();
+                        painter.rect_filled(hrect, 3.0, TRACK);
+                        // -14 target line
+                        let ty = hrect.bottom()
+                            - ((-14.0f32 + 30.0) / 24.0) * hrect.height();
+                        painter.line_segment(
+                            [egui::pos2(hrect.left(), ty),
+                             egui::pos2(hrect.right(), ty)],
+                            egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.7)));
+                        if hist.len() > 1 {
+                            let pts: Vec<egui::Pos2> = hist.iter().enumerate()
+                                .map(|(i, v)| egui::pos2(
+                                    hrect.left() + hrect.width()
+                                        * i as f32 / 239.0,
+                                    hrect.bottom() - (((*v + 30.0) / 24.0)
+                                        .clamp(0.0, 1.0)) * hrect.height()))
+                                .collect();
+                            for w in pts.windows(2) {
+                                painter.line_segment([w[0], w[1]],
+                                    egui::Stroke::new(1.5, CYAN));
+                            }
+                        }
+                        ui.label(egui::RichText::new("LUFS history")
+                            .color(MUTED).size(9.5));
                     }
                     });
                 });
