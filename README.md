@@ -14,7 +14,7 @@ Free and open source (GPL-3.0).
 
 ## Demo
 
-[![Mastering Reality demo — mastering a track in the DAW (click to watch)](docs/demo-poster.jpg)](https://raw.githubusercontent.com/shawnrodis/MasteringReality/main/docs/demo.mp4)
+[![Mastering Reality demo — mastering a track in the DAW (click to watch)](docs/demo-poster.jpg)](https://github.com/shawnrodis/MasteringReality/blob/main/docs/demo.mp4)
 
 *▶ Click the image to watch. One minute of Mastering Reality at work
 in a DAW session: Full Auto
