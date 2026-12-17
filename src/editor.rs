@@ -296,7 +296,7 @@ fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &st
     }
 }
 
-/// Large physical-style toggle switch (Shawn, 2026-12-16: AUTO
+/// Large physical-style toggle switch (Shawn, 2026-12-16: Interstellar Auto
 /// controls "should really be like an on and off toggle switch"
 /// and "more prominent"): recessed track, chunky sliding lever
 /// with grip lines, ON/OFF labels, strong blue fill + glow ring
@@ -862,16 +862,16 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON (full chain: EQ + multiband + glue; the 'Auto match EQ only' button learns just the EQ): it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Progress bars by the AUTO switch, Auto Loudness switch, and section Auto suggest buttons fill as learning settles and turn green DONE / LOCKED at 100%. Re-engage to re-learn. Set Amount and drag the EQ nodes any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and The INPUT LEVEL traffic light in the bridge is the live input indicator: red TOO HOT (peaks above -1 dB or RMS above -12 — use Trim to -6 dB when it shows), amber TOO QUIET, green JUST RIGHT, grey NO SIGNAL. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history graph in the loudness bridge. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Auto suggest/Auto match buttons learn in place: press, watch the progress bar and live adjustment, they settle and lock (Undo in the header steps back).\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the Interstellar Auto switch in Reference Match ON (full chain: EQ + multiband + glue; the 'Auto match EQ only' button learns just the EQ): it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (Interstellar Auto locked). Progress bars by the Interstellar Auto switch, Auto Loudness switch, and section Auto suggest buttons fill as learning settles and turn green DONE / LOCKED at 100%. Re-engage to re-learn. Set Amount and drag the EQ nodes any time — they never fight Interstellar Auto. Touching a multiband/glue knob switches Interstellar Auto off and hands you manual control; settings stay where they are.\n4. Interstellar Auto compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch Interstellar Auto/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and The INPUT LEVEL traffic light in the bridge is the live input indicator: red TOO HOT (peaks above -1 dB or RMS above -12 — use Trim to -6 dB when it shows), amber TOO QUIET, green JUST RIGHT, grey NO SIGNAL. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history graph in the loudness bridge. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Auto suggest/Auto match buttons learn in place: press, watch the progress bar and live adjustment, they settle and lock (Undo in the header steps back).\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
-    ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + node gains); the filled area is the correction. Drag the numbered nodes to fine-tune on top of the auto dial. Amount scales how much of the correction applies."),
+    ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (Interstellar Auto correction x Amount + node gains); the filled area is the correction. Drag the numbered nodes to fine-tune on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
-    ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The big AUTO switch (Reference Match) learns all of it; the individual Auto suggest buttons learn just their section. Everything auto learns during playthrough and locks when settled — no one-shot guesses, no continuous riding. Touching multiband/glue knobs during big-AUTO learning switches it off for manual control."),
+    ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The Interstellar Auto switch (Reference Match) learns all of it; the individual Auto suggest buttons learn just their section. Everything auto learns during playthrough and locks when settled — no one-shot guesses, no continuous riding. Touching multiband/glue knobs during Interstellar Auto learning switches it off for manual control."),
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
     ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
-    ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping AUTO on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps AUTO/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
+    ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes."),
-    ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing AUTO/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
+    ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
 
@@ -971,10 +971,10 @@ fn comp_restore(setter: &ParamSetter, params: &MasteringParams, snap: &[f32]) {
 }
 
 fn apply_preset(setter: &ParamSetter, params: &MasteringParams, preset: &crate::presets::Preset) {
-    // AUTO and Auto loudness are session switches, not preset
+    // Interstellar Auto and Auto loudness are session switches, not preset
     // content (Shawn: "auto loudness should just remain on if I
     // want to hit those LUFS targets"): loading a preset must NOT
-    // switch them off. AUTO stays on and re-dials from the preset;
+    // switch them off. Interstellar Auto stays on and re-dials from the preset;
     // auto loudness stays engaged holding target, so its output
     // gain is preserved too. Only manual knob touches disengage.
     let keep_auto = params.auto_on.value();
@@ -988,7 +988,7 @@ fn apply_preset(setter: &ParamSetter, params: &MasteringParams, preset: &crate::
     }
     for (id, param) in bool_params(params) {
         setter.begin_set_parameter(param);
-        setter.set_parameter(param, !matches!(id, "ab_ref" | "auto_on" | "auto_loudness_on" | "room_on")); // defaults: all on except A/B + AUTO switches
+        setter.set_parameter(param, !matches!(id, "ab_ref" | "auto_on" | "auto_loudness_on" | "room_on")); // defaults: all on except A/B + Interstellar Auto switches
         setter.end_set_parameter(param);
     }
     for (id, param) in float_params(params) {
@@ -1106,12 +1106,12 @@ pub fn create(
                  input_peak_db, _input_rms_db, correlation,
                  live_input_peak_db, live_input_rms_db) = snap;
 
-            // ---- AUTO engine (one switch, Shawn 2026-12-16) ----
-            // AUTO on: reference EQ match (if loaded+analyzed) +
+            // ---- Interstellar Auto engine (one switch, Shawn 2026-12-16) ----
+            // Interstellar Auto on: reference EQ match (if loaded+analyzed) +
             // multiband/glue auto-suggest, re-applied smoothly every
             // 0.8s as analysis refines (lerped, deadbanded — no
             // zipper/jitter). Touching an auto-controlled knob (or
-            // loading a preset) disengages AUTO; settings stay.
+            // loading a preset) disengages Interstellar Auto; settings stay.
             // EQ nodes + Amount are fine-tune and never disengage.
             // Auto loudness on: output gain maintained to hit the
             // LUFS target; touching Output gain disengages it.
@@ -1146,7 +1146,7 @@ pub fn create(
                     &params.mb1_makeup, &params.mb2_makeup,
                     &params.mb3_makeup, &params.mb4_makeup,
                     &params.bus_makeup];
-                // Manual-touch detection must ignore AUTO's own
+                // Manual-touch detection must ignore Interstellar Auto's own
                 // changes: the host applies parameter sets with
                 // lag, so value() can read stale right after a
                 // tick (same false-trigger class as auto loudness
@@ -1171,10 +1171,10 @@ pub fn create(
                     tracked.clear();
                     ctx.data_mut(|d| d.insert_temp(auto_hits_id, 0u8));
                     if let Ok(mut s) = shared.lock() {
-                        s.status = "AUTO off — manual control. Settings stay where they are.".into();
+                        s.status = "Interstellar Auto off — manual control. Settings stay where they are.".into();
                     }
                 } else if auto_on {
-                    // Learn-then-lock (Shawn): AUTO refines while
+                    // Learn-then-lock (Shawn): Interstellar Auto refines while
                     // learning; when analysis has run long enough
                     // and targets are stable, it locks settings
                     // and switches itself OFF.
@@ -1292,7 +1292,7 @@ pub fn create(
                                 setter.set_parameter(&params.auto_on, false);
                                 setter.end_set_parameter(&params.auto_on);
                                 if let Ok(mut sh) = shared.lock() {
-                                    sh.status = "AUTO locked — settings fixed. Re-engage to re-learn.".into();
+                                    sh.status = "Interstellar Auto locked — settings fixed. Re-engage to re-learn.".into();
                                 }
                                 ctx.data_mut(|d| d.insert_temp(
                                     egui::Id::new("mr_done_auto"), true));
@@ -1301,9 +1301,9 @@ pub fn create(
                         if first {
                             if let Ok(mut s) = shared.lock() {
                                 s.status = if reference.is_some() {
-                                    "AUTO on — matching EQ + dynamics to the reference. Touch a compressor knob to take manual control.".into()
+                                    "Interstellar Auto on — matching EQ + dynamics to the reference. Touch a compressor knob to take manual control.".into()
                                 } else {
-                                    "AUTO on — dialing multiband + glue from your track. Load a reference for EQ match too.".into()
+                                    "Interstellar Auto on — dialing multiband + glue from your track. Load a reference for EQ match too.".into()
                                 };
                             }
                         }
@@ -1321,7 +1321,7 @@ pub fn create(
                 // Each button learns during playthrough, applies
                 // suggestions smoothly, and locks (button off +
                 // status) once analysis is stable >=15 s. Same
-                // targets/tuning as big AUTO; absolute/idempotent.
+                // targets/tuning as big Interstellar Auto; absolute/idempotent.
                 {
                     let pairs = [(input_curve[0], input_curve[1]),
                                  (input_curve[2], input_curve[3]),
@@ -1647,7 +1647,7 @@ pub fn create(
                             }
                             apply_preset(setter, &params, &all_presets[next].clone());
                             // Preset load is not a manual touch:
-                            // AUTO re-dials from the preset,
+                            // Interstellar Auto re-dials from the preset,
                             // loudness controller adopts the gain.
                             ctx.data_mut(|d| {
                                 d.insert_temp(egui::Id::new("mr_auto_tracked"),
@@ -1698,7 +1698,7 @@ pub fn create(
                             }
                             apply_preset(setter, &params, &preset);
                             // Preset load is not a manual touch:
-                            // AUTO re-dials from the preset,
+                            // Interstellar Auto re-dials from the preset,
                             // loudness controller adopts the gain.
                             ctx.data_mut(|d| {
                                 d.insert_temp(egui::Id::new("mr_auto_tracked"),
@@ -1743,7 +1743,7 @@ pub fn create(
                             }
                             apply_preset(setter, &params, &all_presets[next].clone());
                             // Preset load is not a manual touch:
-                            // AUTO re-dials from the preset,
+                            // Interstellar Auto re-dials from the preset,
                             // loudness controller adopts the gain.
                             ctx.data_mut(|d| {
                                 d.insert_temp(egui::Id::new("mr_auto_tracked"),
@@ -1796,8 +1796,8 @@ pub fn create(
                         }
                         // Restore preset defaults (Shawn): reset
                         // every parameter to the selected preset's
-                        // saved values, undoing AUTO/manual changes.
-                        // Absolute and idempotent; AUTO/auto-
+                        // saved values, undoing Interstellar Auto/manual changes.
+                        // Absolute and idempotent; Interstellar Auto/auto-
                         // loudness switches keep their state.
                         if engaged_button(ui, "Restore preset",
                                 flash_active(ctx, "mr_preset_restore_flash", 1.5)).clicked()
@@ -2183,7 +2183,7 @@ pub fn create(
                                         Ok(info) => {
                                             if let Ok(mut s) = shared2.lock() {
                                                 s.status = format!(
-                                                    "Reference loaded: {} ({:.1} LUFS). Play your song through, then flip AUTO on.",
+                                                    "Reference loaded: {} ({:.1} LUFS). Play your song through, then flip Interstellar Auto on.",
                                                     info.name, info.integrated_lufs);
                                                 s.reference = Some(Arc::new(info));
                                             }
@@ -2199,11 +2199,11 @@ pub fn create(
                         }
                         toggle(ui, setter, &params.ab_ref, "A/B (level-matched)");
                     });
-                    // AUTO row: switch + description beside it,
+                    // Interstellar Auto row: switch + description beside it,
                     // aligned with the switch (no orphan sublabel
                     // under the buttons row).
                     ui.horizontal(|ui| {
-                        if big_switch(ui, if params.auto_on.value() { "AUTO learning" } else { "AUTO" }, params.auto_on.value(), 190.0) {
+                        if big_switch(ui, "Interstellar Auto", params.auto_on.value(), 190.0) {
                             {
                                     let undo_id = egui::Id::new("mr_undo_stack");
                                     let mut stack = ctx.data(|d| d.get_temp::<
@@ -2220,7 +2220,7 @@ pub fn create(
                             setter.end_set_parameter(&params.auto_on);
                             if !on {
                                 if let Ok(mut s) = shared.lock() {
-                                    s.status = "AUTO off — manual control. Settings stay where they are.".into();
+                                    s.status = "Interstellar Auto off — manual control. Settings stay where they are.".into();
                                 }
                             }
                         }
@@ -2242,7 +2242,7 @@ pub fn create(
                         if engaged_button(ui,
                             if learning { "Auto match EQ only — learning…" } else { "Auto match EQ only" },
                             learning)
-                            .on_hover_text("EQ only: learns the reference curve match, then you review Apply/Discard. The big AUTO switch learns EQ + multiband + glue together.")
+                            .on_hover_text("EQ only: learns the reference curve match, then you review Apply/Discard. The Interstellar Auto switch learns EQ + multiband + glue together.")
                             .clicked() {
                             // Direct learn (wizards removed —
                             // they crashed Shawn's DAW): press ->
@@ -2291,7 +2291,7 @@ pub fn create(
                                 .color(CYAN).size(11.0));
                         } else {
                             ui.label(egui::RichText::new(
-                                "Load a reference, play through, flip AUTO on.")
+                                "Load a reference, play through, flip Interstellar Auto on.")
                                 .color(MUTED).size(11.0));
                         }
                     });
@@ -2299,7 +2299,7 @@ pub fn create(
                         let done = ctx.data(|d| d.get_temp::<bool>(
                             egui::Id::new("mr_done_auto"))).unwrap_or(false);
                         if params.auto_on.value() || done {
-                            progress_bar(ui, "AUTO (EQ + compressors)",
+                            progress_bar(ui, "Interstellar Auto",
                                 stored_progress(ctx, "mr_auto_learn_start",
                                     "mr_auto_stable", 20.0, analyzed),
                                 done && !params.auto_on.value(), 300.0);
@@ -2506,7 +2506,7 @@ pub fn create(
                                         analyzed),
                                     done && !learning, 150.0);
                             } else if params.auto_on.value() {
-                                progress_bar(ui, "AUTO",
+                                progress_bar(ui, "Interstellar Auto",
                                     stored_progress(ctx,
                                         "mr_auto_learn_start",
                                         "mr_auto_stable", 20.0, analyzed),
@@ -2587,7 +2587,7 @@ pub fn create(
                                         analyzed),
                                     done && !learning, 150.0);
                             } else if params.auto_on.value() {
-                                progress_bar(ui, "AUTO",
+                                progress_bar(ui, "Interstellar Auto",
                                     stored_progress(ctx,
                                         "mr_auto_learn_start",
                                         "mr_auto_stable", 20.0, analyzed),

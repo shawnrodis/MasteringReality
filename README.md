@@ -47,15 +47,15 @@ Patch (2026-12-16, ninth in-place patch): footer status bar removed
 goes to the bridge and main sections. Bridge fixes: big LUFS
 readout fits with its minus sign, GR strip fully inside the bridge
 (width budget now measured from the actual cells), LUFS history
-taller with axis labels. Reference Match header tidied: AUTO
-description beside the switch, reference name/hint beside the
+taller with axis labels. Reference Match header tidied: big AUTO renamed
+**Interstellar Auto**, description beside the switch, reference name/hint beside the
 Auto match button, no orphan lines. Input classifier: peaks above
 -1 dB always read TOO HOT (unit-tested, incl. +1.8 dB). Status
 text now shows in the App section. Installer asset replaced;
 version unchanged.
 
 Patch (2026-12-16, seventh in-place patch): learning progress bars
-by the AUTO switch, Auto Loudness switch, section Auto suggest
+by the Interstellar Auto switch, Auto Loudness switch, section Auto suggest
 buttons — fill as analysis settles, green
 DONE / LOCKED at 100%. Redundant EQ fader row removed (parametric
 nodes carry the gains); the EQ graph is much larger, with band-gain
@@ -94,10 +94,10 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
 1. Load a reference track (**Load reference…**).
 2. Play your song through once — the plugin analyzes its tonal curve
    and loudness live.
-3. Flip the big **AUTO** switch in Reference Match ON: it matches the EQ
+3. Flip the **Interstellar Auto** switch in Reference Match ON: it matches the EQ
    to the reference and dials multiband + glue, refining smoothly
    while it stays on. Set **Amount** and drag the EQ nodes
-   any time; touching a multiband/glue knob switches AUTO off for
+   any time; touching a multiband/glue knob switches Interstellar Auto off for
    manual control (settings stay). The graph is a parametric-EQ
    view: steel = reference, light blue = your track, bright blue
    with band nodes = after EQ, filled area = the correction.
@@ -109,7 +109,7 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
    then locks a fixed output gain for your LUFS target (-14
    default, Spotify / DistroKid, ceiling -1.0 dBTP) and
    switches itself off. Render uses the locked gain; re-engage
-   to re-learn after changes. **AUTO** works the same way:
+   to re-learn after changes. **Interstellar Auto** works the same way:
    learns, locks settings, switches off. Preset loads keep the
    locked gain and never switch either off. **Restore preset**
    resets everything to the selected preset's saved values.
