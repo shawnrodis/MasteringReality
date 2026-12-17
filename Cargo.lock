@@ -1833,8 +1833,9 @@ dependencies = [
 
 [[package]]
 name = "mastering_reality"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
+ "egui-baseview",
  "embed-resource",
  "nih_plug",
  "nih_plug_egui",

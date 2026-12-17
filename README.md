@@ -170,8 +170,18 @@ Apply is pressed.*
   approximation (monitor-only, never prints), and save per-track
   loudness snapshots to check consistency across an album.
 - **Standalone app** — same mastering chain plus Screenshot (captures
-  the main window, Advisor, and Manual to Downloads), Check for
-  updates on opening, and Reinstall / patch. Every parameter is
+  the main window, Advisor, and Manual to Downloads) and auto-update:
+  it checks for updates on every opening, including same-version
+  patches (a replaced installer asset is detected by its
+  name/size/date/digest fingerprint, not just the version number).
+  **Update now** downloads the installer, verifies its size and
+  SHA-256 digest, closes the app, installs silently (one Windows
+  permission prompt), and reopens it; **Dismiss** hides the offer
+  until the next opening; **Manual** opens the release page to
+  download it yourself. Check for updates and Reinstall / patch do
+  the same on demand and never downgrade. Updating is
+  standalone-only — the VST3 never updates itself, so close your
+  DAW before updating if the plugin is loaded. Every parameter is
   exposed for DAW automation in the VST3.
 
 ## Install
@@ -259,8 +269,13 @@ header).
   (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper
   keyboard-focus option).
 - **Standalone**: Screenshot captures the main window, Advisor, and
-  Manual to your Downloads folder; Check for updates and
-  Reinstall / patch keep it current (never downgrades).
+  Manual to your Downloads folder. It checks for updates on every
+  opening (new versions and same-version patches alike): Update now
+  installs the verified installer silently and reopens the app,
+  Dismiss hides the offer until the next opening, and Manual opens
+  the release page for a by-hand download. Check for updates and
+  Reinstall / patch keep it current on demand (never downgrades).
+  The VST3 never updates itself.
 - **Knobs**: drag vertically, Shift for fine, double-click resets.
 
 ## Setting up the local AI Advisor (optional)
@@ -326,12 +341,18 @@ YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club.
 
 ## Version
 
-Current release: **v0.2.2**, patched in place as fixes and features
-land — every patch is documented in the
-[release notes](https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.2),
+Current release: **v0.2.3** — standalone auto-update: on-opening
+check for new versions and same-version patches (installer-asset
+fingerprint), Update now with verified download and silent
+elevated install + reopen, Dismiss, and a Manual download
+fallback; the VST3 never self-updates. Earlier releases were
+patched in place as fixes and features landed — every patch is
+documented in the
+[release notes](https://github.com/shawnrodis/MasteringReality/releases),
 and the installer asset is replaced with the patched build (version
-number unchanged). Reinstall / patch in the standalone always installs
-the latest build.
+number unchanged), which the fingerprint check now detects.
+Reinstall / patch in the standalone always installs the latest
+build.
 
 ## Donations
 

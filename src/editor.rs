@@ -1,4 +1,4 @@
-//! Space-themed egui editor, v0.2.2 runtime-scaled layout (2K/4K patched) (no scrolling): custom rotary knobs,
+//! Space-themed egui editor, runtime-scaled layout (2K/4K patched) (no scrolling): custom rotary knobs,
 //! parametric EQ graph, meter bridge, designed two-column layout.
 //! Deep-space dark, starfield, nebula purple/violet accents.
 
@@ -1081,7 +1081,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
     ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The Interstellar Auto switch (Reference Match) learns all of it; the individual Auto suggest buttons learn just their section. Everything auto learns during playthrough and locks when settled — no one-shot guesses, no continuous riding. Touching multiband/glue knobs during Interstellar Auto learning switches it off for manual control."),
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
-    ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
+    ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. The standalone checks for updates on every opening, including same-version patches: Update now downloads and verifies the installer, closes the app, installs silently (one Windows permission prompt), and reopens it; Dismiss hides the offer until the next opening; Manual opens the release page to download it yourself. Check for updates / Reinstall / patch do the same on demand (never downgrades). Updates live in the standalone only — the VST3 never updates itself, so close your DAW before updating if the plugin is loaded."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (127.0.0.1:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick from your installed models in the Model picker (remembered between sessions; a saved model that isn't installed is switched to one that is), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it proposes a settings list under its answer — nothing changes until you press Apply advisor suggestions (guardrail-clamped, Undo snapshot taken first); answers take as long as your local model takes. Typing: click the question box first. Spaces are rescued even when the DAW grabs the spacebar for transport; if other keystrokes still go missing, enable the DAW's send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper keyboard-focus option). Same applies to the preset-name and node value fields."),
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
@@ -1582,17 +1582,46 @@ pub fn create(
 ) -> Option<Box<dyn Editor>> {
     let editor_state = params.editor_state.clone();
     {
-        let standalone = shared.lock().map(|s| s.standalone).unwrap_or(false);
-        if standalone {
+        // On-opening update check, standalone only (the VST3
+        // never checks, downloads, or self-swaps). Once per
+        // opening even if the editor is recreated; a failure
+        // note left by a previous install helper (UAC declined,
+        // VST3 locked by a DAW) is shown instead of silence.
+        let should_check = shared.lock().map(|mut s| {
+            if s.standalone && !s.update_check_started {
+                s.update_check_started = true;
+                true
+            } else {
+                false
+            }
+        }).unwrap_or(false);
+        if should_check {
             let shared2 = shared.clone();
             std::thread::spawn(move || {
-                let msg = match updater::fetch_latest() {
-                    Ok(info) if updater::is_newer(&info.version, VERSION) =>
-                        format!("Version {} is available (you have {}).", info.version, VERSION),
-                    Ok(_) => "You're up to date.".to_string(),
-                    Err(_) => String::new(),
-                };
-                if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
+                let failure = updater::take_failure_note();
+                match updater::check_for_update(VERSION) {
+                    Ok(outcome) => {
+                        if let Ok(mut s) = shared2.lock() {
+                            s.update_available = if outcome.available() {
+                                Some(outcome.info.clone())
+                            } else {
+                                None
+                            };
+                            s.update_status =
+                                failure.unwrap_or(outcome.message);
+                        }
+                    }
+                    Err(_) => {
+                        // Offline on opening is not an error worth
+                        // nagging about; only a leftover failure
+                        // note from a real install attempt shows.
+                        if let Some(note) = failure {
+                            if let Ok(mut s) = shared2.lock() {
+                                s.update_status = note;
+                            }
+                        }
+                    }
+                }
             });
         }
     }
@@ -1660,12 +1689,14 @@ pub fn create(
                  s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs, r.band_dynamics, r.true_peak_db)),
                  s.input_band_dynamics,
                  s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone,
+                 s.update_available.clone(), s.update_busy,
                  s.live_spectrum, s.live_modes, s.recent_lufs, s.input_peak_db, s.input_rms_db, s.correlation,
                  s.live_input_peak_db, s.live_input_rms_db)
             };
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
-                 update_status, standalone, live_spectrum, live_modes, recent_lufs,
+                 update_status, standalone, update_available, update_busy,
+                 live_spectrum, live_modes, recent_lufs,
                  input_peak_db, _input_rms_db, correlation,
                  live_input_peak_db, live_input_rms_db) = snap;
 
@@ -3748,43 +3779,158 @@ pub fn create(
                         if !update_status.is_empty() {
                             ui.label(egui::RichText::new(&update_status).color(steel()).size(11.0));
                         }
+                        // Update row: when the on-opening (or
+                        // manual) check offers a version/patch,
+                        // Update now / Dismiss / Manual replace
+                        // Check / Reinstall in the same row, so
+                        // the banner adds no height to the App
+                        // section. Dismiss is for this opening
+                        // only; the next opening checks again.
+                        if let Some(info) = &update_available {
+                            let info = info.clone();
+                            ui.horizontal(|ui| {
+                                if engaged_button(ui, "Update now", true)
+                                    .clicked() && !update_busy {
+                                    if let Ok(mut sh) = shared.lock() {
+                                        sh.update_busy = true;
+                                        sh.update_status =
+                                            "Downloading and verifying update\u{2026}".into();
+                                    }
+                                    let shared2 = shared.clone();
+                                    let info2 = info.clone();
+                                    std::thread::spawn(move || {
+                                        match updater::install_update(&info2) {
+                                            Ok(()) => {
+                                                if let Ok(mut sh) = shared2.lock() {
+                                                    sh.update_status =
+                                                        "Installing update \u{2014} the app will close and reopen.".into();
+                                                }
+                                                std::thread::sleep(
+                                                    std::time::Duration::from_millis(400));
+                                                // Helper waits for this
+                                                // exit, installs silently
+                                                // and elevated, relaunches.
+                                                std::process::exit(0);
+                                            }
+                                            Err(e) => {
+                                                if let Ok(mut sh) = shared2.lock() {
+                                                    sh.update_busy = false;
+                                                    sh.update_status = format!(
+                                                        "Update failed: {e} Use Manual to download it yourself.");
+                                                }
+                                            }
+                                        }
+                                    });
+                                }
+                                if engaged_button(ui, "Dismiss", false)
+                                    .clicked() && !update_busy {
+                                    if let Ok(mut sh) = shared.lock() {
+                                        sh.update_available = None;
+                                        sh.update_status =
+                                            "Update dismissed until next opening.".into();
+                                    }
+                                }
+                                if engaged_button(ui, "Manual", false)
+                                    .clicked() {
+                                    let msg = match updater::open_release_page(&info) {
+                                        Ok(()) => "Opened the release page \u{2014} download the installer there, close this app and your DAW, then run it.".to_string(),
+                                        Err(e) => e,
+                                    };
+                                    if let Ok(mut sh) = shared.lock() {
+                                        sh.update_status = msg;
+                                    }
+                                }
+                            });
+                        } else {
                         ui.horizontal(|ui| {
                             if engaged_button(ui, "Check for updates",
-                                    flash_active(ctx, "mr_check_flash", 2.0)).clicked() {
+                                    flash_active(ctx, "mr_check_flash", 2.0)).clicked()
+                                && !update_busy {
                                 mark_flash(ctx, "mr_check_flash");
+                                if let Ok(mut sh) = shared.lock() {
+                                    sh.update_busy = true;
+                                    sh.update_status =
+                                        "Checking for updates\u{2026}".into();
+                                }
                                 let shared2 = shared.clone();
                                 std::thread::spawn(move || {
-                                    let msg = match updater::fetch_latest() {
-                                        Ok(info) if updater::is_newer(&info.version, VERSION) =>
-                                            format!("Version {} is available. Use Reinstall / patch to install it.", info.version),
-                                        Ok(_) => "You're up to date.".to_string(),
-                                        Err(e) => format!("Update check failed: {e}"),
-                                    };
-                                    if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
+                                    let (available, msg) =
+                                        match updater::check_for_update(VERSION) {
+                                            Ok(outcome) => (
+                                                if outcome.available() {
+                                                    Some(outcome.info.clone())
+                                                } else { None },
+                                                outcome.message),
+                                            Err(e) => (None, format!(
+                                                "Update check failed: {e}")),
+                                        };
+                                    if let Ok(mut sh) = shared2.lock() {
+                                        sh.update_busy = false;
+                                        sh.update_available = available;
+                                        sh.update_status = msg;
+                                    }
                                 });
                             }
                             if engaged_button(ui, "Reinstall / patch",
                                     flash_active(ctx, "mr_reinstall_flash", 3.0)).clicked()
-                                && !ctx.data(|d| d.get_temp::<bool>(
-                                    egui::Id::new("mr_reinstall_busy"))).unwrap_or(false) {
+                                && !update_busy {
                                 mark_flash(ctx, "mr_reinstall_flash");
-                                ctx.data_mut(|d| d.insert_temp(
-                                    egui::Id::new("mr_reinstall_busy"), true));
+                                if let Ok(mut sh) = shared.lock() {
+                                    sh.update_busy = true;
+                                    sh.update_status =
+                                        "Downloading and verifying update\u{2026}".into();
+                                }
                                 let shared2 = shared.clone();
                                 std::thread::spawn(move || {
-                                    let msg = match updater::fetch_latest() {
-                                        Ok(info) if updater::is_newer(VERSION, &info.version) =>
-                                            "Latest release is older than this copy — not downgrading.".to_string(),
-                                        Ok(info) => match updater::download_and_launch(&info) {
-                                            Ok(()) => "Installer launched — close this app to finish.".to_string(),
-                                            Err(e) => format!("Reinstall failed: {e}"),
-                                        },
-                                        Err(e) => format!("Reinstall failed: {e}"),
-                                    };
-                                    if let Ok(mut s) = shared2.lock() { s.update_status = msg; }
+                                    // Reinstall forces the latest
+                                    // build even at the same
+                                    // version/fingerprint, but
+                                    // never downgrades. On failure
+                                    // the offered-update row
+                                    // appears so Manual is one
+                                    // click away.
+                                    match updater::fetch_latest() {
+                                        Ok(info) if updater::is_newer(
+                                                VERSION, &info.version) => {
+                                            if let Ok(mut sh) = shared2.lock() {
+                                                sh.update_busy = false;
+                                                sh.update_status =
+                                                    "Latest release is older than this copy \u{2014} not downgrading.".into();
+                                            }
+                                        }
+                                        Ok(info) => {
+                                            match updater::install_update(&info) {
+                                                Ok(()) => {
+                                                    if let Ok(mut sh) = shared2.lock() {
+                                                        sh.update_status =
+                                                            "Installing update \u{2014} the app will close and reopen.".into();
+                                                    }
+                                                    std::thread::sleep(
+                                                        std::time::Duration::from_millis(400));
+                                                    std::process::exit(0);
+                                                }
+                                                Err(e) => {
+                                                    if let Ok(mut sh) = shared2.lock() {
+                                                        sh.update_busy = false;
+                                                        sh.update_status = format!(
+                                                            "Reinstall failed: {e} Use Manual to download it yourself.");
+                                                        sh.update_available = Some(info);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            if let Ok(mut sh) = shared2.lock() {
+                                                sh.update_busy = false;
+                                                sh.update_status = format!(
+                                                    "Reinstall failed: {e}");
+                                            }
+                                        }
+                                    }
                                 });
                             }
                         });
+                        }
                         ui.add_space(6.0);
                         if engaged_button(ui, "Screenshot",
                                 flash_active(ctx, "mr_shot_flash", 2.0)).clicked() {
@@ -4086,6 +4232,37 @@ mod title_font_tests {
         // No full-height separator beside Amount (clipped
         // caption letter-tops = white spots, Shawn).
         assert!(!src.contains("eq_amount, \"Amount\", 50.0);\n                        ui.separator()"));
+    }
+
+    /// Auto-update is standalone-only: the on-opening check and
+    /// the Update now / Dismiss / Manual row exist, and every
+    /// updater entry point refuses to run in the VST3 (which
+    /// never sets MASTERING_REALITY_STANDALONE=1).
+    #[test]
+    fn auto_update_standalone_only_with_dismiss_and_manual() {
+        let src = include_str!("editor.rs").split("#[cfg(test)]")
+            .next().unwrap();
+        for needle in ["check_for_update(VERSION)", "\"Update now\"",
+                       "\"Dismiss\"", "\"Manual\"",
+                       "update_check_started"] {
+            assert!(src.contains(needle), "editor missing {needle}");
+        }
+        let upd = include_str!("updater.rs");
+        for needle in ["standalone_from", "require_standalone()?",
+                       "name|size|updated_at|digest",
+                       "verify_installer_bytes", "-Verb RunAs",
+                       "process::exit"] {
+            // process::exit lives in the editor, not the updater.
+            if needle == "process::exit" {
+                assert!(src.contains(needle));
+            } else {
+                assert!(upd.contains(needle), "updater missing {needle}");
+            }
+        }
+        let lib = include_str!("lib.rs");
+        assert!(lib.contains("updater::is_standalone()"));
+        assert!(!lib.contains(
+            "MASTERING_REALITY_STANDALONE\").is_ok()"));
     }
 
     #[test]

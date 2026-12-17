@@ -41,6 +41,16 @@ pub struct Shared {
     pub status: String,
     pub reset_analysis: bool,
     pub update_status: String,
+    /// Set when the on-opening/manual check finds a newer version
+    /// or a same-version patch (standalone only): drives the
+    /// Update now / Dismiss / Manual row in the App section.
+    pub update_available: Option<updater::ReleaseInfo>,
+    /// An update check/install thread is running; buttons guard
+    /// on this so double-clicks cannot start two installs.
+    pub update_busy: bool,
+    /// The on-opening check runs once per app opening, even if
+    /// the editor is recreated within the session.
+    pub update_check_started: bool,
     pub standalone: bool,
     /// Ollama advisor (optional, off by default): answer text + busy.
     /// Host is in offline render/bounce: learning freezes.
@@ -72,7 +82,9 @@ impl Default for Shared {
             live_spectrum: [-70.0; 64], live_modes: [[-70.0; 64]; 5],
             input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
-            reset_analysis: false, update_status: String::new(), standalone: false,
+            reset_analysis: false, update_status: String::new(),
+            update_available: None, update_busy: false,
+            update_check_started: false, standalone: false,
             offline: false, input_peak_db: -70.0, live_input_peak_db: -70.0,
             live_input_rms_db: -70.0, correlation: 1.0, input_rms_db: -70.0,
             advisor_answer: String::new(), advisor_busy: false,
@@ -365,7 +377,7 @@ impl Default for MasteringReality {
         Self {
             params: Arc::new(MasteringParams::default()),
             shared: Arc::new(Mutex::new(Shared {
-                standalone: std::env::var("MASTERING_REALITY_STANDALONE").is_ok(),
+                standalone: updater::is_standalone(),
                 ..Default::default()
             })),
             sr: 48000.0,

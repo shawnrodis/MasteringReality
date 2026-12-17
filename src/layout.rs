@@ -172,9 +172,12 @@ pub fn content_budgets() -> [Budget; 16] {
         // font (measured) to fit, never clip/wrap.
         Budget { name: "section titles", available: inner(l.right_top), needed:
             30.0 * 7.6 + 12.0 },
-        // App buttons row
+        // App buttons row: Check + Reinstall, or (when an update
+        // is offered) Update now + Dismiss + Manual in the same
+        // row, so the banner adds no height.
         Budget { name: "app width", available: inner(l.right_bottom), needed:
-            132.0 + ITEM_SPACING + 142.0 },
+            (132.0 + ITEM_SPACING + 142.0)
+                .max(96.0 + ITEM_SPACING + 72.0 + ITEM_SPACING + 64.0) },
         // App height: header + 4 button rows + status + hint
         // (Shawn screenshot: hint clipped at panel edge at 188).
         Budget { name: "app height", available: l.right_bottom.h, needed:

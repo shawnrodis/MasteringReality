@@ -1,6 +1,6 @@
 ; Mastering Reality installer
 !define APP_NAME "Mastering Reality"
-!define APP_VERSION "0.2.2"
+!define APP_VERSION "0.2.3"
 !define PUBLISHER "Shawn Rodis"
 
 Name "${APP_NAME} ${APP_VERSION}"
@@ -28,7 +28,13 @@ Page custom VST3DirPage VST3DirLeave
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
-  StrCpy $VST3Dir "$PROGRAMFILES64\Common Files\VST3"
+  ; Preserve a previously chosen VST3 folder (silent auto-update
+  ; skips the directory pages, so this registry value is what
+  ; keeps a custom VST3 path instead of resetting to default).
+  ReadRegStr $VST3Dir HKLM "Software\MasteringReality" "VST3Dir"
+  ${If} $VST3Dir == ""
+    StrCpy $VST3Dir "$PROGRAMFILES64\Common Files\VST3"
+  ${EndIf}
 FunctionEnd
 
 Function VST3DirPage

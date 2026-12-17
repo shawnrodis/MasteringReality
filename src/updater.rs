@@ -1,97 +1,627 @@
-//! Standalone updater (GitHub releases) + screenshot saving.
-//! Standing feature set: update check on every opening, Reinstall /
-//! patch next to Check for updates (refuses older), screenshot to the
-//! real Downloads folder with a stable filename.
+//! Standalone-only auto-update (GitHub releases) + screenshot saving.
+//!
+//! Standing feature set: update check on every opening of the
+//! standalone app, version + same-version patch detection, Update
+//! now / Dismiss, Reinstall / patch next to Check for updates
+//! (refuses older), manual-download fallback, screenshot to the real
+//! Downloads folder with a stable filename.
+//!
+//! The VST3 never self-swaps: every entry point here refuses to run
+//! unless MASTERING_REALITY_STANDALONE=1, which only the standalone
+//! binary sets (src/main.rs). A DAW hosting the plugin therefore
+//! never downloads, installs, exits, or relaunches anything.
+//!
+//! Patch detection: a same-version patch replaces the installer
+//! asset on the existing release, so the version alone cannot see
+//! it. The asset fingerprint `name|size|updated_at|digest` of the
+//! installed build is remembered in the state dir; when the latest
+//! release has the same version but a different fingerprint, a
+//! patch is offered. The first check at a given version records
+//! the then-current fingerprint as the baseline (that is the build
+//! just installed), so a fresh install is never nagged about
+//! itself. A pending fingerprint is written before an install
+//! starts and promoted on the next opening if the install was
+//! done manually; the silent helper records the fingerprint
+//! itself, but only after the installer succeeds.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const REPO: &str = "shawnrodis/MasteringReality";
+const INSTALLED_FILE: &str = "installed-fingerprint.txt";
+const PENDING_FILE: &str = "pending-fingerprint.txt";
+const FAILURE_FILE: &str = "update-failure.txt";
 
+/// Standalone detection is exact: only the value "1" counts, so a
+/// stray MASTERING_REALITY_STANDALONE=0 (or anything else) in a DAW
+/// process environment can never enable self-update in the VST3.
+pub fn standalone_from(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+pub fn is_standalone() -> bool {
+    standalone_from(std::env::var("MASTERING_REALITY_STANDALONE").ok().as_deref())
+}
+
+fn require_standalone() -> Result<(), String> {
+    if is_standalone() {
+        Ok(())
+    } else {
+        Err("updates are standalone-only; the VST3 never updates itself".into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub version: String,
+    pub installer_name: String,
     pub installer_url: String,
+    pub html_url: String,
+    pub size: u64,
+    pub updated_at: String,
+    pub digest: String,
+}
+
+impl ReleaseInfo {
+    /// Patch fingerprint: `name|size|updated_at|digest`. Any
+    /// same-version asset swap changes at least one field.
+    pub fn fingerprint(&self) -> String {
+        format!("{}|{}|{}|{}",
+                self.installer_name, self.size, self.updated_at, self.digest)
+    }
+}
+
+fn version_parts(v: &str) -> Option<Vec<u32>> {
+    if v.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for p in v.split('.') {
+        if p.is_empty() {
+            return None;
+        }
+        parts.push(p.parse::<u32>().ok()?);
+    }
+    Some(parts)
+}
+
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    let (a, b) = match (version_parts(candidate), version_parts(current)) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return false,
+    };
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0),
+                      b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// Parse a GitHub "latest release" JSON payload. The installer
+/// asset must be the expected `MasteringReality-Setup-<version>.exe`
+/// (or the single MasteringReality-Setup-*.exe asset) served from
+/// this repo's release downloads; anything else is refused rather
+/// than downloaded and run.
+pub fn parse_release(json: &serde_json::Value) -> Result<ReleaseInfo, String> {
+    let tag = json["tag_name"].as_str()
+        .ok_or("latest release has no tag")?.trim();
+    let version = tag.strip_prefix('v').unwrap_or(tag).to_string();
+    if version_parts(&version).map(|p| p.len()).unwrap_or(0) < 2 {
+        return Err(format!("latest release tag {tag:?} is not a version"));
+    }
+    let assets = json["assets"].as_array()
+        .ok_or("latest release has no assets")?;
+    let expected = format!("MasteringReality-Setup-{version}.exe");
+    let candidates: Vec<&serde_json::Value> = assets.iter().filter(|a| {
+        a["name"].as_str().map(|n| {
+            n == expected
+                || (n.starts_with("MasteringReality-Setup-") && n.ends_with(".exe"))
+        }).unwrap_or(false)
+    }).collect();
+    let asset = match candidates.iter()
+        .find(|a| a["name"].as_str() == Some(expected.as_str())) {
+        Some(a) => *a,
+        None if candidates.len() == 1 => candidates[0],
+        None => return Err("no installer asset in latest release".into()),
+    };
+    let installer_name = asset["name"].as_str().unwrap_or("").to_string();
+    if installer_name.contains('/') || installer_name.contains('\\') {
+        return Err("installer asset name is not a plain filename".into());
+    }
+    let installer_url = asset["browser_download_url"].as_str()
+        .unwrap_or("").to_string();
+    let url_prefix = format!(
+        "https://github.com/{REPO}/releases/download/");
+    if !installer_url.starts_with(&url_prefix) {
+        return Err("installer asset is not served from this repo's releases".into());
+    }
+    Ok(ReleaseInfo {
+        html_url: format!("https://github.com/{REPO}/releases/tag/v{version}"),
+        version,
+        installer_name,
+        installer_url,
+        size: asset["size"].as_u64().unwrap_or(0),
+        updated_at: asset["updated_at"].as_str().unwrap_or("").to_string(),
+        digest: asset["digest"].as_str().unwrap_or("").to_string(),
+    })
 }
 
 pub fn fetch_latest() -> Result<ReleaseInfo, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let resp = ureq::get(&url)
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .build();
+    let resp = agent.get(&url)
         .set("User-Agent", "MasteringReality")
         .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| e.to_string())?;
     let json: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
-    let tag = json["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
-    let mut installer_url = String::new();
-    if let Some(assets) = json["assets"].as_array() {
-        for a in assets {
-            if let Some(name) = a["name"].as_str() {
-                if name.ends_with(".exe") {
-                    installer_url = a["browser_download_url"].as_str().unwrap_or("").to_string();
+    parse_release(&json)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateKind {
+    UpToDate,
+    NewVersion,
+    /// Same version, different installer fingerprint: a patch
+    /// was swapped onto the existing release.
+    Patch,
+    /// Latest release is older than this copy; never downgrade.
+    Older,
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckOutcome {
+    pub info: ReleaseInfo,
+    pub kind: UpdateKind,
+    pub message: String,
+}
+
+impl CheckOutcome {
+    pub fn available(&self) -> bool {
+        matches!(self.kind, UpdateKind::NewVersion | UpdateKind::Patch)
+    }
+}
+
+pub fn decide(current: &str, info: &ReleaseInfo,
+              baseline: Option<&str>) -> UpdateKind {
+    if is_newer(&info.version, current) {
+        UpdateKind::NewVersion
+    } else if is_newer(current, &info.version) {
+        UpdateKind::Older
+    } else {
+        match baseline {
+            Some(fp) if fp != info.fingerprint() => UpdateKind::Patch,
+            _ => UpdateKind::UpToDate,
+        }
+    }
+}
+
+fn outcome(current: &str, info: ReleaseInfo, kind: UpdateKind) -> CheckOutcome {
+    let message = match kind {
+        UpdateKind::NewVersion => format!(
+            "Version {} is available (you have {}).",
+            info.version, current),
+        UpdateKind::Patch => format!(
+            "A patched build of version {} is available.",
+            info.version),
+        UpdateKind::UpToDate =>
+            format!("You're up to date (version {}).", current),
+        UpdateKind::Older => format!(
+            "Latest release {} is older than this copy ({}) \
+             — not downgrading.", info.version, current),
+    };
+    CheckOutcome { info, kind, message }
+}
+
+/// Where the installed/pending fingerprint and failure note live.
+/// %LOCALAPPDATA%\MasteringReality on Windows; the helper script
+/// is handed this absolute path, so it writes to the right user's
+/// folder even when the installer itself runs elevated.
+pub fn state_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("MASTERING_REALITY_UPDATE_STATE_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            if !local.is_empty() {
+                return PathBuf::from(local).join("MasteringReality");
+            }
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("mastering-reality");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".local/share/mastering-reality");
+    }
+    std::env::temp_dir().join("MasteringReality")
+}
+
+fn read_trimmed(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn write_state(dir: &Path, name: &str, contents: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(name), contents).map_err(|e| e.to_string())
+}
+
+pub fn record_pending_in(dir: &Path, info: &ReleaseInfo) -> Result<(), String> {
+    write_state(dir, PENDING_FILE, &info.fingerprint())
+}
+
+pub fn record_installed_in(dir: &Path, fingerprint: &str) -> Result<(), String> {
+    write_state(dir, INSTALLED_FILE, fingerprint)?;
+    let _ = std::fs::remove_file(dir.join(PENDING_FILE));
+    let _ = std::fs::remove_file(dir.join(FAILURE_FILE));
+    Ok(())
+}
+
+/// Read (and clear) the failure note the install helper left, so
+/// a declined UAC prompt or a locked VST3 is explained on the
+/// next opening instead of failing silently.
+pub fn take_failure_note_in(dir: &Path) -> Option<String> {
+    let note = read_trimmed(&dir.join(FAILURE_FILE))?;
+    let _ = std::fs::remove_file(dir.join(FAILURE_FILE));
+    Some(note)
+}
+
+pub fn take_failure_note() -> Option<String> {
+    take_failure_note_in(&state_dir())
+}
+
+/// Apply a fetched release to the remembered state: promote a
+/// pending fingerprint when this copy is the build that was
+/// pending (manual install finished), record the baseline on
+/// first sight of the current version, then decide.
+pub fn apply_check_in(dir: &Path, current: &str,
+                      info: ReleaseInfo) -> CheckOutcome {
+    if let Some(pending) = read_trimmed(&dir.join(PENDING_FILE)) {
+        if pending == info.fingerprint() && info.version == current {
+            let _ = record_installed_in(dir, &pending);
+            return outcome(current, info, UpdateKind::UpToDate);
+        }
+        // Superseded, or the install never landed and this is
+        // still the old copy: drop it and decide afresh, which
+        // re-offers the update instead of suppressing it.
+        let _ = std::fs::remove_file(dir.join(PENDING_FILE));
+    }
+    let baseline = read_trimmed(&dir.join(INSTALLED_FILE));
+    let kind = decide(current, &info, baseline.as_deref());
+    if kind == UpdateKind::UpToDate
+        && info.version == current && baseline.is_none() {
+        let _ = write_state(dir, INSTALLED_FILE, &info.fingerprint());
+    }
+    outcome(current, info, kind)
+}
+
+/// On-opening / manual update check. Standalone only.
+pub fn check_for_update(current: &str) -> Result<CheckOutcome, String> {
+    require_standalone()?;
+    let info = fetch_latest()?;
+    Ok(apply_check_in(&state_dir(), current, info))
+}
+
+/// SHA-256 (FIPS 180-4), implemented here so installer
+/// verification needs no extra dependency. Tested against the
+/// standard vectors below.
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for block in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(
+                [block[i * 4], block[i * 4 + 1],
+                 block[i * 4 + 2], block[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18)
+                ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19)
+                ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0)
+                .wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11)
+                ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch)
+                .wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13)
+                ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e;
+            e = d.wrapping_add(t1);
+            d = c; c = b; b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+/// Verify a downloaded installer before it is ever run: exact
+/// size from the release asset, PE magic, and the SHA-256 digest
+/// GitHub reports for the asset when one is present.
+pub fn verify_installer_bytes(info: &ReleaseInfo,
+                              bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 100_000 || &bytes[0..2] != b"MZ" {
+        return Err("downloaded installer looks invalid".into());
+    }
+    if info.size > 0 && bytes.len() as u64 != info.size {
+        return Err(format!(
+            "downloaded installer size mismatch (expected {} bytes, got {})",
+            info.size, bytes.len()));
+    }
+    if !info.digest.is_empty() {
+        let expected = info.digest.strip_prefix("sha256:")
+            .ok_or("release asset digest is not sha256")?
+            .to_ascii_lowercase();
+        if expected.len() != 64
+            || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("release asset digest is malformed".into());
+        }
+        let actual = sha256_hex(bytes);
+        if actual != expected {
+            return Err(
+                "downloaded installer failed SHA-256 verification".into());
+        }
+    }
+    Ok(())
+}
+
+/// Download the installer to temp and verify it. Nothing is
+/// launched from here.
+pub fn download_installer(info: &ReleaseInfo) -> Result<PathBuf, String> {
+    require_standalone()?;
+    if info.installer_name.contains('/')
+        || info.installer_name.contains('\\') {
+        return Err("installer asset name is not a plain filename".into());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(120))
+        .build();
+    let resp = agent.get(&info.installer_url)
+        .set("User-Agent", "MasteringReality")
+        .call()
+        .map_err(|e| e.to_string())?;
+    let limit = if info.size > 0 { info.size + 1 } else { 200_000_000 };
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    resp.into_reader().take(limit).read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    verify_installer_bytes(info, &bytes)?;
+    let path = std::env::temp_dir().join(&info.installer_name);
+    let part = std::env::temp_dir()
+        .join(format!("{}.part", info.installer_name));
+    std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&path);
+    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// The install helper: a hidden, non-elevated PowerShell script
+/// that waits for this app to exit, runs the verified installer
+/// silently and elevated (UAC prompt; the installer writes to
+/// Program Files / Common Files\VST3), records the installed
+/// fingerprint only on success, then relaunches the app
+/// non-elevated. On any failure (UAC declined, VST3 locked by a
+/// DAW, installer error) it leaves a failure note for the next
+/// opening and relaunches the old copy, so the user is never
+/// left with no app and no explanation.
+pub fn helper_script(installer: &Path, relaunch: &Path, dir: &Path,
+                     fingerprint: &str, pid: u32,
+                     release_url: &str) -> String {
+    const TEMPLATE: &str = r#"$ErrorActionPreference = 'Stop'
+$installer = __INSTALLER__
+$relaunch = __RELAUNCH__
+$stateDir = __STATE_DIR__
+$fingerprint = __FINGERPRINT__
+$releaseUrl = __RELEASE_URL__
+$appPid = __PID__
+$started = Get-Date
+$closed = $false
+try {
+  $deadline = (Get-Date).AddSeconds(120)
+  while ((Get-Process -Id $appPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 250 }
+  if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw 'Mastering Reality did not close, so the update was not installed.' }
+  $closed = $true
+  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Verb RunAs -Wait -PassThru
+  $code = $null
+  try { $code = $proc.ExitCode } catch { $code = $null }
+  if (($null -ne $code) -and ($code -ne 0)) { throw "The installer exited with code $code." }
+  if (-not (Test-Path -LiteralPath $relaunch)) { throw 'The installer finished but the app was not found to reopen.' }
+  if ($null -eq $code) {
+    $written = (Get-Item -LiteralPath $relaunch).LastWriteTime
+    if ($written -lt $started.AddMinutes(-2)) { throw 'Could not confirm the installer replaced the app.' }
+  }
+  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+  Set-Content -LiteralPath (Join-Path $stateDir 'installed-fingerprint.txt') -Value $fingerprint -NoNewline -Encoding ASCII
+  Remove-Item -LiteralPath (Join-Path $stateDir 'pending-fingerprint.txt') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $stateDir 'update-failure.txt') -Force -ErrorAction SilentlyContinue
+} catch {
+  try {
+    New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+    $note = 'Automatic update did not finish: ' + $_.Exception.Message + ' Close your DAW (the VST3 may be in use), then use Reinstall / patch or Manual to download it yourself: ' + $releaseUrl
+    Set-Content -LiteralPath (Join-Path $stateDir 'update-failure.txt') -Value $note -Encoding ASCII
+  } catch { }
+}
+try {
+  if ($closed -and (Test-Path -LiteralPath $relaunch)) { Start-Process -FilePath $relaunch }
+} catch { }
+"#;
+    TEMPLATE
+        .replace("__INSTALLER__", &ps_quote(&installer.to_string_lossy()))
+        .replace("__RELAUNCH__", &ps_quote(&relaunch.to_string_lossy()))
+        .replace("__STATE_DIR__", &ps_quote(&dir.to_string_lossy()))
+        .replace("__FINGERPRINT__", &ps_quote(fingerprint))
+        .replace("__RELEASE_URL__", &ps_quote(release_url))
+        .replace("__PID__", &pid.to_string())
+}
+
+/// Parse one value out of `reg query` output. Values may contain
+/// spaces (C:\Program Files\...), so split on the REG_ type tag.
+pub fn parse_reg_value(text: &str, value_name: &str) -> Option<String> {
+    for line in text.lines() {
+        if !line.contains(value_name) {
+            continue;
+        }
+        for tag in ["REG_EXPAND_SZ", "REG_SZ"] {
+            if let Some(idx) = line.find(tag) {
+                let raw = line[idx + tag.len()..].trim();
+                if !raw.is_empty() {
+                    return Some(expand_env(raw));
                 }
             }
         }
     }
-    if tag.is_empty() || installer_url.is_empty() {
-        return Err("no installer asset in latest release".into());
-    }
-    Ok(ReleaseInfo { version: tag, installer_url })
+    None
 }
 
-pub fn is_newer(candidate: &str, current: &str) -> bool {
-    let parse = |v: &str| -> Vec<u32> {
-        v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
-    };
-    let (a, b) = (parse(candidate), parse(current));
-    for i in 0..a.len().max(b.len()) {
-        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
-        if x != y { return x > y; }
-    }
-    false
-}
-
-/// Download the installer to temp and launch it. Caller exits after.
-pub fn download_and_launch(info: &ReleaseInfo) -> Result<(), String> {
-    let resp = ureq::get(&info.installer_url)
-        .set("User-Agent", "MasteringReality")
-        .call()
-        .map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    use std::io::Read;
-    resp.into_reader().take(200_000_000).read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() < 100_000 || &bytes[0..2] != b"MZ" {
-        return Err("downloaded installer looks invalid".into());
-    }
-    let path = std::env::temp_dir().join(format!("MasteringReality-Setup-{}.exe", info.version));
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-    launch_elevated(&path)
-}
-
-/// Launch the installer elevated: it installs to Program Files /
-/// Common Files\\VST3, so a plain spawn fails with os error 740
-/// ("requires elevation"). PowerShell Start-Process -Verb RunAs
-/// raises the UAC prompt; declining it makes PowerShell exit
-/// non-zero, which we report plainly.
-fn launch_elevated(path: &std::path::Path) -> Result<(), String> {
+fn registry_install_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        let quoted = format!("'{}'", path.display().to_string().replace('\'', "''"));
-        let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command",
-                   &format!("Start-Process -FilePath {quoted} -Verb RunAs")])
-            .status()
-            .map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("installer was not launched — the Windows permission (UAC) prompt was declined.".into())
-        }
+        let out = std::process::Command::new("reg")
+            .args(["query", r"HKLM\Software\MasteringReality",
+                   "/v", "InstallDir"])
+            .output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        return parse_reg_value(&text, "InstallDir").map(PathBuf::from);
     }
     #[cfg(not(windows))]
     {
-        std::process::Command::new(path).spawn().map_err(|e| e.to_string())?;
+        None
+    }
+}
+
+/// What to reopen after installing: the installed standalone
+/// (the installer updates the registry InstallDir, which may
+/// differ from a portable copy being run), else this executable.
+pub fn relaunch_path() -> PathBuf {
+    if let Some(dir) = registry_install_dir() {
+        return dir.join("MasteringReality.exe");
+    }
+    std::env::current_exe()
+        .unwrap_or_else(|_| PathBuf::from("MasteringReality.exe"))
+}
+
+/// Update now / Reinstall: download + verify the installer,
+/// record the pending fingerprint, and hand off to the helper.
+/// The caller exits the process right after this returns Ok;
+/// the helper waits for that exit, installs silently/elevated,
+/// and relaunches. On Err nothing was launched and the app
+/// stays open with the manual fallback available.
+pub fn install_update(info: &ReleaseInfo) -> Result<(), String> {
+    require_standalone()?;
+    #[cfg(not(windows))]
+    {
+        let _ = info;
+        Err(format!(
+            "Automatic install is Windows-only. \
+             Download it manually: {}", info.html_url))
+    }
+    #[cfg(windows)]
+    {
+        let installer = download_installer(info)?;
+        let dir = state_dir();
+        record_pending_in(&dir, info)?;
+        let script = helper_script(&installer, &relaunch_path(), &dir,
+                                   &info.fingerprint(),
+                                   std::process::id(), &info.html_url);
+        let script_path = std::env::temp_dir()
+            .join(format!("MasteringReality-update-{}.ps1", info.version));
+        std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass",
+                   "-WindowStyle", "Hidden", "-File"])
+            .arg(&script_path)
+            .spawn()
+            .map_err(|e| format!("could not start the update helper: {e}"))?;
         Ok(())
     }
+}
+
+/// Back-compat name: download, verify, and hand off to the
+/// silent/elevated helper (caller exits after Ok).
+pub fn download_and_launch(info: &ReleaseInfo) -> Result<(), String> {
+    install_update(info)
+}
+
+/// Manual fallback: open the release page in the browser so the
+/// installer can be downloaded and run by hand.
+pub fn open_release_page(info: &ReleaseInfo) -> Result<(), String> {
+    require_standalone()?;
+    let url = &info.html_url;
+    let prefix = format!("https://github.com/{REPO}/releases/");
+    if !url.starts_with(&prefix) {
+        return Err(format!("refusing to open unexpected URL: {url}"));
+    }
+    #[cfg(windows)]
+    let spawned = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
+    spawned.map(|_| ()).map_err(|e| format!(
+        "could not open the browser ({e}); download it manually: {url}"))
 }
 
 /// The real Downloads folder (registry-resolved on Windows, since it
@@ -313,5 +843,223 @@ fn capture_foreground_window() -> Result<(u32, u32, Vec<u8>), String> {
             rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
         }
         Ok((w as u32, h as u32, rgba))
+    }
+}
+
+#[cfg(test)]
+mod updater_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn info(version: &str, size: u64, updated: &str, digest: &str)
+        -> ReleaseInfo {
+        ReleaseInfo {
+            version: version.into(),
+            installer_name: format!("MasteringReality-Setup-{version}.exe"),
+            installer_url: format!(
+                "https://github.com/{REPO}/releases/download/v{version}/MasteringReality-Setup-{version}.exe"),
+            html_url: format!(
+                "https://github.com/{REPO}/releases/tag/v{version}"),
+            size,
+            updated_at: updated.into(),
+            digest: digest.into(),
+        }
+    }
+
+    fn temp_state_dir() -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "mr-updater-test-{}-{}",
+            std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn standalone_is_exactly_one() {
+        assert!(standalone_from(Some("1")));
+        assert!(!standalone_from(Some("0")));
+        assert!(!standalone_from(Some("true")));
+        assert!(!standalone_from(Some("")));
+        assert!(!standalone_from(None));
+    }
+
+    #[test]
+    fn parse_release_picks_installer_and_fingerprint() {
+        let json = serde_json::json!({
+            "tag_name": "v0.2.3",
+            "assets": [
+                {"name": "notes.txt", "size": 10,
+                 "updated_at": "2026-12-17T00:00:00Z", "digest": "",
+                 "browser_download_url":
+                     "https://github.com/shawnrodis/MasteringReality/releases/download/v0.2.3/notes.txt"},
+                {"name": "MasteringReality-Setup-0.2.3.exe",
+                 "size": 6661171,
+                 "updated_at": "2026-12-17T14:04:37Z",
+                 "digest": "sha256:abc123",
+                 "browser_download_url":
+                     "https://github.com/shawnrodis/MasteringReality/releases/download/v0.2.3/MasteringReality-Setup-0.2.3.exe"}
+            ]
+        });
+        let got = parse_release(&json).unwrap();
+        assert_eq!(got.version, "0.2.3");
+        assert_eq!(got.fingerprint(),
+            "MasteringReality-Setup-0.2.3.exe|6661171|2026-12-17T14:04:37Z|sha256:abc123");
+        assert_eq!(got.html_url,
+            "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.3");
+    }
+
+    #[test]
+    fn parse_release_refuses_foreign_or_missing_installer() {
+        let foreign = serde_json::json!({
+            "tag_name": "v9.9.9",
+            "assets": [{"name": "MasteringReality-Setup-9.9.9.exe",
+                        "size": 1, "updated_at": "x", "digest": "",
+                        "browser_download_url":
+                            "https://example.com/MasteringReality-Setup-9.9.9.exe"}]
+        });
+        assert!(parse_release(&foreign).is_err());
+        let none = serde_json::json!({"tag_name": "v0.2.3", "assets": []});
+        assert!(parse_release(&none).is_err());
+        let bad_tag = serde_json::json!({
+            "tag_name": "nightly", "assets": []});
+        assert!(parse_release(&bad_tag).is_err());
+    }
+
+    #[test]
+    fn decide_version_patch_and_never_downgrade() {
+        let cur = info("0.2.3", 100, "t1", "sha256:aaa");
+        // Newer version wins regardless of baseline.
+        assert_eq!(decide("0.2.3", &info("0.2.4", 100, "t1", "sha256:aaa"),
+                          Some(&cur.fingerprint())),
+                   UpdateKind::NewVersion);
+        // Same version, swapped asset = patch.
+        assert_eq!(decide("0.2.3", &info("0.2.3", 101, "t2", "sha256:bbb"),
+                          Some(&cur.fingerprint())),
+                   UpdateKind::Patch);
+        // Same version, same fingerprint = up to date.
+        assert_eq!(decide("0.2.3", &cur, Some(&cur.fingerprint())),
+                   UpdateKind::UpToDate);
+        // No baseline yet = up to date (baseline gets recorded).
+        assert_eq!(decide("0.2.3", &cur, None), UpdateKind::UpToDate);
+        // Older latest = never downgrade.
+        assert_eq!(decide("0.2.3", &info("0.2.2", 100, "t1", "sha256:aaa"),
+                          None),
+                   UpdateKind::Older);
+        assert!(is_newer("0.2.10", "0.2.9"));
+        assert!(!is_newer("0.2.3", "0.2.3"));
+        assert!(!is_newer("bogus", "0.2.3"));
+    }
+
+    #[test]
+    fn apply_check_records_baseline_then_offers_patch() {
+        let dir = temp_state_dir();
+        let first = info("0.2.3", 100, "t1", "sha256:aaa");
+        let out = apply_check_in(&dir, "0.2.3", first.clone());
+        assert_eq!(out.kind, UpdateKind::UpToDate);
+        assert!(!out.available());
+        // Same asset again: still up to date.
+        let out = apply_check_in(&dir, "0.2.3", first);
+        assert_eq!(out.kind, UpdateKind::UpToDate);
+        // Asset swapped in place: patch offered.
+        let patched = info("0.2.3", 101, "t2", "sha256:bbb");
+        let out = apply_check_in(&dir, "0.2.3", patched.clone());
+        assert_eq!(out.kind, UpdateKind::Patch);
+        assert!(out.available());
+        // Dismissing does not record it: offered again next opening.
+        let out = apply_check_in(&dir, "0.2.3", patched);
+        assert_eq!(out.kind, UpdateKind::Patch);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_promotes_after_manual_install_and_reoffers_on_failure() {
+        let dir = temp_state_dir();
+        // Baseline at 0.2.2, update to 0.2.3 pending, then the
+        // 0.2.3 copy opens: promoted, up to date, no nag loop.
+        let old = info("0.2.2", 100, "t1", "sha256:aaa");
+        apply_check_in(&dir, "0.2.2", old);
+        let new = info("0.2.3", 100, "t1", "sha256:bbb");
+        record_pending_in(&dir, &new).unwrap();
+        let out = apply_check_in(&dir, "0.2.3", new.clone());
+        assert_eq!(out.kind, UpdateKind::UpToDate);
+        assert!(read_trimmed(&dir.join(PENDING_FILE)).is_none());
+        // Install never landed (still the old copy): re-offered.
+        record_pending_in(&dir, &new).unwrap();
+        let out = apply_check_in(&dir, "0.2.2", new);
+        assert_eq!(out.kind, UpdateKind::NewVersion);
+        assert!(out.available());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failure_note_is_read_once() {
+        let dir = temp_state_dir();
+        write_state(&dir, FAILURE_FILE, "declined").unwrap();
+        assert_eq!(take_failure_note_in(&dir).as_deref(), Some("declined"));
+        assert_eq!(take_failure_note_in(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_matches_standard_vectors() {
+        assert_eq!(sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sha256_hex(
+            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    }
+
+    #[test]
+    fn verify_installer_checks_size_magic_and_digest() {
+        let mut bytes = vec![0u8; 100_001];
+        bytes[0] = b'M';
+        bytes[1] = b'Z';
+        let digest = format!("sha256:{}", sha256_hex(&bytes));
+        let good = info("0.2.3", bytes.len() as u64, "t", &digest);
+        assert!(verify_installer_bytes(&good, &bytes).is_ok());
+        // No digest reported: size + magic still verified.
+        let no_digest = info("0.2.3", bytes.len() as u64, "t", "");
+        assert!(verify_installer_bytes(&no_digest, &bytes).is_ok());
+        let wrong_size = info("0.2.3", 999, "t", &digest);
+        assert!(verify_installer_bytes(&wrong_size, &bytes).is_err());
+        let wrong_digest = info("0.2.3", bytes.len() as u64, "t",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000");
+        assert!(verify_installer_bytes(&wrong_digest, &bytes).is_err());
+        let mut not_pe = bytes.clone();
+        not_pe[0] = b'X';
+        assert!(verify_installer_bytes(&no_digest, &not_pe).is_err());
+        assert!(verify_installer_bytes(&no_digest, b"MZ tiny").is_err());
+    }
+
+    #[test]
+    fn helper_script_is_silent_elevated_and_relaunches() {
+        let script = helper_script(
+            Path::new(r"C:\Temp\MasteringReality-Setup-0.2.3.exe"),
+            Path::new(r"C:\Program Files\Mastering Reality\MasteringReality.exe"),
+            Path::new(r"C:\Users\O'Brien\AppData\Local\MasteringReality"),
+            "MasteringReality-Setup-0.2.3.exe|100|t|sha256:aaa",
+            4242,
+            "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.3");
+        assert!(script.contains("-ArgumentList '/S' -Verb RunAs -Wait"));
+        assert!(script.contains("Get-Process -Id $appPid"));
+        assert!(script.contains("$appPid = 4242"));
+        assert!(script.contains("installed-fingerprint.txt"));
+        assert!(script.contains("update-failure.txt"));
+        assert!(script.contains("Start-Process -FilePath $relaunch"));
+        // Apostrophes in paths are PowerShell-escaped by doubling.
+        assert!(script.contains(r"O''Brien"));
+        assert!(!script.contains("__INSTALLER__"));
+    }
+
+    #[test]
+    fn reg_value_parsing_keeps_spaces() {
+        let text = "\r\nHKEY_LOCAL_MACHINE\\Software\\MasteringReality\r\n    InstallDir    REG_SZ    C:\\Program Files\\Mastering Reality\r\n    VST3Dir    REG_SZ    C:\\Program Files\\Common Files\\VST3\r\n";
+        assert_eq!(parse_reg_value(text, "InstallDir").as_deref(),
+                   Some(r"C:\Program Files\Mastering Reality"));
+        assert_eq!(parse_reg_value(text, "Missing"), None);
     }
 }
