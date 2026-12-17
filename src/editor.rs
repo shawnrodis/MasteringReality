@@ -1348,13 +1348,26 @@ pub fn create(
                         let mut advisor_open = ctx.data(|d| d.get_temp::<bool>(advisor_id)).unwrap_or(false);
                         if engaged_button(ui, if advisor_open { "✕ Advisor" } else { "Advisor" }, advisor_open).clicked() {
                             advisor_open = !advisor_open;
-                            ctx.data_mut(|d| d.insert_temp(advisor_id, advisor_open));
+                            ctx.data_mut(|d| {
+                                d.insert_temp(advisor_id, advisor_open);
+                                if advisor_open {
+                                    // One overlay at a time.
+                                    d.insert_temp(egui::Id::new("mr_manual_open"), false);
+                                    d.insert_temp(egui::Id::new("mr_wizard_mode"), String::new());
+                                }
+                            });
                         }
                         let manual_id = egui::Id::new("mr_manual_open");
                         let mut manual_open = ctx.data(|d| d.get_temp::<bool>(manual_id)).unwrap_or(false);
                         if engaged_button(ui, if manual_open { "✕ Manual" } else { "? Manual" }, manual_open).clicked() {
                             manual_open = !manual_open;
-                            ctx.data_mut(|d| d.insert_temp(manual_id, manual_open));
+                            ctx.data_mut(|d| {
+                                d.insert_temp(manual_id, manual_open);
+                                if manual_open {
+                                    d.insert_temp(egui::Id::new("mr_advisor_open"), false);
+                                    d.insert_temp(egui::Id::new("mr_wizard_mode"), String::new());
+                                }
+                            });
                         }
                         if engaged_button(ui, "Wizard",
                                 !ctx.data(|d| d.get_temp::<String>(
@@ -1363,6 +1376,8 @@ pub fn create(
                             ctx.data_mut(|d| {
                                 d.insert_temp(egui::Id::new("mr_wizard_mode"),
                                               "main".to_string());
+                                d.insert_temp(egui::Id::new("mr_advisor_open"), false);
+                                d.insert_temp(egui::Id::new("mr_manual_open"), false);
                                 d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
                             });
                         }
@@ -2119,6 +2134,8 @@ pub fn create(
                             ctx.data_mut(|d| {
                                 d.insert_temp(egui::Id::new("mr_wizard_mode"),
                                               "eq".to_string());
+                                d.insert_temp(egui::Id::new("mr_advisor_open"), false);
+                                d.insert_temp(egui::Id::new("mr_manual_open"), false);
                                 d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
                             });
                         }
@@ -2180,6 +2197,8 @@ pub fn create(
                             ctx.data_mut(|d| {
                                 d.insert_temp(egui::Id::new("mr_wizard_mode"),
                                               "mb".to_string());
+                                d.insert_temp(egui::Id::new("mr_advisor_open"), false);
+                                d.insert_temp(egui::Id::new("mr_manual_open"), false);
                                 d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
                             });
                         }
@@ -2224,6 +2243,8 @@ pub fn create(
                             ctx.data_mut(|d| {
                                 d.insert_temp(egui::Id::new("mr_wizard_mode"),
                                               "glue".to_string());
+                                d.insert_temp(egui::Id::new("mr_advisor_open"), false);
+                                d.insert_temp(egui::Id::new("mr_manual_open"), false);
                                 d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
                             });
                         }

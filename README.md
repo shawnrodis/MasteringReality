@@ -127,3 +127,15 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
   gain reduction, LUFS/true peak, settings, preset); it cannot hear
   your audio and never changes parameters itself. If Ollama isn't
   reachable it just says so; everything else works without it.
+
+## Genre preset notes
+
+Preset values follow well-published mastering guidance (iZotope's
+mastering guides, Mastering The Mix, Bobby Owsinski): classical,
+jazz, and cinematic get minimal compression and extra true-peak
+headroom; EDM/hip-hop get firm low-band control (keep the sub
+mono-compatible in your mix); metal subgenres keep lows tight with
+high-mid presence; podcast pushes speech presence with controlled
+dynamics — podcast convention is -16 LUFS mono, kept at -14 here
+per the all-presets streaming rule (set Target to -16 manually for
+podcast platforms that ask for it).

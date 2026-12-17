@@ -26,10 +26,14 @@ fn p(genre: &str, name: &str, values: &[(&str, f32)]) -> Preset {
     }
 }
 
-/// Factory library. Genuinely differentiated: classical/jazz barely
-/// compress and target quieter; EDM/hip-hop control the low band hard
-/// with drive; podcast pushes mid presence with tight dynamics;
-/// metal/deathcore keep transients with fast multiband tops.
+/// Factory library, aligned with well-published mastering guidance
+/// (iZotope mastering guides, Mastering The Mix, Bobby Owsinski's
+/// mastering handbook, genre conventions): classical/jazz/cinematic
+/// minimal compression + extra true-peak headroom; EDM/hip-hop firm
+/// low-band control (keep sub mono-compatible in the mix); metal
+/// tight lows + high-mid presence; podcast speech presence +
+/// controlled dynamics (podcast convention is -16 LUFS mono; kept
+/// at -14 per Shawn's all-presets rule). All presets -14 LUFS.
 pub fn factory_presets() -> Vec<Preset> {
     vec![
         p("General", "Default / Flat", &[]),
@@ -64,7 +68,7 @@ pub fn factory_presets() -> Vec<Preset> {
             ("mb1_thr", -12.0), ("mb1_ratio", 4.5), ("mb2_thr", -14.0), ("mb2_ratio", 3.5),
             ("mb3_thr", -16.0), ("mb3_ratio", 2.5), ("mb4_thr", -18.0), ("mb4_ratio", 2.0),
             ("bus_thr", -12.0), ("bus_ratio", 3.5), ("bus_attack", 15.0), ("bus_release", 180.0),
-            ("clip_drive", 3.5), ("target_lufs", -14.0),
+            ("clip_drive", 3.0), ("target_lufs", -14.0),
         ]),
         p("Metal", "Death Metal — Old School Brutal", &[
             ("hpf_freq", 34.0), ("eq2", 1.0), ("eq4", -1.0), ("eq6", 1.0), ("eq7", 0.5),
@@ -190,14 +194,15 @@ pub fn factory_presets() -> Vec<Preset> {
             ("mb1_thr", -24.0), ("mb1_ratio", 1.5), ("mb2_thr", -24.0), ("mb2_ratio", 1.4),
             ("mb3_thr", -25.0), ("mb3_ratio", 1.4), ("mb4_thr", -26.0), ("mb4_ratio", 1.3),
             ("bus_thr", -22.0), ("bus_ratio", 1.4), ("bus_attack", 50.0), ("bus_release", 300.0),
-            ("clip_drive", 0.0), ("target_lufs", -14.0),
+            ("clip_drive", 0.0), ("target_lufs", -14.0), ("ceiling", -1.5),
         ]),
         p("Classical", "Classical — Minimal Touch", &[
             ("hpf_freq", 20.0),
             ("mb1_thr", -28.0), ("mb1_ratio", 1.3), ("mb2_thr", -28.0), ("mb2_ratio", 1.3),
             ("mb3_thr", -29.0), ("mb3_ratio", 1.2), ("mb4_thr", -30.0), ("mb4_ratio", 1.2),
             ("bus_thr", -26.0), ("bus_ratio", 1.2), ("bus_attack", 60.0), ("bus_release", 400.0),
-            ("clip_drive", 0.0), ("target_lufs", -14.0), ("ceiling", -1.0),
+            // Classical: extra true-peak headroom, dynamics first.
+            ("clip_drive", 0.0), ("target_lufs", -14.0), ("ceiling", -2.0),
         ]),
         p("Acoustic / Folk", "Acoustic — Intimate", &[
             ("hpf_freq", 35.0), ("eq3", 0.5), ("eq5", 0.5), ("eq8", 0.5),
@@ -232,7 +237,7 @@ pub fn factory_presets() -> Vec<Preset> {
             ("mb1_thr", -22.0), ("mb1_ratio", 1.8), ("mb2_thr", -23.0), ("mb2_ratio", 1.5),
             ("mb3_thr", -24.0), ("mb3_ratio", 1.5), ("mb4_thr", -25.0), ("mb4_ratio", 1.4),
             ("bus_thr", -21.0), ("bus_ratio", 1.5), ("bus_attack", 50.0), ("bus_release", 350.0),
-            ("clip_drive", 0.0), ("target_lufs", -14.0), ("ceiling", -1.0),
+            ("clip_drive", 0.0), ("target_lufs", -14.0), ("ceiling", -1.5),
         ]),
         p("Podcast / Spoken Word", "Podcast — Clear Voice", &[
             ("hpf_freq", 70.0), ("eq2", -1.0), ("eq4", 1.0), ("eq5", 2.0), ("eq6", 1.5), ("eq7", -0.5),
