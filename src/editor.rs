@@ -41,6 +41,24 @@ fn register_title_font(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(id, true));
 }
 
+/// Title font, safe on the very first frame. CRASH FIX (2026-12-16,
+/// seventh patch crashed standalone + VST3 on open): egui's
+/// set_fonts only activates at the START OF THE NEXT PASS, and
+/// epaint panics ("FontFamily::Name(\"orbitron\") is not bound to
+/// any fonts") if the family is used before then. Registering and
+/// using Orbitron in the same first frame therefore panicked
+/// immediately. Only use the family once it is actually bound;
+/// fall back to proportional for that first frame.
+fn title_font_id(ctx: &egui::Context) -> egui::FontId {
+    let family = egui::FontFamily::Name("orbitron".into());
+    let bound = ctx.fonts(|f| f.definitions().families.contains_key(&family));
+    if bound {
+        egui::FontId::new(20.0, family)
+    } else {
+        egui::FontId::proportional(20.0)
+    }
+}
+
 fn starfield(ui: &egui::Ui) {
     let rect = ui.ctx().screen_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::background());
@@ -1538,8 +1556,7 @@ pub fn create(
                             painter.circle_filled(c + egui::vec2(15.0, 0.0), 2.0, STAR);
                         }
                         ui.label(egui::RichText::new("MASTERING REALITY")
-                            .font(egui::FontId::new(20.0,
-                                egui::FontFamily::Name("orbitron".into())))
+                            .font(title_font_id(ctx))
                             .color(STAR));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
                             .color(CYAN).size(12.0));
@@ -2810,4 +2827,31 @@ pub fn create(
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         },
     )
+}
+
+#[cfg(test)]
+mod title_font_tests {
+    use super::*;
+
+    /// Regression: seventh patch crashed standalone + VST3 on open.
+    /// set_fonts activates next pass; using the Orbitron family in
+    /// the registration frame panicked in epaint. First pass must
+    /// fall back, second pass must use Orbitron, neither may panic.
+    #[test]
+    fn title_font_first_frame_does_not_panic() {
+        let ctx = egui::Context::default();
+        let mut families = Vec::new();
+        for _ in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                register_title_font(ctx);
+                let id = title_font_id(ctx);
+                families.push(format!("{:?}", id.family));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.label(egui::RichText::new("MASTERING REALITY").font(id));
+                });
+            });
+        }
+        assert_eq!(families[0], "Proportional");
+        assert!(families[1].contains("orbitron"), "got {}", families[1]);
+    }
 }
