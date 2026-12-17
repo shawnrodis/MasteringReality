@@ -2490,7 +2490,7 @@ pub fn create(
                         // Big AUTO switch lives with Reference
                         // Match (Shawn: "the big auto on/off
                         // should be near reference match").
-                                                if big_switch(ui, if params.auto_on.value() { "AUTO learning" } else { "AUTO" }, params.auto_on.value(), 176.0) {
+                                                if big_switch(ui, if params.auto_on.value() { "AUTO learning" } else { "AUTO" }, params.auto_on.value(), 190.0) {
                             {
                                     let undo_id = egui::Id::new("mr_undo_stack");
                                     let mut stack = ctx.data(|d| d.get_temp::<
@@ -2512,6 +2512,10 @@ pub fn create(
                             }
                         }
                     });
+                    ui.label(egui::RichText::new(
+                        "AUTO = learn from reference: EQ + compressors, then lock")
+                        .color(VIOLET).size(11.0).strong())
+                        .on_hover_text("Full-chain learn-then-lock: matches EQ to the reference and dials multiband + glue while the song plays, then locks and switches off. 'Auto match EQ only' below learns just the EQ.");
                     ui.horizontal(|ui| {
                         let learn_id = egui::Id::new("mr_learn_eq");
                         let learning = ctx.data(|d| d.get_temp::<bool>(learn_id))
