@@ -833,7 +833,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON (full chain: EQ + multiband + glue; the 'Auto match EQ only' button learns just the EQ): it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Progress bars by the AUTO switch, Auto Loudness switch, section Auto suggest buttons, and in the wizards fill as learning settles and turn green DONE / LOCKED at 100%. Re-engage to re-learn. Set Amount and drag the EQ nodes any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. The INPUT LEVEL traffic light in the bridge is live: red TOO HOT (peaks above -1 dB or RMS above -12), amber TOO QUIET, green JUST RIGHT, grey NO SIGNAL. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history graph in the loudness bridge. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON (full chain: EQ + multiband + glue; the 'Auto match EQ only' button learns just the EQ): it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Progress bars by the AUTO switch, Auto Loudness switch, and section Auto suggest buttons fill as learning settles and turn green DONE / LOCKED at 100%. Re-engage to re-learn. Set Amount and drag the EQ nodes any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. The INPUT LEVEL traffic light in the bridge is live: red TOO HOT (peaks above -1 dB or RMS above -12), amber TOO QUIET, green JUST RIGHT, grey NO SIGNAL. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history graph in the loudness bridge. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Auto suggest/Auto match buttons learn in place: press, watch the progress bar and live adjustment, they settle and lock (Undo in the header steps back).\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + node gains); the filled area is the correction. Drag the numbered nodes to fine-tune on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -917,7 +917,7 @@ fn bool_params(params: &MasteringParams) -> Vec<(&'static str, &BoolParam)> {
 }
 
 
-/// Snapshot/restore compressor params for wizard Apply/Discard.
+/// Snapshot/restore compressor params for Undo.
 fn comp_snapshot(params: &MasteringParams) -> Vec<f32> {
     vec![params.mb1_thr.value(), params.mb1_ratio.value(),
          params.mb2_thr.value(), params.mb2_ratio.value(),
@@ -1552,7 +1552,6 @@ pub fn create(
                                 if advisor_open {
                                     // One overlay at a time.
                                     d.insert_temp(egui::Id::new("mr_manual_open"), false);
-                                    d.insert_temp(egui::Id::new("mr_wizard_mode"), String::new());
                                 }
                             });
                         }
@@ -1564,7 +1563,6 @@ pub fn create(
                                 d.insert_temp(manual_id, manual_open);
                                 if manual_open {
                                     d.insert_temp(egui::Id::new("mr_advisor_open"), false);
-                                    d.insert_temp(egui::Id::new("mr_wizard_mode"), String::new());
                                 }
                             });
                         }
@@ -1589,18 +1587,6 @@ pub fn create(
                                 }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
-                        }
-                        if engaged_button(ui, "Wizard",
-                                !ctx.data(|d| d.get_temp::<String>(
-                                    egui::Id::new("mr_wizard_mode")))
-                                    .unwrap_or_default().is_empty()).clicked() {
-                            ctx.data_mut(|d| {
-                                d.insert_temp(egui::Id::new("mr_wizard_mode"),
-                                              "main".to_string());
-                                d.insert_temp(egui::Id::new("mr_advisor_open"), false);
-                                d.insert_temp(egui::Id::new("mr_manual_open"), false);
-                                d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
-                            });
                         }
                         // Preset browser: prev/next + grouped selector
                         // + save/delete user presets.
@@ -1980,318 +1966,6 @@ pub fn create(
                     return;
                 }
 
-                // ---- Guided wizard (optional; drives existing
-                // features, replaces main area, no scrolling) ----
-                {
-                    let mode_id = egui::Id::new("mr_wizard_mode");
-                    let mode = ctx.data(|d| d.get_temp::<String>(mode_id))
-                        .unwrap_or_default();
-                    if !mode.is_empty() {
-                        let step_id = egui::Id::new("mr_wizard_step");
-                        let mut step = ctx.data(|d| d.get_temp::<usize>(step_id))
-                            .unwrap_or(0);
-                        let close = |ctx: &egui::Context| {
-                            ctx.data_mut(|d| d.insert_temp(mode_id, String::new()));
-                        };
-                        let title = match mode.as_str() {
-                            "eq" => "Auto match EQ — wizard",
-                            "mb" => "Multiband Auto suggest — wizard",
-                            "glue" => "Glue Auto suggest — wizard",
-                            _ => "Mastering wizard — step by step",
-                        };
-                        section_at(ui, rect(lay.manual), title, |ui| {
-                            let big = |ui: &mut egui::Ui, t: &str| {
-                                ui.label(egui::RichText::new(t).color(STAR).size(16.0));
-                                ui.add_space(8.0);
-                            };
-                            let check = |ui: &mut egui::Ui, done: bool, t: &str| {
-                                ui.label(egui::RichText::new(format!(
-                                    "{} {t}", if done { "✓" } else { "○" }))
-                                    .color(if done { NEBULA } else { MUTED }).size(14.0));
-                            };
-                            if mode == "main" {
-                                let steps = ["Load reference", "Play through",
-                                    "AUTO learn", "Auto Loudness", "A/B check", "Done"];
-                                ui.horizontal(|ui| {
-                                    for (i, name) in steps.iter().enumerate() {
-                                        ui.label(egui::RichText::new(format!(
-                                            "{} {name}", if i < step { "✓" }
-                                            else if i == step { "●" } else { "○" }))
-                                            .color(if i == step { NEBULA } else { MUTED })
-                                            .strong().size(13.0));
-                                        ui.separator();
-                                    }
-                                });
-                                ui.add_space(14.0);
-                                match step {
-                                    0 => {
-                                        big(ui, "Step 1 — Load a reference track (optional but recommended). Its tonal curve and dynamics become the target. Or skip and AUTO works from your track alone.");
-                                        check(ui, reference.is_some(),
-                                            if reference.is_some() { "Reference loaded" } else { "No reference yet" });
-                                        ui.add_space(10.0);
-                                        ui.horizontal(|ui| {
-                                            if engaged_button(ui, "Load reference…", reference.is_some()).clicked() {
-                                                let shared2 = shared.clone();
-                                                std::thread::spawn(move || {
-                                                    if let Some(path) = rfd::FileDialog::new()
-                                                        .add_filter("Audio", &["mp3", "wav", "flac"])
-                                                        .pick_file() {
-                                                        match load_reference(&path) {
-                                                            Ok(info) => {
-                                                                if let Ok(mut sh) = shared2.lock() {
-                                                                    sh.status = format!("Reference loaded: {}", info.name);
-                                                                    sh.reference = Some(Arc::new(info));
-                                                                }
-                                                            }
-                                                            Err(e) => {
-                                                                if let Ok(mut sh) = shared2.lock() {
-                                                                    sh.status = format!("Reference load failed: {e}");
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                            if engaged_button(ui, "Skip reference", false).clicked() {
-                                                step = 1;
-                                            }
-                                        });
-                                    }
-                                    1 => {
-                                        big(ui, "Step 2 — Play your song through in the DAW. The plugin analyzes its curve and loudness live. Let it play at least through a loud section.");
-                                        check(ui, analyzed, "Analysis running");
-                                        check(ui, integrated > -60.0,
-                                            &format!("Integrated loudness measured: {integrated:.1} LUFS"));
-                                        check(ui, input_peak_db <= -1.0,
-                                            &format!("Input peaks {input_peak_db:.1} dB (want headroom, ideally below -3)"));
-                                        if input_peak_db > -3.0 && input_peak_db < 20.0 {
-                                            ui.label(egui::RichText::new(format!(
-                                                "Input is hot. Trim input sets {:.1} dB for -6 dB peak headroom (absolute, safe to press again).",
-                                                -6.0 - input_peak_db)).color(PINK).size(13.0));
-                                            if engaged_button(ui, "Trim input to -6 dB headroom", false).clicked() {
-                                                setter.begin_set_parameter(&params.input_trim);
-                                                setter.set_parameter(&params.input_trim,
-                                                    (-6.0 - input_peak_db).clamp(-24.0, 12.0));
-                                                setter.end_set_parameter(&params.input_trim);
-                                            }
-                                        }
-                                    }
-                                    2 => {
-                                        big(ui, "Step 3 — AUTO learn: matches EQ to the reference and dials multiband + glue while the song plays, then locks when settled and switches itself off.");
-                                        check(ui, params.auto_on.value(), "AUTO learning");
-                                        {
-                                            let done = ctx.data(|d| d.get_temp::<bool>(
-                                                egui::Id::new("mr_done_auto"))).unwrap_or(false);
-                                            if params.auto_on.value() || done {
-                                                progress_bar(ui, "AUTO",
-                                                    stored_progress(ctx, "mr_auto_learn_start",
-                                                        "mr_auto_stable", 20.0, analyzed),
-                                                    done && !params.auto_on.value(), 420.0);
-                                            }
-                                        }
-                                        ui.add_space(10.0);
-                                        if engaged_button(ui, "Start AUTO learning", params.auto_on.value()).clicked()
-                                            && !params.auto_on.value() {
-                                            setter.begin_set_parameter(&params.auto_on);
-                                            setter.set_parameter(&params.auto_on, true);
-                                            setter.end_set_parameter(&params.auto_on);
-                                        }
-                                    }
-                                    3 => {
-                                        big(ui, "Step 4 — Auto Loudness: learns during playthrough, locks a fixed output gain for -14 LUFS (Spotify / DistroKid), switches itself off.");
-                                        check(ui, params.auto_loudness_on.value(), "Auto Loudness learning");
-                                        {
-                                            let done = ctx.data(|d| d.get_temp::<bool>(
-                                                egui::Id::new("mr_done_loud"))).unwrap_or(false);
-                                            if params.auto_loudness_on.value() || done {
-                                                let frac = ctx.data(|d| d.get_temp::<f32>(
-                                                    egui::Id::new("mr_prog_loud"))).unwrap_or(0.0);
-                                                progress_bar(ui, "Auto Loudness", frac,
-                                                    done && !params.auto_loudness_on.value(), 420.0);
-                                            }
-                                        }
-                                        ui.add_space(10.0);
-                                        if engaged_button(ui, "Start Auto Loudness learning", params.auto_loudness_on.value()).clicked()
-                                            && !params.auto_loudness_on.value() {
-                                            setter.begin_set_parameter(&params.auto_loudness_on);
-                                            setter.set_parameter(&params.auto_loudness_on, true);
-                                            setter.end_set_parameter(&params.auto_loudness_on);
-                                        }
-                                    }
-                                    4 => {
-                                        big(ui, "Step 5 — A/B check against the reference (level-matched, so louder doesn't fool you). Toggle A/B and listen for tone, not volume.");
-                                        ui.add_space(10.0);
-                                        toggle(ui, setter, &params.ab_ref, "A/B (level-matched)");
-                                    }
-                                    _ => {
-                                        big(ui, "Done — render checklist:");
-                                        check(ui, true, "Export 24-bit WAV (DistroKid/Spotify ready)");
-                                        check(ui, true, "Room corrector auto-bypassed on render — never prints");
-                                        check(ui, true, "Locked settings + locked loudness gain apply fixed");
-                                        check(ui, correlation >= 0.0,
-                                            &format!("Mono compatibility (correlation {correlation:+.2}) — check Mono in the bridge"));
-                                        check(ui, true_peak <= -0.9,
-                                            &format!("True peak {true_peak:.1} dBTP (ceiling -1.0)"));
-                                        ui.label(egui::RichText::new(
-                                            "Re-engage AUTO or Auto Loudness anytime to re-learn after changes.")
-                                            .color(MUTED).size(13.0));
-                                    }
-                                }
-                                ui.add_space(18.0);
-                                ui.horizontal(|ui| {
-                                    if step > 0 && engaged_button(ui, "◀ Back", false).clicked() {
-                                        step -= 1;
-                                    }
-                                    let can_next = match step {
-                                        0 => reference.is_some(),
-                                        1 => analyzed && integrated > -60.0,
-                                        _ => step < 5,
-                                    };
-                                    if step < 5 {
-                                        if ui.add_enabled(can_next,
-                                            egui::Button::new("Next ▶")).clicked() {
-                                            step += 1;
-                                        }
-                                        if !can_next {
-                                            ui.label(egui::RichText::new(
-                                                "(complete this step first, or Skip where offered)")
-                                                .color(MUTED).size(11.0));
-                                        }
-                                    } else if engaged_button(ui, "Finish", true).clicked() {
-                                        close(ctx);
-                                    }
-                                    if engaged_button(ui, "Close wizard", false).clicked() {
-                                        close(ctx);
-                                    }
-                                });
-                            } else {
-                                // Mini wizard: play -> learn -> review
-                                // Apply/Discard (nothing changes
-                                // without approval: Discard restores
-                                // the snapshot taken at Start).
-                                let key = mode.as_str();
-                                let learn_id = egui::Id::new(format!("mr_learn_{key}"));
-                                let learning = ctx.data(|d|
-                                    d.get_temp::<bool>(learn_id)).unwrap_or(false);
-                                match step {
-                                    0 => {
-                                        big(ui, match key {
-                                            "eq" => "Auto match EQ: play your song through; it learns the reference curve match and settles. You review before anything is kept.",
-                                            "mb" => "Multiband Auto suggest: play your song through; it learns thresholds/ratios/makeup per band and settles. You review before anything is kept.",
-                                            _ => "Glue Auto suggest: play your song through; it learns threshold/ratio/makeup and settles. You review before anything is kept.",
-                                        });
-                                        if key == "eq" {
-                                            check(ui, reference.is_some(),
-                                                if reference.is_some() { "Reference loaded" } else { "Load a reference first (Reference Match section)" });
-                                        }
-                                        check(ui, analyzed, "Analysis running — play the song");
-                                        ui.add_space(10.0);
-                                        let can = analyzed && (key != "eq" || reference.is_some());
-                                        if ui.add_enabled(can,
-                                            egui::Button::new("Start learning")).clicked() {
-                                            // Snapshot for Discard.
-                                            let snap: Vec<f32> = comp_snapshot(&params);
-                                            ctx.data_mut(|d| {
-                                                d.insert_temp(egui::Id::new("mr_wizard_snap"), snap);
-                                                d.insert_temp(egui::Id::new("mr_wizard_snap_eq"), auto_eq);
-                                                d.insert_temp(learn_id, true);
-                                                d.insert_temp(egui::Id::new(format!("mr_learn_{key}_start")),
-                                                    ctx.input(|i| i.time));
-                                                d.insert_temp(egui::Id::new(format!("mr_learn_{key}_stable")), 0u8);
-                                                d.insert_temp(egui::Id::new(format!("mr_done_{key}")), false);
-                                            });
-                                            step = 1;
-                                        }
-                                    }
-                                    1 => {
-                                        big(ui, "Learning… keep the song playing. Settings ease toward the suggestion; it settles and locks on its own (about 15+ seconds of play).");
-                                        check(ui, learning, "Learning in progress");
-                                        progress_bar(ui, "Learning",
-                                            stored_progress(ctx,
-                                                &format!("mr_learn_{key}_start"),
-                                                &format!("mr_learn_{key}_stable"),
-                                                15.0, analyzed),
-                                            !learning, 420.0);
-                                        check(ui, !learning, "Settled / locked");
-                                        ui.add_space(10.0);
-                                        if !learning {
-                                            step = 2;
-                                        } else if engaged_button(ui, "Stop learning now", false).clicked() {
-                                            ctx.data_mut(|d| d.insert_temp(learn_id, false));
-                                            step = 2;
-                                        }
-                                    }
-                                    _ => {
-                                        big(ui, "Review the learned settings on the section behind this wizard (Close to peek), then Apply to keep them or Discard to restore exactly what you had.");
-                                        match key {
-                                            "mb" => {
-                                                let labels = ["Low", "Low-mid", "High-mid", "High"];
-                                                for band in 0..4 {
-                                                    ui.label(egui::RichText::new(format!(
-                                                        "{}: threshold {:.1} dB · ratio {:.1} · makeup +{:.1} dB · GR {:.1} dB",
-                                                        labels[band],
-                                                        params.mb_params()[band].0,
-                                                        params.mb_params()[band].1,
-                                                        params.mb_makeup()[band],
-                                                        mb_gr[band]))
-                                                        .color(STAR).size(14.0).monospace());
-                                                }
-                                            }
-                                            "glue" => {
-                                                ui.label(egui::RichText::new(format!(
-                                                    "Threshold {:.1} dB · ratio {:.1} · makeup +{:.1} dB · GR {:.1} dB",
-                                                    params.bus_thr.value(), params.bus_ratio.value(),
-                                                    params.bus_makeup.value(), bus_gr))
-                                                    .color(STAR).size(14.0).monospace());
-                                            }
-                                            _ => {
-                                                for i in 0..EQ_BANDS {
-                                                    ui.label(egui::RichText::new(format!(
-                                                        "{:.0} Hz: {:+.1} dB",
-                                                        EQ_FREQS[i], auto_eq[i] * params.eq_amount.value()))
-                                                        .color(STAR).size(14.0).monospace());
-                                                }
-                                            }
-                                        }
-                                        ui.add_space(14.0);
-                                        ui.horizontal(|ui| {
-                                            if engaged_button(ui, "Apply", true).clicked() {
-                                                if let Ok(mut sh) = shared.lock() {
-                                                    sh.status = "Applied learned settings.".into();
-                                                }
-                                                close(ctx);
-                                            }
-                                            if engaged_button(ui, "Discard", false).clicked() {
-                                                if let Some(snap) = ctx.data(|d|
-                                                    d.get_temp::<Vec<f32>>(egui::Id::new("mr_wizard_snap"))) {
-                                                    comp_restore(setter, &params, &snap);
-                                                }
-                                                if let Some(eq) = ctx.data(|d|
-                                                    d.get_temp::<[f32; EQ_BANDS]>(egui::Id::new("mr_wizard_snap_eq"))) {
-                                                    if let Ok(mut sh) = shared.lock() {
-                                                        sh.auto_eq = eq;
-                                                    }
-                                                }
-                                                if let Ok(mut sh) = shared.lock() {
-                                                    sh.status = "Discarded — previous settings restored.".into();
-                                                }
-                                                close(ctx);
-                                            }
-                                        });
-                                    }
-                                }
-                                ui.add_space(18.0);
-                                if engaged_button(ui, "Close wizard", false).clicked() {
-                                    close(ctx);
-                                }
-                            }
-                        });
-                        ctx.data_mut(|d| d.insert_temp(step_id, step));
-                        ctx.request_repaint_after(std::time::Duration::from_millis(33));
-                        return;
-                    }
-                }
-
                 // ---- Meter bridge (158) ----
                 section_at(ui, rect(lay.bridge),
                     "Loudness — Spotify / DistroKid", |ui| {
@@ -2349,6 +2023,14 @@ pub fn create(
                                 } else {
                                     format!("peak {:+.1} dB", live_input_peak_db)
                                 }).color(STAR).size(10.5).monospace());
+                            if lvl == InputLevel::TooHot
+                                && engaged_button(ui, "Trim to -6 dB", false)
+                                    .clicked() {
+                                setter.begin_set_parameter(&params.input_trim);
+                                setter.set_parameter(&params.input_trim,
+                                    (-6.0 - input_peak_db).clamp(-24.0, 12.0));
+                                setter.end_set_parameter(&params.input_trim);
+                            }
                         });
                         ui.separator();
                         ui.vertical(|ui| {
@@ -2525,12 +2207,32 @@ pub fn create(
                             learning)
                             .on_hover_text("EQ only: learns the reference curve match, then you review Apply/Discard. The big AUTO switch learns EQ + multiband + glue together.")
                             .clicked() {
+                            // Direct learn (wizards removed —
+                            // they crashed Shawn's DAW): press ->
+                            // progress bar + live adjustment ->
+                            // settle/lock. Undo snapshot first.
+                            {
+                                let undo_id = egui::Id::new("mr_undo_stack");
+                                let mut stack = ctx.data(|d| d.get_temp::<
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    .unwrap_or_default();
+                                stack.push((comp_snapshot(&params), auto_eq,
+                                            params.output_gain.value()));
+                                if stack.len() > 20 { stack.remove(0); }
+                                ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                            }
                             ctx.data_mut(|d| {
-                                d.insert_temp(egui::Id::new("mr_wizard_mode"),
-                                              "eq".to_string());
-                                d.insert_temp(egui::Id::new("mr_advisor_open"), false);
-                                d.insert_temp(egui::Id::new("mr_manual_open"), false);
-                                d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
+                                let on = !learning;
+                                d.insert_temp(learn_id, on);
+                                if on {
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_learn_eq_start"),
+                                        ctx.input(|i| i.time));
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_learn_eq_stable"), 0u8);
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_done_eq"), false);
+                                }
                             });
                         }
                         if reference.is_some()
@@ -2727,12 +2429,32 @@ pub fn create(
                         if engaged_button(ui,
                             if learning { "Auto suggest learning…" } else { "Auto suggest" },
                             learning).clicked() {
+                            // Direct learn (wizards removed —
+                            // they crashed Shawn's DAW): press ->
+                            // progress bar + live adjustment ->
+                            // settle/lock. Undo snapshot first.
+                            {
+                                let undo_id = egui::Id::new("mr_undo_stack");
+                                let mut stack = ctx.data(|d| d.get_temp::<
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    .unwrap_or_default();
+                                stack.push((comp_snapshot(&params), auto_eq,
+                                            params.output_gain.value()));
+                                if stack.len() > 20 { stack.remove(0); }
+                                ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                            }
                             ctx.data_mut(|d| {
-                                d.insert_temp(egui::Id::new("mr_wizard_mode"),
-                                              "mb".to_string());
-                                d.insert_temp(egui::Id::new("mr_advisor_open"), false);
-                                d.insert_temp(egui::Id::new("mr_manual_open"), false);
-                                d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
+                                let on = !learning;
+                                d.insert_temp(learn_id, on);
+                                if on {
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_learn_mb_start"),
+                                        ctx.input(|i| i.time));
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_learn_mb_stable"), 0u8);
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_done_mb"), false);
+                                }
                             });
                         }
                         {
@@ -2788,12 +2510,32 @@ pub fn create(
                         if engaged_button(ui,
                             if learning { "Auto suggest learning…" } else { "Auto suggest" },
                             learning).clicked() {
+                            // Direct learn (wizards removed —
+                            // they crashed Shawn's DAW): press ->
+                            // progress bar + live adjustment ->
+                            // settle/lock. Undo snapshot first.
+                            {
+                                let undo_id = egui::Id::new("mr_undo_stack");
+                                let mut stack = ctx.data(|d| d.get_temp::<
+                                    Vec<(Vec<f32>, [f32; EQ_BANDS], f32)>>(undo_id))
+                                    .unwrap_or_default();
+                                stack.push((comp_snapshot(&params), auto_eq,
+                                            params.output_gain.value()));
+                                if stack.len() > 20 { stack.remove(0); }
+                                ctx.data_mut(|d| d.insert_temp(undo_id, stack));
+                            }
                             ctx.data_mut(|d| {
-                                d.insert_temp(egui::Id::new("mr_wizard_mode"),
-                                              "glue".to_string());
-                                d.insert_temp(egui::Id::new("mr_advisor_open"), false);
-                                d.insert_temp(egui::Id::new("mr_manual_open"), false);
-                                d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
+                                let on = !learning;
+                                d.insert_temp(learn_id, on);
+                                if on {
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_learn_glue_start"),
+                                        ctx.input(|i| i.time));
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_learn_glue_stable"), 0u8);
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_done_glue"), false);
+                                }
                             });
                         }
                         {
@@ -3028,7 +2770,7 @@ pub fn create(
                         // Guardrail warnings (hard to make it sound bad):
                         let mut warn = String::new();
                         if input_peak_db > -1.0 {
-                            warn = format!("⚠ Input is hot: peaks at {input_peak_db:.1} dB — turn down the mix bus ~{:.0} dB or use Trim input (wizard).",
+                            warn = format!("⚠ Input is hot: peaks at {input_peak_db:.1} dB — turn down the mix bus ~{:.0} dB or use Trim in the bridge.",
                                 (input_peak_db + 6.0).max(1.0));
                         } else if input_rms_db > -12.0 && input_rms_db < 0.0 {
                             warn = format!("⚠ Input loudness high (RMS {input_rms_db:.1} dB) — little headroom; consider trimming the mix bus.");

@@ -44,7 +44,7 @@ first run ("More info" -> "Run anyway").
 
 Patch (2026-12-16, seventh in-place patch): learning progress bars
 by the AUTO switch, Auto Loudness switch, section Auto suggest
-buttons, and in the wizards — fill as analysis settles, green
+buttons — fill as analysis settles, green
 DONE / LOCKED at 100%. Redundant EQ fader row removed (parametric
 nodes carry the gains); the EQ graph is much larger, with band-gain
 readouts beside the Amount knob. Live INPUT LEVEL
