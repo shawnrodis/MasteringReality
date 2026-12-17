@@ -23,6 +23,8 @@ pub struct Shared {
     pub momentary: f32,
     pub short_term: f32,
     pub integrated: f32,
+    /// Last-10s loudness (post-chain), for auto-loudness trim.
+    pub recent_lufs: f32,
     pub true_peak: f32,
     pub limiter_gr: f32,
     pub bus_gr: f32,
@@ -49,6 +51,7 @@ impl Default for Shared {
         // Silence reads -70 (empty meters, "--" readouts), never 0.0.
         Self {
             momentary: -70.0, short_term: -70.0, integrated: -70.0,
+            recent_lufs: -70.0,
             true_peak: -70.0, limiter_gr: 0.0, bus_gr: 0.0,
             mb_gr: [0.0; 4], input_curve: [0.0; EQ_BANDS],
             live_spectrum: [-70.0; 64],
@@ -95,6 +98,11 @@ pub struct MasteringParams {
     #[id = "mb3_ratio"] pub mb3_ratio: FloatParam,
     #[id = "mb4_thr"] pub mb4_thr: FloatParam,
     #[id = "mb4_ratio"] pub mb4_ratio: FloatParam,
+    #[id = "mb1_makeup"] pub mb1_makeup: FloatParam,
+    #[id = "mb2_makeup"] pub mb2_makeup: FloatParam,
+    #[id = "mb3_makeup"] pub mb3_makeup: FloatParam,
+    #[id = "mb4_makeup"] pub mb4_makeup: FloatParam,
+    #[id = "bus_makeup"] pub bus_makeup: FloatParam,
     #[id = "bus_on"] pub bus_on: BoolParam,
     #[id = "bus_thr"] pub bus_thr: FloatParam,
     #[id = "bus_ratio"] pub bus_ratio: FloatParam,
@@ -158,6 +166,11 @@ impl Default for MasteringParams {
             mb3_ratio: FloatParam::new("High-mid ratio", 2.0, FloatRange::Linear { min: 1.0, max: 10.0 }),
             mb4_thr: db_param("High thr", -18.0, -48.0, 0.0),
             mb4_ratio: FloatParam::new("High ratio", 2.0, FloatRange::Linear { min: 1.0, max: 10.0 }),
+            mb1_makeup: db_param("Low makeup", 0.0, 0.0, 12.0),
+            mb2_makeup: db_param("Low-mid makeup", 0.0, 0.0, 12.0),
+            mb3_makeup: db_param("High-mid makeup", 0.0, 0.0, 12.0),
+            mb4_makeup: db_param("High makeup", 0.0, 0.0, 12.0),
+            bus_makeup: db_param("Glue makeup", 0.0, 0.0, 12.0),
             bus_on: BoolParam::new("Glue on", true),
             bus_thr: db_param("Glue thr", -16.0, -48.0, 0.0),
             bus_ratio: FloatParam::new("Glue ratio", 2.0, FloatRange::Linear { min: 1.0, max: 10.0 }),
@@ -184,6 +197,10 @@ impl MasteringParams {
     pub fn eq_gains(&self) -> [f32; EQ_BANDS] {
         [self.eq1.value(), self.eq2.value(), self.eq3.value(), self.eq4.value(),
          self.eq5.value(), self.eq6.value(), self.eq7.value(), self.eq8.value()]
+    }
+    pub fn mb_makeup(&self) -> [f32; 4] {
+        [self.mb1_makeup.value(), self.mb2_makeup.value(),
+         self.mb3_makeup.value(), self.mb4_makeup.value()]
     }
     pub fn mb_params(&self) -> [(f32, f32); 4] {
         [(self.mb1_thr.value(), self.mb1_ratio.value()),
@@ -376,6 +393,7 @@ impl Plugin for MasteringReality {
 
         let out_gain = 10f32.powf(p.output_gain.value() / 20.0);
         let mb = p.mb_params();
+        let mb_makeup = p.mb_makeup();
         for mut frame in buffer.iter_samples() {
             let mut x = [*frame.get_mut(0).unwrap(), *frame.get_mut(1).unwrap()];
             // Analyze the input as it plays through.
@@ -405,6 +423,7 @@ impl Plugin for MasteringReality {
                     let g = self.mb_comp[band].gain(
                         self.sr, det, mb[band].0, mb[band].1,
                         MB_ATTACK[band], MB_RELEASE[band]);
+                    let g = g * 10f32.powf(mb_makeup[band] / 20.0);
                     sum[0] += b[0] * g;
                     sum[1] += b[1] * g;
                 }
@@ -415,6 +434,7 @@ impl Plugin for MasteringReality {
                 let g = self.bus_comp.gain(
                     self.sr, det, p.bus_thr.value(), p.bus_ratio.value(),
                     p.bus_attack.value(), p.bus_release.value());
+                let g = g * 10f32.powf(p.bus_makeup.value() / 20.0);
                 x[0] *= g; x[1] *= g;
             }
             let drive = p.clip_drive.value();
@@ -440,6 +460,7 @@ impl Plugin for MasteringReality {
             s.momentary = self.loudness.momentary;
             s.short_term = self.loudness.short_term;
             s.integrated = self.loudness.integrated;
+            s.recent_lufs = self.loudness.recent_lufs;
             s.true_peak = self.loudness.true_peak_db;
             s.limiter_gr = self.limiter.gr_db;
             s.bus_gr = self.bus_comp.gr_db;

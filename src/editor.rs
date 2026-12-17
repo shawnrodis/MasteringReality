@@ -639,7 +639,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in the header ON: it matches the EQ to the reference and dials multiband + glue (toward the reference dynamics when one is loaded), and keeps refining smoothly while it stays on. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: output gain is maintained to hit your LUFS target (-14 default for Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP. Touching Output gain switches it off.\n7. A/B against the reference (level-matched) to check your work."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in the header ON: it matches the EQ to the reference and dials multiband + glue (toward the reference dynamics when one is loaded), and keeps refining smoothly while it stays on. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: output gain is maintained to hit your LUFS target (-14 default for Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP. Touching Output gain switches it off.\n7. A/B against the reference (level-matched) to check your work."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -700,6 +700,9 @@ fn float_params(params: &MasteringParams) -> Vec<(&'static str, &FloatParam)> {
         ("mb2_thr", &params.mb2_thr), ("mb2_ratio", &params.mb2_ratio),
         ("mb3_thr", &params.mb3_thr), ("mb3_ratio", &params.mb3_ratio),
         ("mb4_thr", &params.mb4_thr), ("mb4_ratio", &params.mb4_ratio),
+        ("mb1_makeup", &params.mb1_makeup), ("mb2_makeup", &params.mb2_makeup),
+        ("mb3_makeup", &params.mb3_makeup), ("mb4_makeup", &params.mb4_makeup),
+        ("bus_makeup", &params.bus_makeup),
         ("bus_thr", &params.bus_thr), ("bus_ratio", &params.bus_ratio),
         ("bus_attack", &params.bus_attack), ("bus_release", &params.bus_release),
         ("clip_drive", &params.clip_drive), ("ceiling", &params.ceiling),
@@ -822,11 +825,11 @@ pub fn create(
                  s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs, r.band_dynamics, r.true_peak_db)),
                  s.input_band_dynamics,
                  s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone,
-                 s.live_spectrum)
+                 s.live_spectrum, s.recent_lufs)
             };
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
-                 update_status, standalone, live_spectrum) = snap;
+                 update_status, standalone, live_spectrum, recent_lufs) = snap;
 
             // ---- AUTO engine (one switch, Shawn 2026-12-16) ----
             // AUTO on: reference EQ match (if loaded+analyzed) +
@@ -855,13 +858,16 @@ pub fn create(
                 let track_id = egui::Id::new("mr_auto_tracked");
                 let mut tracked = ctx.data(|d| d.get_temp::<Vec<f32>>(track_id))
                     .unwrap_or_default();
-                let comp_params: [&FloatParam; 10] = [
+                let comp_params: [&FloatParam; 15] = [
                     &params.mb1_thr, &params.mb1_ratio,
                     &params.mb2_thr, &params.mb2_ratio,
                     &params.mb3_thr, &params.mb3_ratio,
                     &params.mb4_thr, &params.mb4_ratio,
-                    &params.bus_thr, &params.bus_ratio];
-                if auto_on && tracked.len() == 10
+                    &params.bus_thr, &params.bus_ratio,
+                    &params.mb1_makeup, &params.mb2_makeup,
+                    &params.mb3_makeup, &params.mb4_makeup,
+                    &params.bus_makeup];
+                if auto_on && tracked.len() == 15
                     && comp_params.iter().zip(&tracked)
                         .any(|(p, t)| (p.value() - t).abs() > 0.08) {
                     setter.begin_set_parameter(&params.auto_on);
@@ -896,7 +902,7 @@ pub fn create(
                                      (input_curve[2], input_curve[3]),
                                      (input_curve[4], input_curve[5]),
                                      (input_curve[6], input_curve[7])];
-                        let mut targets = [0.0f32; 10];
+                        let mut targets = [0.0f32; 15];
                         for band in 0..4 {
                             let mut stats = BandStats::default();
                             if analyzed && input_dyn[band].0 > -69.0 {
@@ -913,19 +919,30 @@ pub fn create(
                             };
                             targets[band * 2] = thr;
                             targets[band * 2 + 1] = ratio;
+                            // Makeup ≈ expected average GR so
+                            // perceived volume is preserved.
+                            let peak = if analyzed && input_dyn[band].1 > -69.0 {
+                                input_dyn[band].1
+                            } else { stats.peak_db };
+                            targets[10 + band] = ((peak - thr).max(0.0)
+                                * (1.0 - 1.0 / ratio.max(1.0)) * 0.5)
+                                .clamp(0.0, 3.0);
                         }
                         let (gthr, gratio) = match &reference {
                             Some((_, _, ref_lufs, _, ref_peak))
                                 if integrated > -60.0 => {
                                 let diff = ((true_peak - integrated)
                                     - (ref_peak - ref_lufs)).clamp(-8.0, 8.0);
-                                (((integrated + 2.0) - diff * 0.4).clamp(-40.0, -6.0),
-                                 (2.0 + diff * 0.12).clamp(1.2, 4.5))
+                                (((integrated + 3.0) - diff * 0.25).clamp(-40.0, -6.0),
+                                 (1.8 + diff * 0.07).clamp(1.2, 2.5))
                             }
-                            _ => ((integrated + 2.0).clamp(-40.0, -6.0), 2.0),
+                            _ => ((integrated + 3.0).clamp(-40.0, -6.0), 1.8),
                         };
                         targets[8] = gthr;
                         targets[9] = gratio;
+                        targets[14] = ((integrated + 6.0 - gthr).max(0.0)
+                            * (1.0 - 1.0 / gratio.max(1.0)) * 0.4)
+                            .clamp(0.0, 2.5);
                         let lerp = if first { 0.6 } else { 0.25 };
                         tracked = comp_params.iter().zip(&targets)
                             .map(|(p, t)| {
@@ -970,10 +987,10 @@ pub fn create(
                 let mut loud_base = ctx.data(|d|
                     d.get_temp::<(f32, f32)>(base_id));
                 if loud_on {
-                    if let Some((base_gain, _)) = loud_base {
-                        let expected = crate::loudness::auto_loudness_gain(
-                            base_gain, loud_base.unwrap().1,
-                            params.target_lufs.value());
+                    if loud_base.is_some() {
+                        let expected = ctx.data(|d| d.get_temp::<f32>(
+                            egui::Id::new("mr_loud_expected")))
+                            .unwrap_or_else(|| params.output_gain.value());
                         if (params.output_gain.value() - expected).abs() > 0.08
                             && ctx.data(|d| d.get_temp::<bool>(
                                 egui::Id::new("mr_loud_applied")))
@@ -994,6 +1011,8 @@ pub fn create(
                             // clear base so we re-snapshot fresh.
                             loud_base = None;
                             ctx.data_mut(|d| d.insert_temp(
+                                egui::Id::new("mr_loud_trim"), 0.0f32));
+                            ctx.data_mut(|d| d.insert_temp(
                                 egui::Id::new("mr_loud_applied"), false));
                         } else {
                             if loud_base.is_none() {
@@ -1001,9 +1020,36 @@ pub fn create(
                                                   integrated));
                             }
                             let (base_gain, base_int) = loud_base.unwrap();
-                            let desired = crate::loudness::auto_loudness_gain(
+                            // Slow trim on recent (10 s, post-chain)
+                            // loudness so losses from compression
+                            // applied after the snapshot are brought
+                            // back up to target (Shawn: "auto
+                            // loudness should really bring it back
+                            // up"). Bounded steps, deadband, both
+                            // directions; measurement is after
+                            // multiband/glue/clip/gain/limiter.
+                            let trim_id = egui::Id::new("mr_loud_trim");
+                            let mut trim = ctx.data(|d|
+                                d.get_temp::<f32>(trim_id)).unwrap_or(0.0);
+                            let ltick_id = egui::Id::new("mr_loud_trim_tick");
+                            let last_trim = ctx.data(|d|
+                                d.get_temp::<f64>(ltick_id)).unwrap_or(0.0);
+                            if recent_lufs > -60.0 && now - last_trim >= 2.0 {
+                                ctx.data_mut(|d| d.insert_temp(ltick_id, now));
+                                let err = params.target_lufs.value() - recent_lufs;
+                                if err.abs() > 0.4 {
+                                    trim = (trim + (err * 0.25).clamp(-0.4, 0.4))
+                                        .clamp(-8.0, 8.0);
+                                    ctx.data_mut(|d|
+                                        d.insert_temp(trim_id, trim));
+                                }
+                            }
+                            let desired = (crate::loudness::auto_loudness_gain(
                                 base_gain, base_int,
-                                params.target_lufs.value());
+                                params.target_lufs.value()) + trim)
+                                .clamp(-24.0, 24.0);
+                            ctx.data_mut(|d| d.insert_temp(
+                                egui::Id::new("mr_loud_expected"), desired));
                             if (params.output_gain.value() - desired).abs() > 0.01 {
                                 setter.begin_set_parameter(&params.output_gain);
                                 setter.set_parameter(&params.output_gain, desired);
@@ -1015,8 +1061,10 @@ pub fn create(
                     }
                 } else {
                     loud_base = None;
-                    ctx.data_mut(|d| d.insert_temp(
-                        egui::Id::new("mr_loud_applied"), false));
+                    ctx.data_mut(|d| {
+                        d.insert_temp(egui::Id::new("mr_loud_applied"), false);
+                        d.insert_temp(egui::Id::new("mr_loud_trim"), 0.0f32);
+                    });
                 }
                 ctx.data_mut(|d| match loud_base {
                     Some(v) => d.insert_temp(base_id, v),
@@ -1504,11 +1552,15 @@ pub fn create(
                             cell(ui, 100.0, 240.0, |ui| {
                                 ui.label(egui::RichText::new(labels[band])
                                     .color(STAR).strong().size(11.0));
-                                knob(ui, setter, thr_params[band], "Threshold", 58.0);
-                                knob(ui, setter, ratio_params[band], "Ratio", 58.0);
+                                knob(ui, setter, thr_params[band], "Threshold", 50.0);
+                                knob(ui, setter, ratio_params[band], "Ratio", 50.0);
                                 gr_meter(ui, mb_gr[band], 76.0);
                                 ui.label(egui::RichText::new(
                                     format!("GR {:.1} dB", mb_gr[band]))
+                                    .color(MUTED).size(9.5).monospace());
+                                ui.label(egui::RichText::new(
+                                    format!("Makeup +{:.1}",
+                                        params.mb_makeup()[band]))
                                     .color(MUTED).size(9.5).monospace());
                             });
                         }

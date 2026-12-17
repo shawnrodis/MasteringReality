@@ -16,6 +16,7 @@ pub struct Loudness {
     pub momentary: f32,
     pub short_term: f32,
     pub integrated: f32,
+    pub recent_lufs: f32,
     pub true_peak_db: f32,
     prev: [f32; 2],
 }
@@ -28,6 +29,7 @@ impl Loudness {
             hp: [Biquad::new(), Biquad::new()],
             blocks: Vec::new(), block_sum: 0.0, block_count: 0, block_len: 4800,
             momentary: -70.0, short_term: -70.0, integrated: -70.0,
+            recent_lufs: -70.0,
             true_peak_db: -70.0, prev: [0.0; 2],
         }
     }
@@ -45,6 +47,7 @@ impl Loudness {
         self.block_sum = 0.0; self.block_count = 0;
         self.momentary = -70.0; self.short_term = -70.0;
         self.integrated = -70.0; self.true_peak_db = -70.0;
+        self.recent_lufs = -70.0;
         for b in &mut self.shelf { b.reset(); }
         for b in &mut self.hp { b.reset(); }
     }
@@ -85,6 +88,7 @@ impl Loudness {
         };
         self.momentary = Self::lufs_of(avg(4));      // 400 ms
         self.short_term = Self::lufs_of(avg(30));    // 3 s
+        self.recent_lufs = Self::lufs_of(avg(100));  // 10 s
         // Gated integrated: absolute gate -70, relative gate -10 LU.
         let abs: Vec<f64> = self.blocks.iter().cloned()
             .filter(|b| Self::lufs_of(*b) > -70.0).collect();

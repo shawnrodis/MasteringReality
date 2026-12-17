@@ -271,9 +271,13 @@ impl BandStats {
 /// Suggest (threshold, ratio, attack_ms, release_ms) per band from stats.
 /// Aims for gentle glue: threshold a bit above RMS, ratio by crest factor.
 pub fn suggest_comp(stats: &BandStats, band: usize) -> (f32, f32, f32, f32) {
+    // Gentle (Shawn: auto "cuts down on perceived volume a lot"):
+    // threshold midway between RMS and peak, low ratios — target
+    // ~1-3 dB GR on peaks, control/glue not volume loss. Makeup
+    // gain (editor) compensates the average GR.
     let crest = (stats.peak_db - stats.rms_db).clamp(3.0, 24.0);
-    let threshold = (stats.rms_db + 2.0).clamp(-40.0, -3.0);
-    let ratio = (1.5 + crest / 12.0).clamp(1.5, 4.0);
+    let threshold = (stats.rms_db + crest * 0.55).clamp(-40.0, -3.0);
+    let ratio = (1.3 + crest / 20.0).clamp(1.3, 2.5);
     let (attack, release) = match band {
         0 => (30.0, 250.0),   // low: slow, don't distort
         1 => (15.0, 180.0),
@@ -294,7 +298,7 @@ pub fn suggest_comp_ref(user: &BandStats, reference: (f32, f32), band: usize)
     let ref_crest = reference.1 - reference.0;
     let diff = (user_crest - ref_crest).clamp(-8.0, 8.0);
     // User more dynamic than reference -> compress a bit more, and vice versa.
-    let thr = (thr - diff * 0.4).clamp(-40.0, -3.0);
-    let ratio = (ratio + diff * 0.12).clamp(1.2, 4.5);
+    let thr = (thr - diff * 0.25).clamp(-40.0, -3.0);
+    let ratio = (ratio + diff * 0.07).clamp(1.2, 2.5);
     (thr, ratio, attack, release)
 }
