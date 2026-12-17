@@ -264,10 +264,25 @@ fn big_switch(ui: &mut egui::Ui, label: &str, on: bool, width: f32) -> bool {
         egui::Rect::from_min_max(
             egui::pos2(lever.right(), rect.top()), rect.right_bottom())
     };
-    painter.text(text_rect.center(), egui::Align2::CENTER_CENTER,
-        format!("{label} {}", if on { "ON" } else { "OFF" }),
-        egui::FontId::proportional(13.0),
-        if on { egui::Color32::from_rgb(8, 16, 28) } else { STAR });
+    // Label + state must FIT the exposed track (Shawn: "look at
+    // the button, sheesh" — "Auto loudness OFF" overflowed its
+    // ~101px side and overlapped the lever). Two lines when the
+    // label is long: name on top, ON/OFF below, both centered in
+    // the exposed rect with padding; short labels stay one line.
+    let exposed_w = text_rect.width() - 10.0;
+    let one_line = format!("{label} {}", if on { "ON" } else { "OFF" });
+    let color = if on { egui::Color32::from_rgb(8, 16, 28) } else { STAR };
+    if one_line.len() as f32 * 7.2 <= exposed_w {
+        painter.text(text_rect.center(), egui::Align2::CENTER_CENTER,
+            one_line, egui::FontId::proportional(13.0), color);
+    } else {
+        painter.text(egui::pos2(text_rect.center().x, text_rect.center().y - 8.0),
+            egui::Align2::CENTER_CENTER, label,
+            egui::FontId::proportional(11.0), color);
+        painter.text(egui::pos2(text_rect.center().x, text_rect.center().y + 8.0),
+            egui::Align2::CENTER_CENTER, if on { "ON" } else { "OFF" },
+            egui::FontId::proportional(12.0), color);
+    }
     response.clicked()
 }
 
@@ -639,7 +654,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in the header ON: it matches the EQ to the reference and dials multiband + glue (toward the reference dynamics when one is loaded), and keeps refining smoothly while it stays on. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: output gain is maintained to hit your LUFS target (-14 default for Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP. Touching Output gain switches it off.\n7. A/B against the reference (level-matched) to check your work."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in the header ON: it matches the EQ to the reference and dials multiband + glue (toward the reference dynamics when one is loaded), and keeps refining smoothly while it stays on. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: output gain eases itself to hold your LUFS target (-14 default for Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP. It stays on across preset loads until you switch it off; grabbing Output gain yourself switches it off. Same for AUTO: loading a preset keeps it on and it re-dials from the preset.\n7. A/B against the reference (level-matched) to check your work."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -723,6 +738,15 @@ fn bool_params(params: &MasteringParams) -> Vec<(&'static str, &BoolParam)> {
 }
 
 fn apply_preset(setter: &ParamSetter, params: &MasteringParams, preset: &crate::presets::Preset) {
+    // AUTO and Auto loudness are session switches, not preset
+    // content (Shawn: "auto loudness should just remain on if I
+    // want to hit those LUFS targets"): loading a preset must NOT
+    // switch them off. AUTO stays on and re-dials from the preset;
+    // auto loudness stays engaged holding target, so its output
+    // gain is preserved too. Only manual knob touches disengage.
+    let keep_auto = params.auto_on.value();
+    let keep_loud = params.auto_loudness_on.value();
+    let keep_gain = params.output_gain.value();
     // Reset to defaults first so unspecified values don't leak across.
     for (_, param) in float_params(params) {
         setter.begin_set_parameter(param);
@@ -742,11 +766,26 @@ fn apply_preset(setter: &ParamSetter, params: &MasteringParams, preset: &crate::
         }
     }
     for (id, param) in bool_params(params) {
+        // Switch state in a saved preset never overrides the
+        // switches as Shawn currently has them.
+        if matches!(id, "auto_on" | "auto_loudness_on") { continue; }
         if let Some(v) = preset.bools.get(id) {
             setter.begin_set_parameter(param);
             setter.set_parameter(param, *v);
             setter.end_set_parameter(param);
         }
+    }
+    // Restore session switches (and loudness-owned gain).
+    setter.begin_set_parameter(&params.auto_on);
+    setter.set_parameter(&params.auto_on, keep_auto);
+    setter.end_set_parameter(&params.auto_on);
+    setter.begin_set_parameter(&params.auto_loudness_on);
+    setter.set_parameter(&params.auto_loudness_on, keep_loud);
+    setter.end_set_parameter(&params.auto_loudness_on);
+    if keep_loud {
+        setter.begin_set_parameter(&params.output_gain);
+        setter.set_parameter(&params.output_gain, keep_gain);
+        setter.end_set_parameter(&params.output_gain);
     }
 }
 
@@ -867,13 +906,30 @@ pub fn create(
                     &params.mb1_makeup, &params.mb2_makeup,
                     &params.mb3_makeup, &params.mb4_makeup,
                     &params.bus_makeup];
-                if auto_on && tracked.len() == 15
+                // Manual-touch detection must ignore AUTO's own
+                // changes: the host applies parameter sets with
+                // lag, so value() can read stale right after a
+                // tick (same false-trigger class as auto loudness
+                // turning itself off). Grace period after each
+                // tick, wider tolerance, sustained mismatch.
+                let auto_last_tick = ctx.data(|d| d.get_temp::<f64>(
+                    egui::Id::new("mr_auto_tick"))).unwrap_or(0.0);
+                let auto_hits_id = egui::Id::new("mr_auto_manual_hits");
+                let mut auto_hits = ctx.data(|d|
+                    d.get_temp::<u8>(auto_hits_id)).unwrap_or(0);
+                let auto_mismatch = auto_on && tracked.len() == 15
+                    && now - auto_last_tick > 1.2
                     && comp_params.iter().zip(&tracked)
-                        .any(|(p, t)| (p.value() - t).abs() > 0.08) {
+                        .any(|(p, t)| (p.value() - t).abs() > 0.15);
+                if auto_mismatch { auto_hits = auto_hits.saturating_add(1); }
+                else { auto_hits = 0; }
+                ctx.data_mut(|d| d.insert_temp(auto_hits_id, auto_hits));
+                if auto_mismatch && auto_hits >= 3 {
                     setter.begin_set_parameter(&params.auto_on);
                     setter.set_parameter(&params.auto_on, false);
                     setter.end_set_parameter(&params.auto_on);
                     tracked.clear();
+                    ctx.data_mut(|d| d.insert_temp(auto_hits_id, 0u8));
                     if let Ok(mut s) = shared.lock() {
                         s.status = "AUTO off — manual control. Settings stay where they are.".into();
                     }
@@ -972,104 +1028,42 @@ pub fn create(
                     d.insert_temp(track_id, tracked);
                 });
 
-                // Auto loudness toggle: ABSOLUTE gain from a snapshot
-                // base (Shawn bug: old button "only gets louder" —
-                // it stacked (target-integrated) on current gain
-                // every press, and integrated is a whole-song
-                // average measured after the gain, so it barely
-                // moves and the error never closes). Snapshot
-                // (base_gain, base_integrated) on enable; output
-                // gain is always base_gain + (target - base_int),
-                // up OR down, idempotent. Target change re-derives
-                // from the same base. Rebase after Reset meters.
-                let loud_on = params.auto_loudness_on.value();
-                let base_id = egui::Id::new("mr_loud_base");
-                let mut loud_base = ctx.data(|d|
-                    d.get_temp::<(f32, f32)>(base_id));
-                if loud_on {
-                    if loud_base.is_some() {
-                        let expected = ctx.data(|d| d.get_temp::<f32>(
-                            egui::Id::new("mr_loud_expected")))
-                            .unwrap_or_else(|| params.output_gain.value());
-                        if (params.output_gain.value() - expected).abs() > 0.08
-                            && ctx.data(|d| d.get_temp::<bool>(
-                                egui::Id::new("mr_loud_applied")))
-                                .unwrap_or(false) {
-                            // Manual Output gain touch: disengage.
-                            setter.begin_set_parameter(&params.auto_loudness_on);
-                            setter.set_parameter(&params.auto_loudness_on, false);
-                            setter.end_set_parameter(&params.auto_loudness_on);
-                            loud_base = None;
-                            if let Ok(mut s) = shared.lock() {
-                                s.status = "Auto loudness off — output gain is manual.".into();
-                            }
+                // Auto loudness: slow integral controller with
+                // memory (loudness::LoudnessController). Shawn bug
+                // x3: gain climbed every press and it "turned
+                // itself off" — the old snapshot base cleared on
+                // disengage and re-added (target - lagging
+                // integrated) each engagement, and the manual-touch
+                // detector (0.08 tolerance, no grace) read the
+                // host's lagged echo of our own gain set as a
+                // manual touch. Controller state now PERSISTS
+                // across toggle cycles and preset loads; engaging
+                // at target changes nothing; steps are bounded,
+                // rate-limited, and require fresh measurement.
+                // Stays engaged holding target until Shawn turns
+                // it off or genuinely grabs Output gain.
+                let loud_id = egui::Id::new("mr_loud_ctl");
+                let mut loud_ctl = ctx.data(|d|
+                    d.get_temp::<crate::loudness::LoudnessController>(loud_id))
+                    .unwrap_or_default();
+                if params.auto_loudness_on.value() {
+                    if loud_ctl.manual_touch(now, params.output_gain.value()) {
+                        setter.begin_set_parameter(&params.auto_loudness_on);
+                        setter.set_parameter(&params.auto_loudness_on, false);
+                        setter.end_set_parameter(&params.auto_loudness_on);
+                        if let Ok(mut s) = shared.lock() {
+                            s.status = "Auto loudness off — output gain is manual.".into();
                         }
+                    } else if let Some(g) = loud_ctl.step(
+                        now, recent_lufs, short_term,
+                        params.target_lufs.value(),
+                        params.output_gain.value()) {
+                        setter.begin_set_parameter(&params.output_gain);
+                        setter.set_parameter(&params.output_gain, g);
+                        setter.end_set_parameter(&params.output_gain);
                     }
-                    if params.auto_loudness_on.value() {
-                        if integrated <= -60.0 {
-                            // No measurement yet (or meters reset):
-                            // clear base so we re-snapshot fresh.
-                            loud_base = None;
-                            ctx.data_mut(|d| d.insert_temp(
-                                egui::Id::new("mr_loud_trim"), 0.0f32));
-                            ctx.data_mut(|d| d.insert_temp(
-                                egui::Id::new("mr_loud_applied"), false));
-                        } else {
-                            if loud_base.is_none() {
-                                loud_base = Some((params.output_gain.value(),
-                                                  integrated));
-                            }
-                            let (base_gain, base_int) = loud_base.unwrap();
-                            // Slow trim on recent (10 s, post-chain)
-                            // loudness so losses from compression
-                            // applied after the snapshot are brought
-                            // back up to target (Shawn: "auto
-                            // loudness should really bring it back
-                            // up"). Bounded steps, deadband, both
-                            // directions; measurement is after
-                            // multiband/glue/clip/gain/limiter.
-                            let trim_id = egui::Id::new("mr_loud_trim");
-                            let mut trim = ctx.data(|d|
-                                d.get_temp::<f32>(trim_id)).unwrap_or(0.0);
-                            let ltick_id = egui::Id::new("mr_loud_trim_tick");
-                            let last_trim = ctx.data(|d|
-                                d.get_temp::<f64>(ltick_id)).unwrap_or(0.0);
-                            if recent_lufs > -60.0 && now - last_trim >= 2.0 {
-                                ctx.data_mut(|d| d.insert_temp(ltick_id, now));
-                                let err = params.target_lufs.value() - recent_lufs;
-                                if err.abs() > 0.4 {
-                                    trim = (trim + (err * 0.25).clamp(-0.4, 0.4))
-                                        .clamp(-8.0, 8.0);
-                                    ctx.data_mut(|d|
-                                        d.insert_temp(trim_id, trim));
-                                }
-                            }
-                            let desired = (crate::loudness::auto_loudness_gain(
-                                base_gain, base_int,
-                                params.target_lufs.value()) + trim)
-                                .clamp(-24.0, 24.0);
-                            ctx.data_mut(|d| d.insert_temp(
-                                egui::Id::new("mr_loud_expected"), desired));
-                            if (params.output_gain.value() - desired).abs() > 0.01 {
-                                setter.begin_set_parameter(&params.output_gain);
-                                setter.set_parameter(&params.output_gain, desired);
-                                setter.end_set_parameter(&params.output_gain);
-                            }
-                            ctx.data_mut(|d| d.insert_temp(
-                                egui::Id::new("mr_loud_applied"), true));
-                        }
-                    }
-                } else {
-                    loud_base = None;
-                    ctx.data_mut(|d| {
-                        d.insert_temp(egui::Id::new("mr_loud_applied"), false);
-                        d.insert_temp(egui::Id::new("mr_loud_trim"), 0.0f32);
-                    });
                 }
-                ctx.data_mut(|d| match loud_base {
-                    Some(v) => d.insert_temp(base_id, v),
-                    None => d.remove::<(f32, f32)>(base_id),
-                });
+                ctx.data_mut(|d| d.insert_temp(loud_id, loud_ctl));
             }
 
             // Auto-scale: zoom so the 1380x900 design always fits the
@@ -1164,6 +1158,22 @@ pub fn create(
                             mark_flash(ctx, "mr_preset_prev_flash");
                             let next = (idx + all_presets.len() - 1) % all_presets.len();
                             apply_preset(setter, &params, &all_presets[next].clone());
+                            // Preset load is not a manual touch:
+                            // AUTO re-dials from the preset,
+                            // loudness controller adopts the gain.
+                            ctx.data_mut(|d| {
+                                d.insert_temp(egui::Id::new("mr_auto_tracked"),
+                                              Vec::<f32>::new());
+                                d.insert_temp(egui::Id::new("mr_auto_prev"), false);
+                                d.insert_temp(egui::Id::new("mr_auto_manual_hits"), 0u8);
+                            });
+                            if let Some(mut ctl) = ctx.data(|d| d.get_temp::<
+                                crate::loudness::LoudnessController>(
+                                egui::Id::new("mr_loud_ctl"))) {
+                                ctl.adopt(params.output_gain.value());
+                                ctx.data_mut(|d| d.insert_temp(
+                                    egui::Id::new("mr_loud_ctl"), ctl));
+                            }
                             current = all_presets[next].name.clone();
                         }
                         egui::ComboBox::from_id_salt("mr_preset_combo")
@@ -1180,6 +1190,22 @@ pub fn create(
                                     if ui.selectable_label(preset.name == current,
                                             &preset.name).clicked() {
                                         apply_preset(setter, &params, &preset);
+                            // Preset load is not a manual touch:
+                            // AUTO re-dials from the preset,
+                            // loudness controller adopts the gain.
+                            ctx.data_mut(|d| {
+                                d.insert_temp(egui::Id::new("mr_auto_tracked"),
+                                              Vec::<f32>::new());
+                                d.insert_temp(egui::Id::new("mr_auto_prev"), false);
+                                d.insert_temp(egui::Id::new("mr_auto_manual_hits"), 0u8);
+                            });
+                            if let Some(mut ctl) = ctx.data(|d| d.get_temp::<
+                                crate::loudness::LoudnessController>(
+                                egui::Id::new("mr_loud_ctl"))) {
+                                ctl.adopt(params.output_gain.value());
+                                ctx.data_mut(|d| d.insert_temp(
+                                    egui::Id::new("mr_loud_ctl"), ctl));
+                            }
                                         current = preset.name.clone();
                                     }
                                 }
@@ -1190,6 +1216,22 @@ pub fn create(
                             mark_flash(ctx, "mr_preset_next_flash");
                             let next = (idx + 1) % all_presets.len();
                             apply_preset(setter, &params, &all_presets[next].clone());
+                            // Preset load is not a manual touch:
+                            // AUTO re-dials from the preset,
+                            // loudness controller adopts the gain.
+                            ctx.data_mut(|d| {
+                                d.insert_temp(egui::Id::new("mr_auto_tracked"),
+                                              Vec::<f32>::new());
+                                d.insert_temp(egui::Id::new("mr_auto_prev"), false);
+                                d.insert_temp(egui::Id::new("mr_auto_manual_hits"), 0u8);
+                            });
+                            if let Some(mut ctl) = ctx.data(|d| d.get_temp::<
+                                crate::loudness::LoudnessController>(
+                                egui::Id::new("mr_loud_ctl"))) {
+                                ctl.adopt(params.output_gain.value());
+                                ctx.data_mut(|d| d.insert_temp(
+                                    egui::Id::new("mr_loud_ctl"), ctl));
+                            }
                             current = all_presets[next].name.clone();
                         }
                         if engaged_button(ui, "Save preset…",

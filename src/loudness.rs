@@ -102,29 +102,203 @@ impl Loudness {
     }
 }
 
-/// Absolute output gain for auto loudness: derived from the
-/// snapshot base (gain at snapshot, integrated at snapshot), never
-/// accumulated. Idempotent and bidirectional (turns down too).
-pub fn auto_loudness_gain(base_gain: f32, base_integrated: f32,
-                          target: f32) -> f32 {
-    (base_gain + (target - base_integrated)).clamp(-24.0, 24.0)
+/// Auto-loudness controller with memory (Shawn bug, reported three
+/// times: "gain still keeps going up every time I press auto
+/// loudness" + "seems to turn itself off and then turning it back
+/// on makes the gain go up").
+///
+/// Why the previous snapshot formula stacked: the snapshot base was
+/// cleared on disengage, and integrated loudness is a whole-song
+/// average measured AFTER the output gain, so it barely moves when
+/// gain changes. Every re-engagement re-added (target - integrated)
+/// on top of gain already applied.
+///
+/// This controller never derives gain from integrated. It is a slow
+/// integral controller on recent (10 s, post-chain) loudness:
+/// small bounded steps, deadband at target, and — critically —
+/// its state (last step time, last gain it set, measurement at
+/// last step) PERSISTS across toggle cycles. Engaging changes
+/// nothing instantly; at target it changes nothing ever; repeated
+/// ON/OFF cycles cannot stack because steps are rate-limited and
+/// require the measurement to have moved since the last step
+/// (stale/frozen measurement while paused = no stepping).
+#[derive(Clone, Debug, Default)]
+pub struct LoudnessController {
+    /// Time (editor clock, seconds) of the last gain step.
+    pub last_step: f64,
+    /// Last output-gain value this controller set (None = never).
+    pub last_set_gain: Option<f32>,
+    /// Recent-loudness measurement at the last step.
+    pub last_measured: Option<f32>,
+    /// Total gain this controller has applied (memory).
+    pub auto_applied: f32,
+    /// Consecutive manual-touch detections (sustained check).
+    pub manual_hits: u8,
+}
+
+impl LoudnessController {
+    pub const STEP_INTERVAL: f64 = 2.0;
+    pub const DEADBAND: f32 = 0.3;
+    pub const MAX_STEP: f32 = 0.4;
+
+    /// One control tick. Returns Some(new_gain) to apply, or None
+    /// to leave the gain exactly as it is. `recent` is post-chain
+    /// 10 s loudness; `short_term` gates on active audio.
+    pub fn step(&mut self, now: f64, recent: f32, short_term: f32,
+                target: f32, current_gain: f32) -> Option<f32> {
+        // No active audio / no measurement: never chase silence.
+        if recent <= -50.0 || short_term <= -50.0 { return None; }
+        // Rate limit persists across toggle cycles.
+        if now - self.last_step < Self::STEP_INTERVAL { return None; }
+        let err = target - recent;
+        // At target: engaging must change NOTHING.
+        if err.abs() <= Self::DEADBAND { return None; }
+        // Stale measurement guard: if we stepped and the
+        // measurement has not moved at all since, it does not yet
+        // reflect our gain (paused host, frozen meter) — stepping
+        // again on it is exactly how gain stacked. Wait for fresh
+        // measurement.
+        if let Some(prev) = self.last_measured {
+            if (recent - prev).abs() < 0.01 { return None; }
+        }
+        let delta = (err * 0.4).clamp(-Self::MAX_STEP, Self::MAX_STEP);
+        let new_gain = (current_gain + delta).clamp(-24.0, 24.0);
+        self.last_step = now;
+        self.last_set_gain = Some(new_gain);
+        self.last_measured = Some(recent);
+        self.auto_applied += new_gain - current_gain;
+        Some(new_gain)
+    }
+
+    /// Manual-touch detection that ignores our own changes.
+    /// The DAW applies parameter sets with lag, so right after we
+    /// set the gain, value() still reads the old value — the old
+    /// detector (tolerance 0.08, no grace) read that as a manual
+    /// touch and disengaged itself (Shawn: "seems to turn itself
+    /// off"). Now: grace period after our own set, wider
+    /// tolerance, and the mismatch must persist across checks.
+    /// Returns true only on a sustained external change.
+    pub fn manual_touch(&mut self, now: f64, current_gain: f32) -> bool {
+        let Some(expected) = self.last_set_gain else { return false };
+        if now - self.last_step < 2.5 {
+            self.manual_hits = 0;
+            return false; // grace: host echo of our own set
+        }
+        if (current_gain - expected).abs() > 0.15 {
+            self.manual_hits = self.manual_hits.saturating_add(1);
+            if self.manual_hits >= 3 {
+                self.manual_hits = 0;
+                return true;
+            }
+        } else {
+            self.manual_hits = 0;
+        }
+        false
+    }
+
+    /// Adopt an externally-set gain (preset load while engaged)
+    /// without treating it as a manual touch or losing memory.
+    pub fn adopt(&mut self, gain: f32) {
+        self.last_set_gain = Some(gain);
+        self.manual_hits = 0;
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::auto_loudness_gain;
+    use super::LoudnessController;
+
+    /// Simulate Shawn's scenario: integrated -14.8, target -14,
+    /// recent loudness lagging as a 10 s average of post-gain
+    /// audio. Press auto loudness repeatedly (toggle cycles);
+    /// gain must settle near +0.8 total, never climb per press.
     #[test]
-    fn auto_loudness_is_absolute_and_bidirectional() {
-        // Song at -11.6 with +2.9 gain already applied, target -14:
-        // absolute gain turns DOWN to +0.5, not up.
-        assert!((auto_loudness_gain(2.9, -11.6, -14.0) - 0.5).abs() < 1e-4);
-        // Idempotent: re-deriving from same base = same gain.
-        assert_eq!(auto_loudness_gain(0.0, -20.0, -14.0),
-                   auto_loudness_gain(0.0, -20.0, -14.0));
-        // Quiet song turns up; loud song turns down.
-        assert!(auto_loudness_gain(0.0, -20.0, -14.0) > 0.0);
-        assert!(auto_loudness_gain(0.0, -8.0, -14.0) < 0.0);
-        // Clamped.
-        assert_eq!(auto_loudness_gain(20.0, -40.0, -6.0), 24.0);
+    fn repeated_toggle_cycles_do_not_stack() {
+        let target = -14.0f32;
+        let pre_gain_recent = -14.8f32; // loudness at gain 0
+        let mut gain = 0.0f32;
+        let mut recent = pre_gain_recent;
+        let mut ctl = LoudnessController::default();
+        let mut now = 0.0f64;
+        // 30 toggle cycles, 1 s apart, audio playing throughout:
+        // recent chases (pre_gain + gain) with 10 s averaging lag.
+        for cycle in 0..30 {
+            let on = cycle % 2 == 0;
+            for _ in 0..10 {
+                now += 0.1;
+                // 10 s window: recent moves 1% per 100 ms toward
+                // the true post-gain loudness.
+                recent += (pre_gain_recent + gain - recent) * 0.01;
+                if on {
+                    if let Some(g) = ctl.step(now, recent, recent, target, gain) {
+                        gain = g;
+                    }
+                }
+            }
+        }
+        // Settled near +0.8 (deadband allows a little under),
+        // definitely not +0.8 per press.
+        assert!(gain > 0.2 && gain < 1.4,
+            "gain settled at {gain}, expected ~+0.8");
+        assert!((pre_gain_recent + gain - target).abs() < 0.6);
+    }
+
+    #[test]
+    fn engaging_at_target_changes_nothing() {
+        let mut ctl = LoudnessController::default();
+        // Already at -14: no step, ever, however often pressed.
+        for i in 0..20 {
+            assert_eq!(ctl.step(i as f64 * 3.0, -14.0, -13.0, -14.0, 2.8), None);
+            assert_eq!(ctl.step(i as f64 * 3.0, -14.2, -13.0, -14.0, 2.8), None);
+        }
+    }
+
+    #[test]
+    fn frozen_measurement_never_stacks() {
+        // Paused host: measurement frozen at -14.8 while gain was
+        // already raised. Only the first bounded step may happen.
+        let mut ctl = LoudnessController::default();
+        let mut gain = 2.8f32;
+        let mut steps = 0;
+        for i in 0..50 {
+            if let Some(g) = ctl.step(i as f64 * 3.0, -14.8, -14.0, -14.0, gain) {
+                gain = g;
+                steps += 1;
+            }
+        }
+        assert_eq!(steps, 1);
+        assert!(gain <= 2.8 + LoudnessController::MAX_STEP + 1e-4);
+    }
+
+    #[test]
+    fn turns_down_when_too_loud() {
+        let mut ctl = LoudnessController::default();
+        let g = ctl.step(10.0, -8.0, -8.0, -14.0, 0.0).unwrap();
+        assert!(g < 0.0);
+    }
+
+    #[test]
+    fn own_gain_change_is_not_a_manual_touch() {
+        // Controller sets gain at t=10; host lag means value()
+        // reads the old gain for a while. Must NOT disengage.
+        let mut ctl = LoudnessController::default();
+        let g = ctl.step(10.0, -16.0, -15.0, -14.0, 0.0).unwrap();
+        for i in 0..20 {
+            let now = 10.0 + i as f64 * 0.1;
+            assert!(!ctl.manual_touch(now, 0.0),
+                "false manual touch at {now}");
+        }
+        // Host catches up: value matches what we set.
+        for i in 0..20 {
+            assert!(!ctl.manual_touch(13.0 + i as f64 * 0.1, g));
+        }
+        // Genuine sustained manual change after grace: detected.
+        let mut detected = false;
+        for i in 0..10 {
+            if ctl.manual_touch(16.0 + i as f64 * 0.1, g + 3.0) {
+                detected = true;
+            }
+        }
+        assert!(detected);
     }
 }
