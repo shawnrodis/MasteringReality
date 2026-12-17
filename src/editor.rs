@@ -143,11 +143,21 @@ fn starfield(ui: &egui::Ui, space_theme: bool) {
     if !space_theme { return; }
     // Richer nebula (Shawn: RS theme should pop more) — layered
     // glows, still behind panels so readability holds.
-    for (fx, fy, r, c, a) in [(0.18, 0.22, 300.0, accent(), 0.10),
+    // Violet nebula accents mixed with ion blue, reflecting
+    // the Reality Shift album-cover theme (Shawn) — tasteful
+    // glows behind panels, not a purple wash. Normal mode
+    // never reaches here.
+    // Album palette (Anomalies of Creation): deep violet
+    // nebula, amber eclipse corona, magenta banner nebula.
+    let violet = egui::Color32::from_rgb(139, 92, 246);
+    let violet_deep = egui::Color32::from_rgb(88, 28, 160);
+    let corona = egui::Color32::from_rgb(245, 158, 11);
+    let magenta = egui::Color32::from_rgb(217, 70, 160);
+    for (fx, fy, r, c, a) in [(0.18, 0.22, 300.0, violet, 0.10),
                               (0.82, 0.75, 360.0, accent_light(), 0.08),
-                              (0.65, 0.15, 220.0, steel(), 0.08),
-                              (0.45, 0.85, 260.0, accent(), 0.07),
-                              (0.92, 0.18, 180.0, accent(), 0.09)] {
+                              (0.65, 0.15, 220.0, violet_deep, 0.09),
+                              (0.45, 0.85, 260.0, corona, 0.05),
+                              (0.92, 0.18, 180.0, violet, 0.08)] {
         painter.circle_filled(
             egui::pos2(rect.left() + rect.width() * fx,
                        rect.top() + rect.height() * fy),
@@ -164,7 +174,11 @@ fn starfield(ui: &egui::Ui, space_theme: bool) {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let y = rect.top() + (seed % 10000) as f32 / 10000.0 * rect.height();
         let r = 0.5 + (seed % 10) as f32 / 9.0;
-        painter.circle_filled(egui::pos2(x, y), r, if seed % 7 == 0 { accent_light().gamma_multiply(0.8) } else { STAR.gamma_multiply(0.55) });
+        painter.circle_filled(egui::pos2(x, y), r,
+            if seed % 13 == 0 { magenta.gamma_multiply(0.8) }
+            else if seed % 11 == 0 { violet.gamma_multiply(0.85) }
+            else if seed % 7 == 0 { accent_light().gamma_multiply(0.8) }
+            else { STAR.gamma_multiply(0.55) });
     }
     // Space touch: present but restrained starfield, no nebula glows.
 }
