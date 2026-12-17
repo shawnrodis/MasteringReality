@@ -79,6 +79,15 @@ Loudness has taken over, learning the output gain needed to hit the
 -14 LUFS target for streaming. The master is sitting at -14.9 LUFS
 integrated with true peak held at -1.0 dBTP.*
 
+![Mastering Reality — Advisor proposing an EQ tweak, Normal mode](docs/screenshots/in-action-normal-advisor-apply.png)
+
+*In action (Normal mode): the Advisor answers "Mix is a tad bright"
+by proposing a concrete EQ tweak — band 8 (12 kHz) gain from +1.2 dB
+to +0.8 dB — shown in plain knob names under "Proposed changes
+(nothing applied yet)". **Apply advisor suggestions** and **Discard**
+stay pinned at the bottom, always reachable; nothing moves until
+Apply is pressed.*
+
 ## What's inside
 
 - **Full Auto / Interstellar Auto** — one switch learns from a loaded
