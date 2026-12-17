@@ -84,11 +84,13 @@ pub fn compute(win_w: f32, win_h: f32) -> Layout {
 /// because content exceeded section widths). Editor uses these same
 /// constants; tests assert needed <= available for every section.
 pub const ITEM_SPACING: f32 = 6.0;
-/// Left section vertical content (design px). Graph + faders were
-/// shrunk (190/240 -> 165/205) after Shawn's 2026-12-16 screenshot
-/// showed the bottom caption clipped at the window edge.
-pub const LEFT_GRAPH_H: f32 = 165.0;
-pub const LEFT_FADER_H: f32 = 205.0;
+/// Left section vertical content (design px). Sized so the section
+/// FILLS its 640px rect: 165/205 left a dead void below the faders
+/// (Shawn's 2026-12-16 screenshot, "bottom left still look a bit
+/// wonky"); 195/235 brings content to ~634/640 with the caption
+/// anchored at the section bottom.
+pub const LEFT_GRAPH_H: f32 = 195.0;
+pub const LEFT_FADER_H: f32 = 235.0;
 pub const SECTION_PAD: f32 = 24.0; // left+right inner margin
 pub const SEPARATOR_W: f32 = 12.0;
 pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
@@ -170,6 +172,17 @@ mod tests {
                 "{}: content {:.0}px exceeds section inner {:.0}px",
                 b.name, b.needed, b.available);
         }
+    }
+
+    #[test]
+    fn left_section_fills_its_rect_no_dead_void() {
+        // Fitting is not enough: content must also FILL the section
+        // (2026-12-16 screenshot: void below the EQ faders).
+        let b = content_budgets().into_iter()
+            .find(|b| b.name == "left height").unwrap();
+        assert!(b.needed >= b.available * 0.95,
+            "left height: content {:.0}px leaves a void in {:.0}px section",
+            b.needed, b.available);
     }
 
     #[test]
