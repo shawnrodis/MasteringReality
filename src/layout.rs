@@ -89,8 +89,7 @@ pub const ITEM_SPACING: f32 = 6.0;
 /// (Shawn's 2026-12-16 screenshot, "bottom left still look a bit
 /// wonky"); 195/235 brings content to ~634/640 with the caption
 /// anchored at the section bottom.
-pub const LEFT_GRAPH_H: f32 = 132.0;
-pub const LEFT_FADER_H: f32 = 235.0;
+pub const LEFT_GRAPH_H: f32 = 278.0; // fader row removed (Shawn): graph reclaims the space
 pub const SECTION_PAD: f32 = 24.0; // left+right inner margin
 pub const SEPARATOR_W: f32 = 12.0;
 pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
@@ -108,10 +107,10 @@ pub fn content_budgets() -> [Budget; 12] {
             + 3.0 * knob_cell(56.0) + 150.0
             + (6.0 * 48.0 + 5.0 * ITEM_SPACING)
             + 5.0 * SEPARATOR_W + 9.0 * ITEM_SPACING },
-        // Left: widest of (Amount knob + separator + 8 EQ faders)
+        // Left: widest of (Amount knob + band-gain readouts)
         // and (Load reference + A/B toggle + big AUTO switch 176)
         Budget { name: "left width", available: inner(l.left), needed:
-            (knob_cell(80.0) + SEPARATOR_W + 8.0 * 38.0 + 10.0 * ITEM_SPACING)
+            (knob_cell(80.0) + SEPARATOR_W + 4.0 * 76.0 + 6.0 * ITEM_SPACING)
             .max(132.0 + 150.0 + 176.0 + 2.0 * ITEM_SPACING) },
         // Multiband: 4 band cells
         Budget { name: "multiband width", available: inner(l.mid_top), needed:
@@ -133,12 +132,13 @@ pub fn content_budgets() -> [Budget; 12] {
             3.0 * knob_cell(36.0) + 2.0 * ITEM_SPACING },
         Budget { name: "room height", available: l.right_mid.h, needed:
             18.0 + 20.0 + 62.0 + 76.0 + 8.0 },
-        // Left height: title + buttons + label + graph + fader row
-        // (fader cell = height + 40) + caption + frame margins.
+        // Left height: title + AUTO row + auto-match row + up to
+        // two learning progress bars + reference label + graph +
+        // selected-node readout + Amount row + caption + margins.
         // Caption must sit fully inside with bottom padding.
         Budget { name: "left height", available: l.left.h, needed:
-            18.0 + 34.0 + 28.0 + 28.0 + 20.0 + LEFT_GRAPH_H + (LEFT_FADER_H + 40.0)
-            + 18.0 + 8.0 * ITEM_SPACING + 12.0 },
+            18.0 + 34.0 + 28.0 + 2.0 * 20.0 + 20.0 + LEFT_GRAPH_H + 20.0
+            + 120.0 + 18.0 + 8.0 * ITEM_SPACING + 12.0 },
         // Header: orbit + title + version + Advisor/Manual
         // + preset browser (combo 248) + save/delete
         // (big AUTO switch moved to Reference Match, Shawn)

@@ -1,5 +1,5 @@
 //! Space-themed egui editor, v0.2.2 runtime-scaled layout (2K/4K patched) (no scrolling): custom rotary knobs,
-//! vertical EQ faders, meter bridge, designed two-column layout.
+//! parametric EQ graph, meter bridge, designed two-column layout.
 //! Deep-space dark, starfield, nebula purple/violet accents.
 
 use crate::analysis::{load_reference, suggest_comp, suggest_comp_ref, suggest_eq, BandStats, EQ_BANDS, EQ_FREQS};
@@ -105,6 +105,45 @@ fn section_at(ui: &mut egui::Ui, rect: egui::Rect, title: &str,
 fn cell<R>(ui: &mut egui::Ui, w: f32, h: f32, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(egui::vec2(w, h),
         egui::Layout::top_down(egui::Align::Center), body).inner
+}
+
+/// Learning progress bar: fills as analysis settles; green
+/// DONE / LOCKED at 100% (Shawn: "show a progress bar so I can
+/// see when it's done").
+fn progress_bar(ui: &mut egui::Ui, label: &str, frac: f32, done: bool,
+                width: f32) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, 14.0), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, 4.0, TRACK);
+        let f = if done { 1.0 } else { frac.clamp(0.0, 0.99) };
+        if f > 0.0 {
+            let mut fill = rect;
+            fill.set_right(rect.left() + rect.width() * f);
+            painter.rect_filled(fill, 4.0, if done { GREEN } else { NEBULA });
+        }
+        ui.label(egui::RichText::new(if done {
+                format!("{label} DONE / LOCKED")
+            } else {
+                format!("{label} learning {:.0}%", f * 100.0)
+            }).color(if done { GREEN } else { STAR })
+            .size(10.5).strong());
+    });
+}
+
+/// Read a learning progress from stored start/stable temps.
+fn stored_progress(ctx: &egui::Context, start_key: &str,
+                   stable_key: &str, min_secs: f64, analyzed: bool) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let start = ctx.data(|d| d.get_temp::<f64>(egui::Id::new(start_key)));
+    let stable = ctx.data(|d| d.get_temp::<u8>(egui::Id::new(stable_key)))
+        .unwrap_or(0);
+    match start {
+        Some(s) => crate::analysis::learn_progress(now - s, min_secs,
+                                                   stable, analyzed),
+        None => 0.0,
+    }
 }
 
 /// Rotary knob: drag vertically (Shift = fine), double-click resets.
@@ -288,67 +327,6 @@ fn big_switch(ui: &mut egui::Ui, label: &str, on: bool, width: f32) -> bool {
     response.clicked()
 }
 
-/// Vertical fader for an EQ band gain (bipolar, zero at center).
-fn eq_fader(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, freq_label: &str, width: f32, height: f32) {
-    cell(ui, width, height + 40.0, |ui| {
-        ui.label(egui::RichText::new(param.normalized_value_to_string(
-            param.modulated_normalized_value(), false))
-            .color(STAR).size(10.0).monospace());
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(26.0, height), egui::Sense::click_and_drag());
-        let mut norm = param.modulated_normalized_value();
-        if response.dragged() || response.clicked() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                norm = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
-                setter.begin_set_parameter(param);
-                setter.set_parameter_normalized(param, norm);
-                setter.end_set_parameter(param);
-            }
-        }
-        if response.double_clicked() {
-            setter.begin_set_parameter(param);
-            setter.set_parameter_normalized(param, param.default_normalized_value());
-            setter.end_set_parameter(param);
-            norm = param.default_normalized_value();
-        }
-        let painter = ui.painter();
-        let cx = rect.center().x;
-        // Slot.
-        let slot = egui::Rect::from_center_size(rect.center(), egui::vec2(6.0, rect.height()));
-        painter.rect_filled(slot, 3.0, TRACK);
-        // Fill from center to value.
-        let center_y = rect.center().y;
-        let value_y = rect.bottom() - norm * rect.height();
-        let fill = egui::Rect::from_min_max(
-            egui::pos2(cx - 3.0, value_y.min(center_y)),
-            egui::pos2(cx + 3.0, value_y.max(center_y)));
-        painter.rect_filled(fill, 3.0, if norm >= 0.5 { CYAN } else { PINK });
-        // Zero line + ticks.
-        painter.line_segment(
-            [egui::pos2(rect.left(), center_y), egui::pos2(rect.right(), center_y)],
-            egui::Stroke::new(1.0, MUTED.gamma_multiply(0.7)));
-        for t in [0.0f32, 0.25, 0.75, 1.0] {
-            let y = rect.bottom() - t * rect.height();
-            painter.line_segment(
-                [egui::pos2(cx - 8.0, y), egui::pos2(cx - 5.0, y)],
-                egui::Stroke::new(1.0, MUTED.gamma_multiply(0.5)));
-            painter.line_segment(
-                [egui::pos2(cx + 5.0, y), egui::pos2(cx + 8.0, y)],
-                egui::Stroke::new(1.0, MUTED.gamma_multiply(0.5)));
-        }
-        // Thumb.
-        let thumb = egui::Rect::from_center_size(
-            egui::pos2(cx, value_y), egui::vec2(24.0, 13.0));
-        painter.rect_filled(thumb, 4.0, egui::Color32::from_rgb(58, 61, 66));
-        painter.rect_stroke(thumb, 4.0, egui::Stroke::new(1.0, VIOLET), egui::StrokeKind::Inside);
-        painter.line_segment(
-            [egui::pos2(thumb.left() + 4.0, value_y), egui::pos2(thumb.right() - 4.0, value_y)],
-            egui::Stroke::new(2.0, STAR));
-        ui.label(egui::RichText::new(freq_label).color(MUTED).size(10.0));
-    });
-}
-
-/// Horizontal meter bar with scale ticks.
 fn meter(ui: &mut egui::Ui, label: &str, value: f32, min: f32, max: f32,
          text: String, width: f32) {
     ui.horizontal(|ui| {
@@ -745,9 +723,9 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. The INPUT LEVEL traffic light in the bridge is live: red TOO HOT (peaks above -1 dB or RMS above -12), amber TOO QUIET, green JUST RIGHT, grey NO SIGNAL. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history strip in the footer. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Progress bars by the AUTO switch, Auto Loudness switch, section Auto suggest buttons, and in the wizards fill as learning settles and turn green DONE / LOCKED at 100%. Re-engage to re-learn. Set Amount and drag the EQ nodes any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. The INPUT LEVEL traffic light in the bridge is live: red TOO HOT (peaks above -1 dB or RMS above -12), amber TOO QUIET, green JUST RIGHT, grey NO SIGNAL. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history strip in the footer. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
-    ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
+    ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + node gains); the filled area is the correction. Drag the numbered nodes to fine-tune on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
     ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The big AUTO switch (Reference Match) learns all of it; the individual Auto suggest buttons learn just their section. Everything auto learns during playthrough and locks when settled — no one-shot guesses, no continuous riding. Touching multiband/glue knobs during big-AUTO learning switches it off for manual control."),
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
@@ -995,7 +973,7 @@ pub fn create(
             // 0.8s as analysis refines (lerped, deadbanded — no
             // zipper/jitter). Touching an auto-controlled knob (or
             // loading a preset) disengages AUTO; settings stay.
-            // EQ faders + Amount are fine-tune and never disengage.
+            // EQ nodes + Amount are fine-tune and never disengage.
             // Auto loudness on: output gain maintained to hit the
             // LUFS target; touching Output gain disengages it.
             {
@@ -1063,7 +1041,10 @@ pub fn create(
                     // and switches itself OFF.
                     let learn_id = egui::Id::new("mr_auto_learn_start");
                     if !prev_on {
-                        ctx.data_mut(|d| d.insert_temp(learn_id, now));
+                        ctx.data_mut(|d| {
+                            d.insert_temp(learn_id, now);
+                            d.insert_temp(egui::Id::new("mr_done_auto"), false);
+                        });
                         ctx.data_mut(|d| d.insert_temp(
                             egui::Id::new("mr_auto_stable"), 0u8));
                     }
@@ -1174,6 +1155,8 @@ pub fn create(
                                 if let Ok(mut sh) = shared.lock() {
                                     sh.status = "AUTO locked — settings fixed. Re-engage to re-learn.".into();
                                 }
+                                ctx.data_mut(|d| d.insert_temp(
+                                    egui::Id::new("mr_done_auto"), true));
                             }
                         }
                         if first {
@@ -1313,7 +1296,11 @@ pub fn create(
                         } else { stable = 0; }
                         ctx.data_mut(|d| d.insert_temp(stable_id, stable));
                         if analyzed && now - start >= 15.0 && stable >= 3 {
-                            ctx.data_mut(|d| d.insert_temp(on_id, false));
+                            ctx.data_mut(|d| {
+                                d.insert_temp(on_id, false);
+                                d.insert_temp(egui::Id::new(
+                                    format!("mr_done_{key}")), true);
+                            });
                             if let Ok(mut sh) = shared.lock() {
                                 sh.status = match key {
                                     "eq" => "Auto match locked — EQ fixed. Press again to re-learn.".into(),
@@ -1387,7 +1374,13 @@ pub fn create(
                         }
                     }
                 }
-                ctx.data_mut(|d| d.insert_temp(loud_id, loud_ctl));
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::new("mr_prog_loud"),
+                                  loud_ctl.progress());
+                    d.insert_temp(egui::Id::new("mr_done_loud"),
+                        loud_ctl.locked_gain.is_some() && !loud_ctl.learning);
+                    d.insert_temp(loud_id, loud_ctl);
+                });
             }
 
             // Auto-scale: zoom so the 1380x900 design always fits the
@@ -1973,6 +1966,16 @@ pub fn create(
                                     2 => {
                                         big(ui, "Step 3 — AUTO learn: matches EQ to the reference and dials multiband + glue while the song plays, then locks when settled and switches itself off.");
                                         check(ui, params.auto_on.value(), "AUTO learning");
+                                        {
+                                            let done = ctx.data(|d| d.get_temp::<bool>(
+                                                egui::Id::new("mr_done_auto"))).unwrap_or(false);
+                                            if params.auto_on.value() || done {
+                                                progress_bar(ui, "AUTO",
+                                                    stored_progress(ctx, "mr_auto_learn_start",
+                                                        "mr_auto_stable", 20.0, analyzed),
+                                                    done && !params.auto_on.value(), 420.0);
+                                            }
+                                        }
                                         ui.add_space(10.0);
                                         if engaged_button(ui, "Start AUTO learning", params.auto_on.value()).clicked()
                                             && !params.auto_on.value() {
@@ -1984,6 +1987,16 @@ pub fn create(
                                     3 => {
                                         big(ui, "Step 4 — Auto Loudness: learns during playthrough, locks a fixed output gain for -14 LUFS (Spotify / DistroKid), switches itself off.");
                                         check(ui, params.auto_loudness_on.value(), "Auto Loudness learning");
+                                        {
+                                            let done = ctx.data(|d| d.get_temp::<bool>(
+                                                egui::Id::new("mr_done_loud"))).unwrap_or(false);
+                                            if params.auto_loudness_on.value() || done {
+                                                let frac = ctx.data(|d| d.get_temp::<f32>(
+                                                    egui::Id::new("mr_prog_loud"))).unwrap_or(0.0);
+                                                progress_bar(ui, "Auto Loudness", frac,
+                                                    done && !params.auto_loudness_on.value(), 420.0);
+                                            }
+                                        }
                                         ui.add_space(10.0);
                                         if engaged_button(ui, "Start Auto Loudness learning", params.auto_loudness_on.value()).clicked()
                                             && !params.auto_loudness_on.value() {
@@ -2072,6 +2085,7 @@ pub fn create(
                                                 d.insert_temp(egui::Id::new(format!("mr_learn_{key}_start")),
                                                     ctx.input(|i| i.time));
                                                 d.insert_temp(egui::Id::new(format!("mr_learn_{key}_stable")), 0u8);
+                                                d.insert_temp(egui::Id::new(format!("mr_done_{key}")), false);
                                             });
                                             step = 1;
                                         }
@@ -2079,6 +2093,12 @@ pub fn create(
                                     1 => {
                                         big(ui, "Learning… keep the song playing. Settings ease toward the suggestion; it settles and locks on its own (about 15+ seconds of play).");
                                         check(ui, learning, "Learning in progress");
+                                        progress_bar(ui, "Learning",
+                                            stored_progress(ctx,
+                                                &format!("mr_learn_{key}_start"),
+                                                &format!("mr_learn_{key}_stable"),
+                                                15.0, analyzed),
+                                            !learning, 420.0);
                                         check(ui, !learning, "Settled / locked");
                                         ui.add_space(10.0);
                                         if !learning {
@@ -2268,6 +2288,20 @@ pub fn create(
                                     };
                                 }
                             }
+                            {
+                                let done = ctx.data(|d| d.get_temp::<bool>(
+                                    egui::Id::new("mr_done_loud")))
+                                    .unwrap_or(false);
+                                if params.auto_loudness_on.value() || done {
+                                    let frac = ctx.data(|d|
+                                        d.get_temp::<f32>(
+                                            egui::Id::new("mr_prog_loud")))
+                                        .unwrap_or(0.0);
+                                    progress_bar(ui, "Loudness", frac,
+                                        done && !params.auto_loudness_on.value(),
+                                        86.0);
+                                }
+                            }
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 toggle(ui, setter, &params.mono_check, "Mono");
@@ -2393,6 +2427,26 @@ pub fn create(
                             setter.end_set_parameter(&params.ab_ref);
                         }
                     });
+                    {
+                        let done = ctx.data(|d| d.get_temp::<bool>(
+                            egui::Id::new("mr_done_auto"))).unwrap_or(false);
+                        if params.auto_on.value() || done {
+                            progress_bar(ui, "AUTO",
+                                stored_progress(ctx, "mr_auto_learn_start",
+                                    "mr_auto_stable", 20.0, analyzed),
+                                done && !params.auto_on.value(), 300.0);
+                        }
+                        let eq_done = ctx.data(|d| d.get_temp::<bool>(
+                            egui::Id::new("mr_done_eq"))).unwrap_or(false);
+                        let eq_learning = ctx.data(|d| d.get_temp::<bool>(
+                            egui::Id::new("mr_learn_eq"))).unwrap_or(false);
+                        if eq_learning || eq_done {
+                            progress_bar(ui, "Auto match",
+                                stored_progress(ctx, "mr_learn_eq_start",
+                                    "mr_learn_eq_stable", 15.0, analyzed),
+                                eq_done && !eq_learning, 300.0);
+                        }
+                    }
                     if let Some((name, _ref_curve, ref_lufs, _, _)) = &reference {
                         ui.label(egui::RichText::new(format!(
                             "Reference: {name} · {ref_lufs:.1} LUFS"))
@@ -2450,15 +2504,38 @@ pub fn create(
                     ui.horizontal_top(|ui| {
                         knob(ui, setter, &params.eq_amount, "Amount", 80.0);
                         ui.separator();
-                        let eq_params = [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
-                                         &params.eq5, &params.eq6, &params.eq7, &params.eq8];
-                        let labels = ["60", "150", "400", "1k", "2.5k", "5k", "8k", "12k"];
-                        for (i, p) in eq_params.iter().enumerate() {
-                            eq_fader(ui, setter, p, labels[i], 38.0, layout::LEFT_FADER_H);
-                        }
+                        // Band gains at a glance (node values; the
+                        // old fader row duplicated these — removed,
+                        // Shawn: "what is this for if the
+                        // parametric EQ already exists").
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new("Band gains (node + auto × Amount)")
+                                .color(MUTED).size(10.0).strong());
+                            let labels = ["60", "150", "400", "1k",
+                                          "2.5k", "5k", "8k", "12k"];
+                            for row in 0..2 {
+                                ui.horizontal(|ui| {
+                                    for i in row * 4..row * 4 + 4 {
+                                        let g = params.eq_gains()[i]
+                                            + auto_eq[i]
+                                                * params.eq_amount.value();
+                                        ui.add_sized([76.0, 16.0],
+                                            egui::Label::new(
+                                                egui::RichText::new(format!(
+                                                    "{} {:+.1}", labels[i], g))
+                                                .color(if g.abs() < 0.05 {
+                                                    MUTED } else { STAR })
+                                                .size(11.0).monospace()));
+                                    }
+                                });
+                            }
+                            ui.label(egui::RichText::new(
+                                "Amount blends the auto correction; drag nodes to fine-tune.")
+                                .color(MUTED).size(10.0));
+                        });
                     });
                     ui.add_space(2.0);
-                    ui.label(egui::RichText::new("Drag nodes: frequency/gain · scroll node: Q · double-click node: reset · faders fine-tune")
+                    ui.label(egui::RichText::new("Drag nodes: frequency/gain · scroll node: Q · double-click node: reset")
                         .color(MUTED).size(9.5));
                 });
 
@@ -2481,10 +2558,25 @@ pub fn create(
                                 d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
                             });
                         }
-                        ui.label(egui::RichText::new(
-                            if params.auto_on.value() { "\u{25cf} AUTO learning" }
-                            else { "" })
-                            .color(NEBULA).size(11.0));
+                        {
+                            let done = ctx.data(|d| d.get_temp::<bool>(
+                                egui::Id::new("mr_done_mb")))
+                                .unwrap_or(false);
+                            if learning || done {
+                                progress_bar(ui, "Multiband",
+                                    stored_progress(ctx,
+                                        "mr_learn_mb_start",
+                                        "mr_learn_mb_stable", 15.0,
+                                        analyzed),
+                                    done && !learning, 150.0);
+                            } else if params.auto_on.value() {
+                                progress_bar(ui, "AUTO",
+                                    stored_progress(ctx,
+                                        "mr_auto_learn_start",
+                                        "mr_auto_stable", 20.0, analyzed),
+                                    false, 150.0);
+                            }
+                        }
                     });
                     let labels = ["Low", "Low-mid", "High-mid", "High"];
                     let thr_params = [&params.mb1_thr, &params.mb2_thr, &params.mb3_thr, &params.mb4_thr];
@@ -2527,10 +2619,25 @@ pub fn create(
                                 d.insert_temp(egui::Id::new("mr_wizard_step"), 0usize);
                             });
                         }
-                        ui.label(egui::RichText::new(
-                            if params.auto_on.value() { "\u{25cf} AUTO learning" }
-                            else { "" })
-                            .color(NEBULA).size(11.0));
+                        {
+                            let done = ctx.data(|d| d.get_temp::<bool>(
+                                egui::Id::new("mr_done_glue")))
+                                .unwrap_or(false);
+                            if learning || done {
+                                progress_bar(ui, "Glue",
+                                    stored_progress(ctx,
+                                        "mr_learn_glue_start",
+                                        "mr_learn_glue_stable", 15.0,
+                                        analyzed),
+                                    done && !learning, 150.0);
+                            } else if params.auto_on.value() {
+                                progress_bar(ui, "AUTO",
+                                    stored_progress(ctx,
+                                        "mr_auto_learn_start",
+                                        "mr_auto_stable", 20.0, analyzed),
+                                    false, 150.0);
+                            }
+                        }
                     });
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {

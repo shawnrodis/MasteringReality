@@ -254,6 +254,16 @@ impl LoudnessController {
         false
     }
 
+    /// Learning progress 0..1 (bar UI): active-audio time is 70%,
+    /// deadband stability 30%; locked = 100%.
+    pub fn progress(&self) -> f32 {
+        if self.locked_gain.is_some() && !self.learning { return 1.0; }
+        if !self.learning { return 0.0; }
+        let time = (self.active_time / 15.0).clamp(0.0, 1.0) as f32;
+        let stab = (self.stable_ticks as f32 / 3.0).clamp(0.0, 1.0);
+        (0.7 * time + 0.3 * stab).clamp(0.0, 1.0)
+    }
+
     /// Adopt an externally-set gain (preset load while engaged)
     /// without treating it as a manual touch or losing memory.
     pub fn adopt(&mut self, gain: f32) {

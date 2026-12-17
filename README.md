@@ -42,7 +42,12 @@ first run ("More info" -> "Run anyway").
 
 ## v0.2.2 (patched)
 
-Patch (2026-12-16, seventh in-place patch): live INPUT LEVEL
+Patch (2026-12-16, seventh in-place patch): learning progress bars
+by the AUTO switch, Auto Loudness switch, section Auto suggest
+buttons, and in the wizards — fill as analysis settles, green
+DONE / LOCKED at 100%. Redundant EQ fader row removed (parametric
+nodes carry the gains); the EQ graph is much larger, with band-gain
+readouts beside the Amount knob. Live INPUT LEVEL
 traffic-light indicator in the meter bridge — red TOO HOT (peaks
 above -1 dB or RMS above -12 dB), amber TOO QUIET, green JUST RIGHT,
 grey NO SIGNAL; hysteresis on every transition, live peak readout.
@@ -69,7 +74,7 @@ Layout fix: fixed pixel-budget editor (1380x900), everything visible at once, no
 ## v0.2.0
 
 Editor redesign: custom rotary knobs (drag vertically, Shift for fine,
-double-click resets), vertical EQ faders, meter bridge with big LUFS
+double-click resets), parametric EQ graph, meter bridge with big LUFS
 readout, two-column layout. Room resonance corrector is now a plain
 on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
 
@@ -80,7 +85,7 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
    and loudness live.
 3. Flip the big **AUTO** switch in Reference Match ON: it matches the EQ
    to the reference and dials multiband + glue, refining smoothly
-   while it stays on. Set **Amount** and fine-tune the band faders
+   while it stays on. Set **Amount** and drag the EQ nodes
    any time; touching a multiband/glue knob switches AUTO off for
    manual control (settings stay). The graph is a parametric-EQ
    view: steel = reference, light blue = your track, bright blue

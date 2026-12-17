@@ -486,3 +486,29 @@ mod input_level_tests {
         assert_eq!(classify_input(TooQuiet, -8.0, -24.0), JustRight);
     }
 }
+
+/// Learning progress 0..1 for the progress bars (Shawn: "show a
+/// progress bar so I can see when it's done"). Time-in-learning is
+/// 70%, target stability 30% — matches the lock conditions
+/// (elapsed >= min_secs AND stable >= 3 ticks AND analyzed), so
+/// 100% only arrives when it can actually lock.
+pub fn learn_progress(elapsed: f64, min_secs: f64, stable: u8,
+                      analyzed: bool) -> f32 {
+    if !analyzed { return 0.0; }
+    let time = (elapsed / min_secs.max(1.0)).clamp(0.0, 1.0) as f32;
+    let stab = (stable as f32 / 3.0).clamp(0.0, 1.0);
+    (0.7 * time + 0.3 * stab).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod learn_progress_tests {
+    use super::learn_progress;
+    #[test]
+    fn progress_fills_and_only_completes_when_lockable() {
+        assert_eq!(learn_progress(0.0, 20.0, 0, true), 0.0);
+        assert_eq!(learn_progress(10.0, 20.0, 0, true), 0.35);
+        assert!(learn_progress(20.0, 20.0, 0, true) < 1.0);
+        assert_eq!(learn_progress(20.0, 20.0, 3, true), 1.0);
+        assert_eq!(learn_progress(60.0, 20.0, 3, false), 0.0);
+    }
+}
