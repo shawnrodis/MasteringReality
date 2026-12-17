@@ -43,6 +43,25 @@ fn manual_text(body: &str, rs_mode: bool) -> String {
     if rs_mode { body.to_string() }
     else { body.replace("Interstellar Auto", "Full Auto") }
 }
+/// Screenshot-set sequencing (Shawn: all three files showed the
+/// Advisor). Stage -> (filename, advisor_open, manual_open).
+/// Pixels are grabbed synchronously BEFORE advancing the stage;
+/// only PNG encode/write runs off-thread.
+fn shot_stage_view(stage: u8) -> Option<(&'static str, bool, bool)> {
+    match stage {
+        1 => Some(("mastering-reality.png", false, false)),
+        2 => Some(("mastering-reality-advisor.png", true, false)),
+        3 => Some(("mastering-reality-manual.png", false, true)),
+        _ => None,
+    }
+}
+/// A stage may capture only after the overlay has actually
+/// repainted: enough wall time AND enough frames drawn in
+/// that stage (a slow/blocked repaint must not capture the
+/// previous view).
+fn shot_ready(elapsed_s: f64, frames_in_stage: u32) -> bool {
+    elapsed_s >= 0.45 && frames_in_stage >= 3
+}
 /// Primary accent: ion blue (RS) / Ozone teal-cyan (normal).
 fn accent() -> egui::Color32 {
     if rs() { egui::Color32::from_rgb(82, 172, 255) } else { egui::Color32::from_rgb(0, 194, 200) }
@@ -1523,36 +1542,63 @@ pub fn create(
             // Screenshot set state machine (Shawn: capture every
             // aspect incl. advisor + manual): stage 1 main,
             // 2 advisor, 3 manual, then restore previous overlay
-            // state. Each stage waits for the UI to repaint, then
-            // captures via Win32 to a stable Downloads filename.
+            // state. Each stage sets its overlay, waits for the
+            // repaint to settle (time + frames), grabs pixels
+            // SYNCHRONOUSLY, and only then advances — capturing
+            // on a thread raced the overlay switch and all
+            // three files showed the Advisor. PNG encode/write
+            // still runs off-thread with the grabbed buffer.
             {
                 let stage_id = egui::Id::new("mr_shot_stage");
                 let stage = ctx.data(|d| d.get_temp::<u8>(stage_id))
                     .unwrap_or(0);
                 if stage > 0 {
                     let at_id = egui::Id::new("mr_shot_at");
+                    let frames_id = egui::Id::new("mr_shot_frames");
                     let at = ctx.data(|d| d.get_temp::<f64>(at_id))
                         .unwrap_or(0.0);
+                    let frames = ctx.data(|d| d.get_temp::<u32>(frames_id))
+                        .unwrap_or(0) + 1;
+                    ctx.data_mut(|d| d.insert_temp(frames_id, frames));
                     let now = ctx.input(|i| i.time);
-                    if now - at >= 0.45 {
-                        let name = match stage {
-                            1 => "mastering-reality.png",
-                            2 => "mastering-reality-advisor.png",
-                            _ => "mastering-reality-manual.png",
-                        };
-                        let shared2 = shared.clone();
-                        let name_owned = name.to_string();
-                        std::thread::spawn(move || {
-                            if let Err(e) = updater::capture_window_to_downloads_named(&name_owned) {
-                                if let Ok(mut s) = shared2.lock() {
-                                    s.status = format!("Screenshot failed: {e}");
+                    if shot_ready(now - at, frames) {
+                        if let Some((name, _, _)) = shot_stage_view(stage) {
+                            // Grab pixels NOW, before any overlay
+                            // change below can repaint.
+                            match updater::capture_foreground_rgba() {
+                                Ok((w, h, rgba)) => {
+                                    let shared2 = shared.clone();
+                                    let name_owned = name.to_string();
+                                    std::thread::spawn(move || {
+                                        let path = updater::downloads_dir()
+                                            .join(&name_owned);
+                                        if let Err(e) = updater::save_png_rgba(
+                                            &path, w, h, &rgba) {
+                                            if let Ok(mut s) = shared2.lock() {
+                                                s.status = format!(
+                                                    "Screenshot failed: {e}");
+                                            }
+                                        }
+                                    });
+                                }
+                                Err(e) => {
+                                    if let Ok(mut s) = shared.lock() {
+                                        s.status = format!(
+                                            "Screenshot failed: {e}");
+                                    }
                                 }
                             }
-                        });
+                        }
                         let next = stage + 1;
                         ctx.data_mut(|d| {
                             d.insert_temp(at_id, now);
-                            if next > 3 {
+                            d.insert_temp(frames_id, 0u32);
+                            if let Some((_, adv, man)) =
+                                shot_stage_view(next) {
+                                d.insert_temp(stage_id, next);
+                                d.insert_temp(egui::Id::new("mr_advisor_open"), adv);
+                                d.insert_temp(egui::Id::new("mr_manual_open"), man);
+                            } else {
                                 d.insert_temp(stage_id, 0u8);
                                 // Restore previous overlay state.
                                 let pa = d.get_temp::<bool>(
@@ -1563,12 +1609,6 @@ pub fn create(
                                     .unwrap_or(false);
                                 d.insert_temp(egui::Id::new("mr_advisor_open"), pa);
                                 d.insert_temp(egui::Id::new("mr_manual_open"), pm);
-                            } else {
-                                d.insert_temp(stage_id, next);
-                                d.insert_temp(egui::Id::new("mr_advisor_open"),
-                                              next == 2);
-                                d.insert_temp(egui::Id::new("mr_manual_open"),
-                                              next == 3);
                             }
                         });
                         if next > 3 {
@@ -3598,6 +3638,8 @@ pub fn create(
                                     "mr_shot_stage"), 1u8);
                                 d.insert_temp(egui::Id::new("mr_shot_at"),
                                     shot_now);
+                                d.insert_temp(egui::Id::new(
+                                    "mr_shot_frames"), 0u32);
                             });
                         }
                     } else {
@@ -3818,6 +3860,33 @@ mod title_font_tests {
         }
     }
 
+
+    /// Regression (Shawn: all three screenshot files showed the
+    /// Advisor): stage views are distinct and a stage cannot
+    /// capture before its overlay has repainted (time + frames).
+    #[test]
+    fn screenshot_stage_sequence() {
+        assert_eq!(shot_stage_view(1),
+            Some(("mastering-reality.png", false, false)));
+        assert_eq!(shot_stage_view(2),
+            Some(("mastering-reality-advisor.png", true, false)));
+        assert_eq!(shot_stage_view(3),
+            Some(("mastering-reality-manual.png", false, true)));
+        assert_eq!(shot_stage_view(0), None);
+        assert_eq!(shot_stage_view(4), None);
+        // Not settled: too soon, or repaint hasn't happened.
+        assert!(!shot_ready(0.10, 10));
+        assert!(!shot_ready(1.00, 0));
+        assert!(!shot_ready(1.00, 2));
+        assert!(shot_ready(0.45, 3));
+        assert!(shot_ready(2.00, 30));
+        // Capture must be synchronous in the editor, never the
+        // old thread-spawned named capture that raced overlays.
+        let src = include_str!("editor.rs").split("#[cfg(test)]")
+            .next().unwrap();
+        assert!(src.contains("capture_foreground_rgba()"));
+        assert!(!src.contains("capture_window_to_downloads_named"));
+    }
 
     #[test]
     fn advisor_settings_parse_and_clamp() {

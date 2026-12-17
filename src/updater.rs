@@ -211,12 +211,23 @@ pub fn capture_window_to_downloads() -> Result<String, String> {
 /// Capture to Downloads/<name>, overwritten each run (screenshot
 /// set: main / advisor / manual, Shawn).
 pub fn capture_window_to_downloads_named(name: &str) -> Result<String, String> {
+    let (w, h, rgba) = capture_foreground_rgba()?;
+    let path = downloads_dir().join(name);
+    save_png_rgba(&path, w, h, &rgba)?;
+    Ok(name.to_string())
+}
+
+/// Grab the foreground window's pixels NOW, synchronously.
+/// The screenshot-set sequence must call this before switching
+/// overlays: capturing on a spawned thread raced the overlay
+/// switch, so all three files showed whichever view was up
+/// when the thread finally ran (Shawn: all three = Advisor).
+/// PNG encoding/writing can still happen off-thread with the
+/// returned buffer.
+pub fn capture_foreground_rgba() -> Result<(u32, u32, Vec<u8>), String> {
     #[cfg(windows)]
     {
-        let (w, h, rgba) = capture_foreground_window()?;
-        let path = downloads_dir().join(name);
-        save_png_rgba(&path, w, h, &rgba)?;
-        Ok(name.to_string())
+        capture_foreground_window()
     }
     #[cfg(not(windows))]
     {
