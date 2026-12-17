@@ -29,8 +29,8 @@ const TRACK: egui::Color32 = egui::Color32::from_rgb(44, 54, 72);
 /// segmented sci-fi lettering like the Reality Shift artwork
 /// (Shawn). Body UI stays clean neutral sans.
 fn register_title_font(ctx: &egui::Context) {
-    let id = egui::Id::new("mr_orbitron_registered");
-    if ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) { return; }
+    let id = egui::Id::new("mr_orbitron_registered_pass");
+    if ctx.data(|d| d.get_temp::<u64>(id)).is_some() { return; }
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("orbitron".to_owned(),
         egui::FontData::from_static(
@@ -38,7 +38,8 @@ fn register_title_font(ctx: &egui::Context) {
     fonts.families.insert(egui::FontFamily::Name("orbitron".into()),
         vec!["orbitron".to_owned()]);
     ctx.set_fonts(fonts);
-    ctx.data_mut(|d| d.insert_temp(id, true));
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(id, pass));
 }
 
 /// Title font, safe on the very first frame. CRASH FIX (2026-12-16,
@@ -50,10 +51,16 @@ fn register_title_font(ctx: &egui::Context) {
 /// immediately. Only use the family once it is actually bound;
 /// fall back to proportional for that first frame.
 fn title_font_id(ctx: &egui::Context) -> egui::FontId {
-    let family = egui::FontFamily::Name("orbitron".into());
-    let bound = ctx.fonts(|f| f.definitions().families.contains_key(&family));
+    // Bound only from the pass AFTER registration (set_fonts
+    // activates at the start of the next pass).
+    let registered_pass = ctx.data(|d| {
+        d.get_temp::<u64>(egui::Id::new("mr_orbitron_registered_pass"))
+    });
+    let bound = registered_pass
+        .map(|p| ctx.cumulative_pass_nr() > p)
+        .unwrap_or(false);
     if bound {
-        egui::FontId::new(20.0, family)
+        egui::FontId::new(20.0, egui::FontFamily::Name("orbitron".into()))
     } else {
         egui::FontId::proportional(20.0)
     }
