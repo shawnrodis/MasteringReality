@@ -17,6 +17,13 @@ jobs:
         run: |
           cargo build --release --lib
           cargo build --release --bin mastering_reality_standalone
+      - name: Verify icon resource embedded in standalone exe
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target/release/mastering_reality_standalone.exe")
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          if (-not $text.Contains(".rsrc")) { throw "No .rsrc section in standalone exe - icon not embedded" }
+          Write-Host "Icon .rsrc section present in standalone exe"
       - name: Stage VST3 bundle
         shell: pwsh
         run: |

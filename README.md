@@ -1,6 +1,8 @@
+<img src="assets/icon.png" width="96" alt="Mastering Reality icon">
+
 # Mastering Reality
 
-All-in-one mastering plugin (VST3 + standalone), charcoal hardware-console look with a quiet space nod, named for the band Reality Shift. Built to replace a whole mastering chain
+All-in-one mastering plugin (VST3 + standalone), charcoal hardware-console look with ion-blue accent and a space touch, named for the band Reality Shift. Built to replace a whole mastering chain
 with one window — and to auto-dial the settings, leaving the fine-tuning
 to you.
 

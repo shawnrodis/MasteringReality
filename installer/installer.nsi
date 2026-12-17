@@ -15,6 +15,8 @@ InstallDirRegKey HKLM "Software\MasteringReality" "InstallDir"
 
 !include "MUI2.nsh"
 !define MUI_ABORTWARNING
+!define MUI_ICON "..\assets\icon.ico"
+!define MUI_UNICON "..\assets\icon.ico"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 Var VST3Dir
@@ -58,12 +60,13 @@ FunctionEnd
 Section "Mastering Reality (standalone + VST3)"
   SetOutPath "$INSTDIR"
   File "..\bundle\MasteringReality.exe"
+  File /oname=MasteringReality.ico "..\assets\icon.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "Software\MasteringReality" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "Software\MasteringReality" "VST3Dir" "$VST3Dir"
   CreateDirectory "$SMPROGRAMS\Mastering Reality"
-  CreateShortcut "$SMPROGRAMS\Mastering Reality\Mastering Reality.lnk" "$INSTDIR\MasteringReality.exe"
-  CreateShortcut "$DESKTOP\Mastering Reality.lnk" "$INSTDIR\MasteringReality.exe"
+  CreateShortcut "$SMPROGRAMS\Mastering Reality\Mastering Reality.lnk" "$INSTDIR\MasteringReality.exe" "" "$INSTDIR\MasteringReality.ico"
+  CreateShortcut "$DESKTOP\Mastering Reality.lnk" "$INSTDIR\MasteringReality.exe" "" "$INSTDIR\MasteringReality.ico"
 
   SetOutPath "$VST3Dir\MasteringReality.vst3\Contents\x86_64-win"
   File "..\bundle\MasteringReality.vst3\Contents\x86_64-win\MasteringReality.vst3"
@@ -71,6 +74,7 @@ SectionEnd
 
 Section "Uninstall"
   Delete "$INSTDIR\MasteringReality.exe"
+  Delete "$INSTDIR\MasteringReality.ico"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Mastering Reality\Mastering Reality.lnk"
