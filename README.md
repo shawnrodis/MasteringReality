@@ -231,12 +231,13 @@ header).
   Reinstall / patch keep it current (never downgrades).
 - **Knobs**: drag vertically, Shift for fine, double-click resets.
 
-**Reality Shift Mode** (top-right toggle, on by default, remembered):
+**Reality Shift Mode** (top-right toggle, off by default, remembered):
 clever Reality Shift song-title section names — Fractured Match EQ,
 Atomic Multiband Compressor, Elephant Glue + Soft Clip, Pineapple
 Drive, Zero Oxygen Front End, Moonlight Room Corrector, Shattering
 Limiter, Interstellar Auto — in a full space theme (starfield, violet
-nebula, amber corona glow). Turn it off for plain functional titles
+nebula, amber corona glow). Normal mode is the default view; leave
+Reality Shift Mode off for plain functional titles
 (Full Auto, Drive, and so on) and a clean professional look based on
 iZotope Ozone 12 Advanced: dark charcoal modules, restrained
 teal/cyan accent, subtle header dividers.

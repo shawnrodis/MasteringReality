@@ -1294,16 +1294,21 @@ fn capture_preset(params: &MasteringParams, name: &str) -> crate::presets::Prese
 }
 
 /// Reality Shift Mode (Shawn): clever names + space theme on,
-/// plain professional (Ozone-style) normal mode off. Persisted,
-/// default on.
+/// plain professional (Ozone-style) normal mode off. Persisted;
+/// Normal mode is the fresh-install default, while an existing
+/// saved preference is respected.
+fn parse_rs_mode_pref(saved: Option<&str>) -> bool {
+    matches!(saved.map(str::trim), Some(t) if t.eq_ignore_ascii_case("on"))
+}
+
 fn read_rs_mode(ctx: &egui::Context) -> bool {
     let rs_id = egui::Id::new("mr_reality_shift_mode");
     ctx.data(|d| d.get_temp::<bool>(rs_id)).unwrap_or_else(|| {
-        let on = std::fs::read_to_string(
+        let saved = std::fs::read_to_string(
             crate::presets::user_preset_dir().parent()
                 .map(|p| p.join("reality-shift-mode.txt"))
-                .unwrap_or_default())
-            .map(|t| t.trim() != "off").unwrap_or(true);
+                .unwrap_or_default()).ok();
+        let on = parse_rs_mode_pref(saved.as_deref());
         ctx.data_mut(|d| d.insert_temp(rs_id, on));
         on
     })
@@ -2218,8 +2223,9 @@ pub fn create(
                 };
 
                 // Reality Shift Mode (Shawn): clever song-title
-                // names on/off, top-right toggle, persisted,
-                // default on. Off = plain functional titles.
+                // names on/off, top-right toggle, persisted.
+                // Normal mode is the fresh-install default; off =
+                // plain functional titles.
                 let rs_mode = read_rs_mode(ctx);
                 set_rs_mode(rs_mode);
                 starfield(ui, rs_mode);
@@ -3986,6 +3992,17 @@ mod title_font_tests {
             .contains("Interstellar"));
         assert!(manual_text("Flip Interstellar Auto on", true)
             .contains("Interstellar Auto"));
+    }
+
+    /// Normal mode is the fresh-install default (Shawn), but a
+    /// saved Reality Shift Mode preference still wins.
+    #[test]
+    fn reality_shift_mode_default_off_saved_preference_respected() {
+        assert!(!parse_rs_mode_pref(None));
+        assert!(!parse_rs_mode_pref(Some("off")));
+        assert!(parse_rs_mode_pref(Some("on")));
+        assert!(parse_rs_mode_pref(Some(" ON\n")));
+        assert!(!parse_rs_mode_pref(Some("")));
     }
 
     /// Regression (Shawn: screenshot button crashes the app):
