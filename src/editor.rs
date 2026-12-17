@@ -1373,6 +1373,117 @@ fn parse_advisor_settings(answer: &str) -> Vec<(String, f32)> {
     out
 }
 
+/// Plain knob name for an advisor setting id (Shawn: raw ids like
+/// hpf_freq / mb1_thr in the proposed list mean nothing). Mode
+/// aware for the clever names.
+fn advisor_plain_name(id: &str, rs_mode: bool) -> String {
+    let band = |n: usize| match n {
+        1 => "Low", 2 => "Low-mid", 3 => "High-mid", _ => "High",
+    };
+    match id {
+        "hpf_freq" => "Front End Low cut".into(),
+        "lowpass_freq" => "Front End Cut Off".into(),
+        "lowpass_res" => "Front End Resonance".into(),
+        "lowpass_gain" => "Front End Gain".into(),
+        "input_trim" => "Input trim".into(),
+        "eq_amount" => "EQ Amount".into(),
+        "bus_thr" => "Glue Threshold".into(),
+        "bus_ratio" => "Glue Ratio".into(),
+        "bus_attack" => "Glue Attack".into(),
+        "bus_release" => "Glue Release".into(),
+        "bus_makeup" => "Glue Makeup".into(),
+        "clip_drive" => if rs_mode { "Pineapple Drive".into() }
+                        else { "Soft Clip Drive".into() },
+        "ceiling" => "Limiter Ceiling".into(),
+        "target_lufs" => "Target loudness".into(),
+        "output_gain" => "Output gain".into(),
+        _ => {
+            if let Some(n) = id.strip_prefix("eq")
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|n| (1..=EQ_BANDS).contains(n)) {
+                let f = EQ_FREQS[n - 1];
+                let fs = if f >= 1000.0 {
+                    format!("{:.0} kHz", f / 1000.0)
+                } else { format!("{f:.0} Hz") };
+                return format!("EQ band {n} ({fs}) gain");
+            }
+            for (prefix, label) in [("mb", "Multiband")] {
+                if let Some(rest) = id.strip_prefix(prefix) {
+                    if let Some((num, kind)) = rest.split_once('_') {
+                        if let Ok(n) = num.parse::<usize>() {
+                            if (1..=4).contains(&n) {
+                                let k = match kind {
+                                    "thr" => "Threshold",
+                                    "ratio" => "Ratio",
+                                    "makeup" => "Makeup",
+                                    _ => kind,
+                                };
+                                return format!(
+                                    "{label} {} {k}", band(n));
+                            }
+                        }
+                    }
+                }
+            }
+            id.to_string()
+        }
+    }
+}
+
+/// Value with its unit, rounded the way the knob readouts are.
+fn advisor_format_value(id: &str, v: f32) -> String {
+    match id {
+        "hpf_freq" | "lowpass_freq" => format!("{v:.0} Hz"),
+        "bus_attack" | "bus_release" => format!("{v:.0} ms"),
+        "bus_ratio" | "mb1_ratio" | "mb2_ratio" | "mb3_ratio"
+            | "mb4_ratio" => format!("{v:.1}:1"),
+        "target_lufs" => format!("{v:.0} LUFS"),
+        "ceiling" => format!("{v:.1} dBTP"),
+        "eq_amount" => format!("{:.0} %", v * 100.0),
+        "lowpass_res" => format!("{v:.2}"),
+        _ => format!("{v:+.1} dB"),
+    }
+}
+
+/// Answer text for display: the machine-readable settings block
+/// is collapsed away (the proposed-changes list below shows it
+/// in plain language); the explanation stays.
+fn advisor_display_text(answer: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut in_block = false;
+    for line in answer.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            if t.contains("settings") && !in_block {
+                in_block = true;
+                continue;
+            }
+            if in_block {
+                in_block = false;
+                continue;
+            }
+        }
+        if !in_block { out.push(line); }
+    }
+    out.join("\n").trim().to_string()
+}
+
+/// Proposals that actually change something (Shawn: unchanged
+/// 30 -> 30 rows are noise). Tolerance covers float dust and
+/// sub-knob-step nudges.
+fn advisor_visible_proposals(
+    proposals: &[(String, f32)],
+    current: impl Fn(&str) -> Option<f32>,
+) -> Vec<(String, f32, Option<f32>)> {
+    proposals.iter()
+        .map(|(id, v)| (id.clone(), *v, current(id)))
+        .filter(|(_, v, cur)| match cur {
+            Some(c) => (v - c).abs() > 0.05,
+            None => true,
+        })
+        .collect()
+}
+
 fn rescue_space_key(ctx: &egui::Context) -> bool {
     if !ctx.wants_keyboard_input() {
         return false;
@@ -2659,32 +2770,77 @@ pub fn create(
                             });
                         }
                         ui.add_space(8.0);
-                        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                            ui.label(egui::RichText::new(if answer.is_empty() {
-                                    "Ask a question and the advisor will read the measurements and suggest tweaks."
-                                } else { &answer })
-                                .color(STAR).size(13.0));
-                        });
                         // Advisor Apply: proposed changes list,
                         // guardrail-clamped, never auto-applied.
+                        // Answer + proposals scroll together in the
+                        // space left; Apply/Discard are pinned below
+                        // the scroll area so they are always
+                        // reachable (Shawn: long answers pushed
+                        // Apply below the panel fold).
                         let proposals = parse_advisor_settings(&answer);
                         let dismissed = ctx.data(|d| d.get_temp::<String>(
                             egui::Id::new("mr_advisor_dismissed")))
                             .unwrap_or_default();
-                        if !proposals.is_empty() && dismissed != answer {
-                            ui.add_space(8.0);
+                        let show_proposals = !proposals.is_empty()
+                            && dismissed != answer;
+                        let visible = if show_proposals {
+                            advisor_visible_proposals(&proposals, |id| {
+                                float_params(&params).iter()
+                                    .find(|(i, _)| *i == id)
+                                    .map(|(_, p)| p.value())
+                            })
+                        } else { Vec::new() };
+                        let display = advisor_display_text(&answer);
+                        // Reserve the pinned button row.
+                        let footer = if show_proposals { 44.0 } else { 0.0 };
+                        let scroll_h = (ui.available_height() - footer)
+                            .max(80.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
                             ui.label(egui::RichText::new(
-                                "Proposed changes (nothing applied yet):")
-                                .color(accent_light()).strong().size(12.0));
-                            for (id, v) in &proposals {
-                                let cur = float_params(&params).iter()
-                                    .find(|(i, _)| i == id)
-                                    .map(|(_, p)| p.value());
-                                ui.label(egui::RichText::new(match cur {
-                                    Some(c) => format!("{id}: {c:.2} -> {v:.2}"),
-                                    None => format!("{id}: -> {v:.2}"),
-                                }).color(STAR).size(12.0).monospace());
+                                if display.is_empty() {
+                                    "Ask a question and the advisor will read the measurements and suggest tweaks."
+                                } else { &display })
+                                .color(STAR).size(13.0));
+                            if show_proposals {
+                                ui.add_space(8.0);
+                                if visible.is_empty() {
+                                    ui.label(egui::RichText::new(
+                                        "The advisor's suggestions match your current settings — nothing to change.")
+                                        .color(accent_light()).strong()
+                                        .size(12.0));
+                                } else {
+                                    ui.label(egui::RichText::new(
+                                        "Proposed changes (nothing applied yet):")
+                                        .color(accent_light()).strong()
+                                        .size(12.0));
+                                    for (id, v, cur) in &visible {
+                                        ui.label(egui::RichText::new(
+                                            match cur {
+                                                Some(c) => format!(
+                                                    "{}: {} -> {}",
+                                                    advisor_plain_name(
+                                                        id, rs_mode),
+                                                    advisor_format_value(
+                                                        id, *c),
+                                                    advisor_format_value(
+                                                        id, *v)),
+                                                None => format!(
+                                                    "{}: -> {}",
+                                                    advisor_plain_name(
+                                                        id, rs_mode),
+                                                    advisor_format_value(
+                                                        id, *v)),
+                                            })
+                                            .color(STAR).size(12.0));
+                                    }
+                                }
                             }
+                        });
+                        if show_proposals {
+                            ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 if engaged_button(ui,
                                     "Apply advisor suggestions", false).clicked() {
@@ -2699,7 +2855,7 @@ pub fn create(
                                     if stack.len() > 20 { stack.remove(0); }
                                     ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                                     let fps = float_params(&params);
-                                    for (id, v) in &proposals {
+                                    for (id, v, _) in &visible {
                                         if let Some((_, par)) = fps.iter()
                                             .find(|(i, _)| i == id) {
                                             setter.begin_set_parameter(*par);
@@ -2710,7 +2866,7 @@ pub fn create(
                                     if let Ok(mut sh) = shared.lock() {
                                         sh.status = format!(
                                             "Applied {} advisor suggestion(s). Undo restores previous settings.",
-                                            proposals.len());
+                                            visible.len());
                                     }
                                     let ans = answer.clone();
                                     ctx.data_mut(|d| d.insert_temp(
@@ -3923,6 +4079,42 @@ mod title_font_tests {
                              ("bus_thr".to_string(), -14.0),
                              ("clip_drive".to_string(), 0.0)]);
         assert!(parse_advisor_settings("no block eq3=1").is_empty());
+    }
+
+    #[test]
+    fn advisor_proposals_plain_hidden_unchanged_collapsed() {
+        // Plain knob names, never raw ids (Shawn).
+        assert_eq!(advisor_plain_name("hpf_freq", false),
+                   "Front End Low cut");
+        assert_eq!(advisor_plain_name("mb1_thr", false),
+                   "Multiband Low Threshold");
+        assert_eq!(advisor_plain_name("bus_attack", false),
+                   "Glue Attack");
+        assert_eq!(advisor_plain_name("eq1", false),
+                   "EQ band 1 (60 Hz) gain");
+        assert_eq!(advisor_plain_name("clip_drive", true),
+                   "Pineapple Drive");
+        assert_eq!(advisor_plain_name("clip_drive", false),
+                   "Soft Clip Drive");
+        assert_eq!(advisor_format_value("hpf_freq", 60.0), "60 Hz");
+        assert_eq!(advisor_format_value("bus_ratio", 2.0), "2.0:1");
+        // Settings block collapsed out of the displayed answer.
+        let ans = "Tighten the low end.\n```settings\nhpf_freq=60\neq1=-3\n```\nThat should help.";
+        let disp = advisor_display_text(ans);
+        assert!(disp.contains("Tighten the low end."));
+        assert!(disp.contains("That should help."));
+        assert!(!disp.contains("hpf_freq"));
+        assert!(!disp.contains("settings"));
+        // Unchanged proposals hidden (30 -> 30, Shawn).
+        let props = vec![("hpf_freq".to_string(), 30.0),
+                         ("eq1".to_string(), -3.0)];
+        let vis = advisor_visible_proposals(&props, |id| match id {
+            "hpf_freq" => Some(30.0),
+            "eq1" => Some(0.0),
+            _ => None,
+        });
+        assert_eq!(vis.len(), 1);
+        assert_eq!(vis[0].0, "eq1");
     }
 
     /// String audit, enforced (Shawn screenshot: "Interstellar
