@@ -50,7 +50,9 @@ fn register_title_font(ctx: &egui::Context) {
 /// using Orbitron in the same first frame therefore panicked
 /// immediately. Only use the family once it is actually bound;
 /// fall back to proportional for that first frame.
-fn title_font_id(ctx: &egui::Context) -> egui::FontId {
+fn title_font_id(ctx: &egui::Context) -> egui::FontId { title_font_id_themed(ctx, true) }
+fn title_font_id_themed(ctx: &egui::Context, space_theme: bool) -> egui::FontId {
+    if !space_theme { return egui::FontId::proportional(20.0); }
     // Bound only from the pass AFTER registration (set_fonts
     // activates at the start of the next pass).
     let registered_pass = ctx.data(|d| {
@@ -66,12 +68,23 @@ fn title_font_id(ctx: &egui::Context) -> egui::FontId {
     }
 }
 
-fn starfield(ui: &egui::Ui) {
+fn starfield(ui: &egui::Ui, space_theme: bool) {
     let rect = ui.ctx().screen_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::background());
-    painter.rect_filled(rect, 0.0, SPACE_BG);
+    // Normal mode: clean charcoal pro look, no decoration.
+    // Reality Shift Mode: deep space + nebula glow + starfield.
+    painter.rect_filled(rect, 0.0,
+        if space_theme { SPACE_BG } else { egui::Color32::from_rgb(22, 23, 25) });
+    if !space_theme { return; }
+    for (fx, fy, r, c) in [(0.18, 0.22, 260.0, NEBULA), (0.82, 0.75, 320.0, VIOLET),
+                           (0.65, 0.15, 180.0, CYAN)] {
+        painter.circle_filled(
+            egui::pos2(rect.left() + rect.width() * fx,
+                       rect.top() + rect.height() * fy),
+            r, c.gamma_multiply(0.05));
+    }
     let mut seed = 0x2545F491u32;
-    for _ in 0..260 {
+    for _ in 0..420 {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         let x = rect.left() + (seed % 10000) as f32 / 10000.0 * rect.width();
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
@@ -1775,7 +1788,6 @@ pub fn create(
                 .frame(egui::Frame::none())
                 .show(ctx, |ui| {
                 register_title_font(ctx);
-                starfield(ui);
                 let full = ui.max_rect();
                 let lay = layout::compute(full.width(), full.height());
                 let rect = |r: layout::Rect| {
@@ -1798,6 +1810,7 @@ pub fn create(
                         ctx.data_mut(|d| d.insert_temp(rs_id, on));
                         on
                     });
+                starfield(ui, rs_mode);
 
                 // ---- Header (36) ----
                 ui.allocate_ui_at_rect(rect(lay.header), |ui| {
@@ -1805,7 +1818,7 @@ pub fn create(
                         // Small orbit mark — quiet space nod.
                         let (orbit, _) = ui.allocate_exact_size(
                             egui::vec2(34.0, 24.0), egui::Sense::hover());
-                        {
+                        if rs_mode {
                             let painter = ui.painter();
                             let c = orbit.center();
                             painter.circle_filled(c, 5.0, NEBULA);
@@ -1817,7 +1830,7 @@ pub fn create(
                             painter.circle_filled(c + egui::vec2(15.0, 0.0), 2.0, STAR);
                         }
                         ui.label(egui::RichText::new("MASTERING REALITY")
-                            .font(title_font_id(ctx))
+                            .font(title_font_id_themed(ctx, rs_mode))
                             .color(STAR));
                         ui.label(egui::RichText::new(format!("v{VERSION}"))
                             .color(CYAN).size(12.0));
@@ -3357,7 +3370,8 @@ mod title_font_tests {
             let hits = src.matches(g).count();
             assert_eq!(hits, 0, "tofu glyph U+{:04X} in editor.rs", g as u32);
         }
-        assert!(!src.contains("\\u{25cf}"), "escaped tofu glyph");
+        let esc = format!("\\u{{{:x}}}", 0x25cf);
+        assert_eq!(src.matches(&esc).count(), 0, "escaped tofu glyph");
     }
 
     /// Text fields must accept typed input once focused (advisor
