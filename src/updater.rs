@@ -253,7 +253,7 @@ fn capture_foreground_window() -> Result<(u32, u32, Vec<u8>), String> {
     extern "system" {
         fn GetForegroundWindow() -> Hwnd;
         fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
-        fn GetWindowDC(hwnd: Hwnd) -> Hdc;
+        fn GetDC(hwnd: Hwnd) -> Hdc;
         fn CreateCompatibleDC(hdc: Hdc) -> Hdc;
         fn CreateCompatibleBitmap(hdc: Hdc, w: i32, h: i32) -> *mut c_void;
         fn SelectObject(hdc: Hdc, obj: *mut c_void) -> *mut c_void;
@@ -275,16 +275,24 @@ fn capture_foreground_window() -> Result<(u32, u32, Vec<u8>), String> {
         }
         let w = (rect.right - rect.left).max(1);
         let h = (rect.bottom - rect.top).max(1);
-        let win_dc = GetWindowDC(hwnd);
-        if win_dc.is_null() { return Err("could not get window device context".into()); }
+        // Capture from the SCREEN DC at the window rect, not
+        // GetWindowDC: the editor is an OpenGL surface, and
+        // BitBlt from its window DC returns a stale frame —
+        // all three screenshot-set files came out identical
+        // (Shawn: main/advisor/manual all showed main; before
+        // that, all Advisor). The screen DC holds the actual
+        // composited pixels currently displayed.
+        let win_dc = GetDC(std::ptr::null_mut());
+        if win_dc.is_null() { return Err("could not get screen device context".into()); }
         let mem_dc = CreateCompatibleDC(win_dc);
         let bmp = CreateCompatibleBitmap(win_dc, w, h);
         if mem_dc.is_null() || bmp.is_null() {
-            ReleaseDC(hwnd, win_dc);
+            ReleaseDC(std::ptr::null_mut(), win_dc);
             return Err("could not create capture bitmap".into());
         }
         let old = SelectObject(mem_dc, bmp);
-        let ok = BitBlt(mem_dc, 0, 0, w, h, win_dc, 0, 0, SRCCOPY);
+        let ok = BitBlt(mem_dc, 0, 0, w, h, win_dc,
+                        rect.left, rect.top, SRCCOPY);
         let mut bgra = vec![0u8; (w * h * 4) as usize];
         let mut info = BitmapInfoHeader {
             size: std::mem::size_of::<BitmapInfoHeader>() as u32,
@@ -297,7 +305,7 @@ fn capture_foreground_window() -> Result<(u32, u32, Vec<u8>), String> {
         SelectObject(mem_dc, old);
         DeleteObject(bmp);
         DeleteDC(mem_dc);
-        ReleaseDC(hwnd, win_dc);
+        ReleaseDC(std::ptr::null_mut(), win_dc);
         if lines == 0 { return Err("window capture failed".into()); }
         // BGRA -> RGBA, force opaque.
         let mut rgba = Vec::with_capacity(bgra.len());

@@ -3273,7 +3273,12 @@ pub fn create(
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
                         knob(ui, setter, &params.eq_amount, "Amount", 50.0);
-                        ui.separator();
+                        // NOT ui.separator(): in a horizontal layout
+                        // it expands to the full remaining height,
+                        // pushing the caption below the section clip
+                        // (Shawn: white spots = clipped letter tops
+                        // at the bottom-left, both modes).
+                        ui.add_space(10.0);
                         // Band gains at a glance (node values; the
                         // old fader row duplicated these — removed,
                         // Shawn: "what is this for if the
@@ -3886,6 +3891,14 @@ mod title_font_tests {
             .next().unwrap();
         assert!(src.contains("capture_foreground_rgba()"));
         assert!(!src.contains("capture_window_to_downloads_named"));
+        // Capture must read the composited screen, not the GL
+        // window DC (stale frame -> identical files, Shawn).
+        let upd = include_str!("updater.rs");
+        assert!(upd.contains("GetDC(std::ptr::null_mut())"));
+        assert!(!upd.contains("let win_dc = GetWindowDC"));
+        // No full-height separator beside Amount (clipped
+        // caption letter-tops = white spots, Shawn).
+        assert!(!src.contains("eq_amount, \"Amount\", 50.0);\n                        ui.separator()"));
     }
 
     #[test]
