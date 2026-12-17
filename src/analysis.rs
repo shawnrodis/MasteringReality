@@ -17,6 +17,11 @@ pub struct Spectrum {
     filled: usize,
     since_fft: usize,
     pub band_db: [f64; EQ_BANDS],
+    /// Accumulated band power (energy-domain averaging: loud
+    /// sections dominate the curve like they dominate perception;
+    /// the old dB-domain running average weighted a quiet intro
+    /// the same as the chorus and barely moved after minutes).
+    band_energy: [f64; EQ_BANDS],
     /// Live analyzer trace: 64 log-spaced bins 40 Hz-16 kHz, dB,
     /// smoothed (fast attack, slow release). Display only.
     pub live_bins: [f32; 64],
@@ -32,12 +37,14 @@ impl Spectrum {
             .collect();
         Self {
             buffer: vec![0.0; FFT_SIZE], pos: 0, filled: 0, since_fft: 0,
-            band_db: [0.0; EQ_BANDS], live_bins: [-70.0; 64], frames: 0,
+            band_db: [0.0; EQ_BANDS], band_energy: [0.0; EQ_BANDS],
+            live_bins: [-70.0; 64], frames: 0,
             planner: FftPlanner::new(), window,
         }
     }
     pub fn reset(&mut self) {
         self.band_db = [0.0; EQ_BANDS];
+        self.band_energy = [0.0; EQ_BANDS];
         self.live_bins = [-70.0; 64];
         self.frames = 0; self.filled = 0; self.pos = 0; self.since_fft = 0;
     }
@@ -107,22 +114,22 @@ impl Spectrum {
         if total < 1e-4 { return; }
         for b in 0..EQ_BANDS {
             if counts[b] > 0 {
-                let db = 10.0 * (sums[b] / counts[b] as f64 + 1e-12).log10();
-                // Running average in dB domain.
-                self.band_db[b] = if self.frames == 0 {
-                    db
-                } else {
-                    self.band_db[b] + (db - self.band_db[b]) / (self.frames as f64 + 1.0)
-                };
+                self.band_energy[b] += sums[b] / counts[b] as f64;
+                let avg = self.band_energy[b] / (self.frames as f64 + 1.0);
+                self.band_db[b] = 10.0 * (avg + 1e-12).log10();
             }
         }
         self.frames += 1;
     }
-    /// Curve normalized so the 1 kHz band = 0 dB (shape only).
+    /// Curve normalized to zero mean across bands (shape only).
+    /// The old 1 kHz-only normalization meant any midrange level
+    /// difference offset the ENTIRE curve and skewed every
+    /// correction (Shawn: EQ match "doesn't sound like the EQ
+    /// curve of the song at all").
     pub fn normalized(&self) -> [f32; EQ_BANDS] {
-        let ref_db = self.band_db[3];
+        let mean = self.band_db.iter().sum::<f64>() / EQ_BANDS as f64;
         let mut out = [0f32; EQ_BANDS];
-        for i in 0..EQ_BANDS { out[i] = (self.band_db[i] - ref_db) as f32; }
+        for i in 0..EQ_BANDS { out[i] = (self.band_db[i] - mean) as f32; }
         out
     }
 }
@@ -237,13 +244,104 @@ pub fn load_reference(path: &std::path::Path) -> Result<ReferenceInfo, String> {
     })
 }
 
-/// Suggested corrective EQ gains (dB per band), capped.
+/// Suggested corrective EQ gains (dB per band) to move the
+/// track's tonal SHAPE toward the reference's.
+///
+/// Fixes vs the old (reference-input).clamp(-4,4):
+/// - Mean offset removed: match shape, not absolute level (an
+///   overall level difference must not become a broadband boost/
+///   cut fighting the loudness stage).
+/// - Neighbor smoothing so corrections are musical curves, not
+///   zigzag boosts/cuts between adjacent bands.
+/// - Cap ±6 dB in the mids (the old ±4 left curves visibly apart
+///   when bands differed by 6-8 dB), ±4 dB at the 60 Hz / 12 kHz
+///   extremes to protect sub rumble and harshness, soft-kneed.
 pub fn suggest_eq(input: &[f32; EQ_BANDS], reference: &[f32; EQ_BANDS]) -> [f32; EQ_BANDS] {
+    let mut diff = [0f32; EQ_BANDS];
+    for i in 0..EQ_BANDS { diff[i] = reference[i] - input[i]; }
+    let mean = diff.iter().sum::<f32>() / EQ_BANDS as f32;
+    for d in &mut diff { *d -= mean; }
+    // Smooth across neighbors (0.25 / 0.5 / 0.25).
+    let mut smooth = [0f32; EQ_BANDS];
+    for i in 0..EQ_BANDS {
+        let lo = if i == 0 { diff[0] } else { diff[i - 1] };
+        let hi = if i == EQ_BANDS - 1 { diff[EQ_BANDS - 1] } else { diff[i + 1] };
+        smooth[i] = 0.25 * lo + 0.5 * diff[i] + 0.25 * hi;
+    }
     let mut out = [0f32; EQ_BANDS];
     for i in 0..EQ_BANDS {
-        out[i] = (reference[i] - input[i]).clamp(-4.0, 4.0);
+        let cap = if i == 0 || i == EQ_BANDS - 1 { 4.0 } else { 6.0 };
+        // Soft knee: full correction inside cap, eases beyond.
+        out[i] = cap * (smooth[i] / cap).tanh();
     }
     out
+}
+
+#[cfg(test)]
+mod eq_tests {
+    use super::{suggest_eq, EQ_BANDS};
+
+    fn shape(c: &[f32; EQ_BANDS]) -> [f32; EQ_BANDS] {
+        let m = c.iter().sum::<f32>() / EQ_BANDS as f32;
+        std::array::from_fn(|i| c[i] - m)
+    }
+
+    #[test]
+    fn after_eq_approx_equals_reference_shape() {
+        // Synthetic track vs reference with realistic differences.
+        let input = [6.0, 5.0, 2.0, 0.0, -1.0, -3.0, -5.0, -8.0];
+        let reference = [3.0, 4.0, 3.0, 1.0, 1.0, 0.0, -1.0, -3.0];
+        let corr = suggest_eq(&input, &reference);
+        let after: [f32; EQ_BANDS] =
+            std::array::from_fn(|i| input[i] + corr[i]);
+        let (a, r) = (shape(&after), shape(&reference));
+        for i in 0..EQ_BANDS {
+            assert!((a[i] - r[i]).abs() < 1.6,
+                "band {i}: after {} vs reference {}", a[i], r[i]);
+        }
+        // And strictly closer than no correction.
+        let err = |c: &[f32; EQ_BANDS]| -> f32 {
+            shape(c).iter().zip(shape(&reference))
+                .map(|(x, y)| (x - y).abs()).sum()
+        };
+        assert!(err(&after) < err(&input) * 0.45);
+    }
+
+    #[test]
+    fn sign_is_correct_boost_where_reference_is_hotter() {
+        let input = [0.0; EQ_BANDS];
+        let mut reference = [0.0; EQ_BANDS];
+        reference[5] = 4.0; // reference hotter at 5 kHz
+        let corr = suggest_eq(&input, &reference);
+        assert!(corr[5] > 1.0, "should boost 5k, got {}", corr[5]);
+        // Reference colder in lows -> cut lows.
+        let mut reference2 = [0.0; EQ_BANDS];
+        reference2[0] = -4.0;
+        assert!(suggest_eq(&input, &reference2)[0] < -1.0);
+    }
+
+    #[test]
+    fn overall_level_offset_does_not_skew_correction() {
+        let input = [6.0, 5.0, 2.0, 0.0, -1.0, -3.0, -5.0, -8.0];
+        let reference = [3.0, 4.0, 3.0, 1.0, 1.0, 0.0, -1.0, -3.0];
+        let louder_ref: [f32; EQ_BANDS] =
+            std::array::from_fn(|i| reference[i] + 10.0);
+        let a = suggest_eq(&input, &reference);
+        let b = suggest_eq(&input, &louder_ref);
+        for i in 0..EQ_BANDS {
+            assert!((a[i] - b[i]).abs() < 1e-4,
+                "band {i} changed with pure level offset");
+        }
+    }
+
+    #[test]
+    fn extremes_are_protected() {
+        let input = [0.0; EQ_BANDS];
+        let reference = [20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 20.0];
+        let corr = suggest_eq(&input, &reference);
+        assert!(corr[0] <= 4.0 && corr[EQ_BANDS - 1] <= 4.0);
+        assert!(corr.iter().all(|c| c.abs() <= 6.0));
+    }
 }
 
 /// Band dynamics stats for multiband auto-suggest.
