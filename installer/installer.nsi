@@ -66,14 +66,17 @@ FunctionEnd
 Section "Mastering Reality (standalone + VST3)"
   SetOutPath "$INSTDIR"
   File "..\bundle\MasteringReality.exe"
-  File /oname=MasteringReality.ico "..\assets\icon.ico"
+  Delete "$INSTDIR\MasteringReality.ico"
+  File /oname=MasteringReality-icon-v2.ico "..\assets\icon.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "Software\MasteringReality" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "Software\MasteringReality" "VST3Dir" "$VST3Dir"
   CreateDirectory "$SMPROGRAMS\Mastering Reality"
-  CreateShortcut "$SMPROGRAMS\Mastering Reality\Mastering Reality.lnk" "$INSTDIR\MasteringReality.exe" "" "$INSTDIR\MasteringReality.ico"
-  CreateShortcut "$DESKTOP\Mastering Reality.lnk" "$INSTDIR\MasteringReality.exe" "" "$INSTDIR\MasteringReality.ico"
+  CreateShortcut "$SMPROGRAMS\Mastering Reality\Mastering Reality.lnk" "$INSTDIR\MasteringReality.exe" "" "$INSTDIR\MasteringReality-icon-v2.ico"
+  CreateShortcut "$DESKTOP\Mastering Reality.lnk" "$INSTDIR\MasteringReality.exe" "" "$INSTDIR\MasteringReality-icon-v2.ico"
 
+  ; Bust Windows icon cache: new icon filename above + shell refresh
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
   SetOutPath "$VST3Dir\MasteringReality.vst3\Contents\x86_64-win"
   File "..\bundle\MasteringReality.vst3\Contents\x86_64-win\MasteringReality.vst3"
 SectionEnd
@@ -81,6 +84,7 @@ SectionEnd
 Section "Uninstall"
   Delete "$INSTDIR\MasteringReality.exe"
   Delete "$INSTDIR\MasteringReality.ico"
+  Delete "$INSTDIR\MasteringReality-icon-v2.ico"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Mastering Reality\Mastering Reality.lnk"

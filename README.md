@@ -354,6 +354,13 @@ number unchanged), which the fingerprint check now detects.
 Reinstall / patch in the standalone always installs the latest
 build.
 
+**Patched 2026-12-17 (same version):** icon-cache bust — the
+installed shortcut icon now uses a new filename
+(`MasteringReality-icon-v2.ico`), old icon file removed, shortcuts
+recreated, and the shell notified, so Windows stops showing the
+old blue planet+orbit icon in the taskbar/desktop. CI now verifies
+the current icon image bytes inside the standalone exe.
+
 ## Donations
 
 Mastering Reality is free and open source, and it will stay that way.
