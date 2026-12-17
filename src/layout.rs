@@ -68,13 +68,13 @@ pub fn compute(win_w: f32, win_h: f32) -> Layout {
         header: r(10.0, 10.0, 1360.0, 36.0),
         bridge: r(10.0, 52.0, 1360.0, 158.0),
         manual: r(10.0, 52.0, 1360.0, 820.0),
-        left: r(10.0, 218.0, 520.0, 640.0),
+        left: r(10.0, 218.0, 520.0, 628.0),
         mid_top: r(540.0, 218.0, 460.0, 330.0),
-        mid_bottom: r(540.0, 556.0, 460.0, 302.0),
+        mid_bottom: r(540.0, 556.0, 460.0, 290.0),
         right_top: r(1010.0, 218.0, 360.0, 240.0),
         right_mid: r(1010.0, 466.0, 360.0, 184.0),
-        right_bottom: r(1010.0, 658.0, 360.0, 200.0),
-        footer: r(10.0, 864.0, 1360.0, 22.0),
+        right_bottom: r(1010.0, 658.0, 360.0, 188.0),
+        footer: r(10.0, 852.0, 1360.0, 38.0),
     }
 }
 
@@ -129,9 +129,9 @@ pub fn content_budgets() -> [Budget; 12] {
         Budget { name: "room width", available: inner(l.right_mid), needed:
             84.0 + ITEM_SPACING + 228.0 },
         Budget { name: "room knobs width", available: inner(l.right_mid), needed:
-            3.0 * knob_cell(36.0) + 2.0 * ITEM_SPACING },
+            3.0 * knob_cell(32.0) + 2.0 * ITEM_SPACING },
         Budget { name: "room height", available: l.right_mid.h, needed:
-            18.0 + 20.0 + 62.0 + 76.0 + 8.0 },
+            18.0 + 78.0 + 72.0 + 8.0 },
         // Left height: title + AUTO row + auto-match row + up to
         // two learning progress bars + reference label + graph +
         // selected-node readout + Amount row + caption + margins.

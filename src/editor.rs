@@ -644,6 +644,49 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
     }
 }
 
+/// LUFS history graph (short-term, -14 target line) — lives in
+/// the loudness bridge near the LUFS settings (Shawn), not footer.
+fn lufs_history(ui: &mut egui::Ui, ctx: &egui::Context,
+                short_term: f32, width: f32) {
+    let hist_id = egui::Id::new("mr_loud_history");
+    let mut hist = ctx.data(|d| d.get_temp::<Vec<f32>>(hist_id))
+        .unwrap_or_default();
+    let tick_id = egui::Id::new("mr_loud_history_tick");
+    let now = ctx.input(|i| i.time);
+    let last = ctx.data(|d| d.get_temp::<f64>(tick_id)).unwrap_or(0.0);
+    if now - last >= 0.25 && short_term > -69.0 {
+        ctx.data_mut(|d| d.insert_temp(tick_id, now));
+        hist.push(short_term);
+        if hist.len() > 240 { hist.remove(0); }
+        ctx.data_mut(|d| d.insert_temp(hist_id, hist.clone()));
+    }
+    ui.label(egui::RichText::new("LUFS HISTORY (SHORT-TERM)")
+        .color(MUTED).size(9.5));
+    let (hrect, _) = ui.allocate_exact_size(
+        egui::vec2(width, 26.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(hrect, 3.0, TRACK);
+    let ty = hrect.bottom() - ((-14.0f32 + 30.0) / 24.0) * hrect.height();
+    painter.line_segment(
+        [egui::pos2(hrect.left(), ty), egui::pos2(hrect.right(), ty)],
+        egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.8)));
+    painter.text(egui::pos2(hrect.right() - 3.0, ty - 6.0),
+        egui::Align2::RIGHT_CENTER, "-14",
+        egui::FontId::proportional(8.5), NEBULA);
+    if hist.len() > 1 {
+        let pts: Vec<egui::Pos2> = hist.iter().enumerate()
+            .map(|(i, v)| egui::pos2(
+                hrect.left() + hrect.width() * i as f32 / 239.0,
+                hrect.bottom() - (((*v + 30.0) / 24.0)
+                    .clamp(0.0, 1.0)) * hrect.height()))
+            .collect();
+        for w in pts.windows(2) {
+            painter.line_segment([w[0], w[1]],
+                egui::Stroke::new(1.5, CYAN));
+        }
+    }
+}
+
 /// Compressor activity strip: one mini GR bar per compressor with
 /// numeric readout and peak-hold tick, so it's obvious at a glance
 /// which compressor is hitting and by how much.
@@ -654,11 +697,11 @@ fn gr_strip(ui: &mut egui::Ui, items: &[(&str, f32)], peaks: &mut [f32; 6]) {
             peaks[i] = peaks[i].max(*gr);
             peaks[i] += 0.02; // decay toward 0 (gr is negative dB)
             if peaks[i] > 0.0 { peaks[i] = 0.0; }
-            cell(ui, 48.0, 92.0, |ui| {
+            cell(ui, 48.0, 82.0, |ui| {
                 let frac = (-gr / 12.0).clamp(0.0, 1.0);
                 let peak_frac = (-peaks[i] / 12.0).clamp(0.0, 1.0);
                 let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(16.0, 54.0), egui::Sense::hover());
+                    egui::vec2(16.0, 44.0), egui::Sense::hover());
                 let painter = ui.painter();
                 painter.rect_filled(rect, 3.0, TRACK);
                 let mut fill = rect;
@@ -750,7 +793,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Progress bars by the AUTO switch, Auto Loudness switch, section Auto suggest buttons, and in the wizards fill as learning settles and turn green DONE / LOCKED at 100%. Re-engage to re-learn. Set Amount and drag the EQ nodes any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. The INPUT LEVEL traffic light in the bridge is live: red TOO HOT (peaks above -1 dB or RMS above -12), amber TOO QUIET, green JUST RIGHT, grey NO SIGNAL. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history strip in the footer. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Progress bars by the AUTO switch, Auto Loudness switch, section Auto suggest buttons, and in the wizards fill as learning settles and turn green DONE / LOCKED at 100%. Re-engage to re-learn. Set Amount and drag the EQ nodes any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. The INPUT LEVEL traffic light in the bridge is live: red TOO HOT (peaks above -1 dB or RMS above -12), amber TOO QUIET, green JUST RIGHT, grey NO SIGNAL. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history graph in the loudness bridge. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + node gains); the filled area is the correction. Drag the numbered nodes to fine-tune on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -2326,7 +2369,7 @@ pub fn create(
                                         .unwrap_or(0.0);
                                     progress_bar(ui, "Loudness", frac,
                                         done && !params.auto_loudness_on.value(),
-                                        86.0);
+                                        58.0);
                                 }
                             }
                             ui.add_space(6.0);
@@ -2366,6 +2409,7 @@ pub fn create(
                                 ("Glue", bus_gr), ("Limiter", lim_gr),
                             ], &mut peaks);
                             ctx.data_mut(|d| d.insert_temp(peak_id, peaks));
+                            lufs_history(ui, ctx, short_term, 288.0);
                         });
                     });
                 });
@@ -2763,14 +2807,14 @@ pub fn create(
                     ui.horizontal(|ui| {
                         let on = params.room_on.value();
                         let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(84.0, 62.0), egui::Sense::click());
+                            egui::vec2(84.0, 78.0), egui::Sense::click());
                         if response.clicked() {
                             setter.begin_set_parameter(&params.room_on);
                             setter.set_parameter(&params.room_on, !on);
                             setter.end_set_parameter(&params.room_on);
                         }
                         let painter = ui.painter();
-                        let c = egui::pos2(rect.center().x, rect.top() + 26.0);
+                        let c = egui::pos2(rect.center().x, rect.top() + 28.0);
                         if on {
                             painter.circle_stroke(c, 26.0,
                                 egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.5)));
@@ -2793,12 +2837,12 @@ pub fn create(
                         painter.line_segment(
                             [c + egui::vec2(0.0, -15.0), c + egui::vec2(0.0, -3.0)],
                             egui::Stroke::new(3.0, col));
-                        painter.text(egui::pos2(c.x, rect.bottom() - 8.0),
+                        painter.text(egui::pos2(c.x, rect.bottom() - 9.0),
                             egui::Align2::CENTER_CENTER,
                             if on { "● ENGAGED" } else { "OFF" },
                             egui::FontId::proportional(10.0),
                             if on { VIOLET } else { MUTED });
-                        ui.allocate_ui_with_layout(egui::vec2(228.0, 62.0),
+                        ui.allocate_ui_with_layout(egui::vec2(228.0, 78.0),
                             egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.label(egui::RichText::new(
                                 "Corrects your room while you mix/master.")
@@ -2811,9 +2855,9 @@ pub fn create(
                     // Room settings knobs (real params; defaults are
                     // his TB EQ notch 120 Hz / -15 dB / Q 10).
                     ui.horizontal_top(|ui| {
-                        knob(ui, setter, &params.room_freq, "Frequency", 36.0);
-                        knob(ui, setter, &params.room_gain, "Gain", 36.0);
-                        knob(ui, setter, &params.room_q, "Q", 36.0);
+                        knob(ui, setter, &params.room_freq, "Frequency", 32.0);
+                        knob(ui, setter, &params.room_gain, "Gain", 32.0);
+                        knob(ui, setter, &params.room_q, "Q", 32.0);
                     });
                 });
 
@@ -2892,77 +2936,70 @@ pub fn create(
                         .color(MUTED).size(9.5));
                 });
 
-                // ---- Footer status (22) ----
+                // ---- Footer status bar (38): tidy, aligned ----
                 ui.allocate_ui_at_rect(rect(lay.footer), |ui| {
-                    ui.horizontal(|ui| {
-                    // Guardrail warnings (hard to make it sound bad):
-                    let mut warn = String::new();
-                    if input_peak_db > -1.0 {
-                        warn = format!("⚠ Input is hot: peaks at {input_peak_db:.1} dB — turn down the mix bus ~{:.0} dB or use Trim input (wizard).",
-                            (input_peak_db + 6.0).max(1.0));
-                    } else if input_rms_db > -12.0 && input_rms_db < 0.0 {
-                        warn = format!("⚠ Input loudness high (RMS {input_rms_db:.1} dB) — little headroom; consider trimming the mix bus.");
-                    } else if analyzed && input_rms_db < -32.0 && input_rms_db > -69.0 {
-                        warn = "⚠ Input is very quiet — raise the mix bus for best results.".into();
-                    } else if mb_gr.iter().any(|g| *g < -6.0) || bus_gr < -6.0 {
-                        warn = "⚠ Deep gain reduction — that's squashing; ease thresholds up.".into();
-                    } else if params.clip_drive.value() > 6.0 {
-                        warn = "⚠ Soft clip drive is high — listen for fizz/distortion.".into();
-                    } else if params.ceiling.value() > -0.5 {
-                        warn = "⚠ Ceiling above -0.5 dBTP risks inter-sample clipping on streaming.".into();
-                    } else if (params.target_lufs.value() + 14.0).abs() > 4.0 {
-                        warn = format!("⚠ Target {:.0} LUFS is far from streaming -14 — it'll be turned down/up there.",
-                            params.target_lufs.value());
-                    }
-                    if !warn.is_empty() {
-                        ui.label(egui::RichText::new(warn).color(PINK).size(11.0));
+                    let bar = ui.max_rect();
+                    ui.painter().rect_filled(bar, 6.0, PANEL_BOT);
+                    ui.painter().rect_stroke(bar, 6.0,
+                        egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.35)),
+                        egui::StrokeKind::Inside);
+                    ui.horizontal_centered(|ui| {
+                        ui.add_space(10.0);
+                        // Mini input indicator (mirrors bridge light).
+                        {
+                            use crate::analysis::{classify_input, InputLevel};
+                            let lvl = classify_input(InputLevel::JustRight,
+                                live_input_peak_db, live_input_rms_db);
+                            let (color, text) = match lvl {
+                                InputLevel::TooHot => (PINK, "INPUT TOO HOT"),
+                                InputLevel::TooQuiet => (AMBER, "INPUT TOO QUIET"),
+                                InputLevel::JustRight => (GREEN, "INPUT JUST RIGHT"),
+                                InputLevel::NoSignal => (MUTED, "INPUT —"),
+                            };
+                            let (dot, _) = ui.allocate_exact_size(
+                                egui::vec2(16.0, 16.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 6.0, color);
+                            ui.label(egui::RichText::new(text)
+                                .color(color).size(11.0).strong());
+                        }
                         ui.separator();
-                    }
-                    if !status.is_empty() {
-                        ui.label(egui::RichText::new(&status).color(CYAN).size(11.0));
-                    }
-                    // Loudness history (short-term LUFS strip).
-                    {
-                        let hist_id = egui::Id::new("mr_loud_history");
-                        let mut hist = ctx.data(|d|
-                            d.get_temp::<Vec<f32>>(hist_id)).unwrap_or_default();
-                        let tick_id = egui::Id::new("mr_loud_history_tick");
-                        let now = ctx.input(|i| i.time);
-                        let last = ctx.data(|d| d.get_temp::<f64>(tick_id))
-                            .unwrap_or(0.0);
-                        if now - last >= 0.25 && short_term > -69.0 {
-                            ctx.data_mut(|d| d.insert_temp(tick_id, now));
-                            hist.push(short_term);
-                            if hist.len() > 240 { hist.remove(0); }
-                            ctx.data_mut(|d| d.insert_temp(hist_id, hist.clone()));
+                        // Guardrail warnings (hard to make it sound bad):
+                        let mut warn = String::new();
+                        if input_peak_db > -1.0 {
+                            warn = format!("⚠ Input is hot: peaks at {input_peak_db:.1} dB — turn down the mix bus ~{:.0} dB or use Trim input (wizard).",
+                                (input_peak_db + 6.0).max(1.0));
+                        } else if input_rms_db > -12.0 && input_rms_db < 0.0 {
+                            warn = format!("⚠ Input loudness high (RMS {input_rms_db:.1} dB) — little headroom; consider trimming the mix bus.");
+                        } else if analyzed && input_rms_db < -32.0 && input_rms_db > -69.0 {
+                            warn = "⚠ Input is very quiet — raise the mix bus for best results.".into();
+                        } else if mb_gr.iter().any(|g| *g < -6.0) || bus_gr < -6.0 {
+                            warn = "⚠ Deep gain reduction — that's squashing; ease thresholds up.".into();
+                        } else if params.clip_drive.value() > 6.0 {
+                            warn = "⚠ Soft clip drive is high — listen for fizz/distortion.".into();
+                        } else if params.ceiling.value() > -0.5 {
+                            warn = "⚠ Ceiling above -0.5 dBTP risks inter-sample clipping on streaming.".into();
+                        } else if (params.target_lufs.value() + 14.0).abs() > 4.0 {
+                            warn = format!("⚠ Target {:.0} LUFS is far from streaming -14 — it'll be turned down/up there.",
+                                params.target_lufs.value());
                         }
-                        let (hrect, _) = ui.allocate_exact_size(
-                            egui::vec2(300.0, 20.0), egui::Sense::hover());
-                        let painter = ui.painter();
-                        painter.rect_filled(hrect, 3.0, TRACK);
-                        // -14 target line
-                        let ty = hrect.bottom()
-                            - ((-14.0f32 + 30.0) / 24.0) * hrect.height();
-                        painter.line_segment(
-                            [egui::pos2(hrect.left(), ty),
-                             egui::pos2(hrect.right(), ty)],
-                            egui::Stroke::new(1.0, NEBULA.gamma_multiply(0.7)));
-                        if hist.len() > 1 {
-                            let pts: Vec<egui::Pos2> = hist.iter().enumerate()
-                                .map(|(i, v)| egui::pos2(
-                                    hrect.left() + hrect.width()
-                                        * i as f32 / 239.0,
-                                    hrect.bottom() - (((*v + 30.0) / 24.0)
-                                        .clamp(0.0, 1.0)) * hrect.height()))
-                                .collect();
-                            for w in pts.windows(2) {
-                                painter.line_segment([w[0], w[1]],
-                                    egui::Stroke::new(1.5, CYAN));
-                            }
+                        if !warn.is_empty() {
+                            ui.label(egui::RichText::new(warn)
+                                .color(PINK).size(11.5));
+                            if !status.is_empty() { ui.separator(); }
                         }
-                        ui.label(egui::RichText::new("LUFS history")
-                            .color(MUTED).size(9.5));
-                    }
+                        if !status.is_empty() {
+                            ui.label(egui::RichText::new(&status)
+                                .color(CYAN).size(11.5));
+                        }
+                        // Right-aligned delivery reminder.
+                        let right = format!("Spotify / DistroKid · {:.0} LUFS · {:.1} dBTP",
+                            params.target_lufs.value(),
+                            params.ceiling.value());
+                        let w = right.len() as f32 * 6.2;
+                        let avail = ui.available_width() - w - 10.0;
+                        if avail > 0.0 { ui.add_space(avail); }
+                        ui.label(egui::RichText::new(right)
+                            .color(MUTED).size(11.0).monospace());
                     });
                 });
             });
