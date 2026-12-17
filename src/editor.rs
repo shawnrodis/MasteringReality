@@ -2829,10 +2829,11 @@ pub fn create(
                                 setter.set_parameter(dyn_rng[sel], drng);
                                 setter.end_set_parameter(dyn_rng[sel]);
                             }
-                            ui.label(egui::RichText::new(
-                                "Click curve: move nearest band · Shift-drag: fine · scroll node: Q")
-                                .color(MUTED).size(9.5));
                         });
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new(
+                            "Click curve: move nearest band · Shift-drag: fine · scroll node: Q")
+                            .color(MUTED).size(9.5));
                     }
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
@@ -3044,7 +3045,7 @@ pub fn create(
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(egui::vec2(78.0, 96.0),
                             egui::Layout::top_down(egui::Align::Center), |ui| {
-                            toggle(ui, setter, &params.hpf_on, "Low cut");
+                            toggle(ui, setter, &params.hpf_on, "");
                             knob(ui, setter, &params.hpf_freq, "Low cut", 44.0);
                         });
                         ui.separator();
