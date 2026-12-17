@@ -97,14 +97,14 @@ pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
 
 pub struct Budget { pub name: &'static str, pub needed: f32, pub available: f32 }
 
-pub fn content_budgets() -> [Budget; 9] {
+pub fn content_budgets() -> [Budget; 10] {
     let l = compute(DESIGN_W, DESIGN_H);
     let inner = |r: Rect| r.w - SECTION_PAD;
     [
         // Bridge: readout + meters + 3 knobs + buttons + GR strip
         Budget { name: "bridge width", available: inner(l.bridge), needed:
             130.0 + (74.0 + ITEM_SPACING + 190.0 + ITEM_SPACING + 62.0)
-            + 3.0 * knob_cell(56.0) + 118.0
+            + 3.0 * knob_cell(56.0) + 150.0
             + (6.0 * 54.0 + 5.0 * ITEM_SPACING)
             + 4.0 * SEPARATOR_W + 8.0 * ITEM_SPACING },
         // Left: Amount knob + separator + 8 EQ faders
@@ -132,6 +132,11 @@ pub fn content_budgets() -> [Budget; 9] {
         Budget { name: "left height", available: l.left.h, needed:
             18.0 + 20.0 + 28.0 + 20.0 + LEFT_GRAPH_H + (LEFT_FADER_H + 40.0)
             + 18.0 + 8.0 * ITEM_SPACING + 12.0 },
+        // Header: orbit + title + version + Advisor/Manual + AUTO
+        // switch + preset browser (combo 248) + save/delete
+        Budget { name: "header width", available: l.header.w, needed:
+            34.0 + 262.0 + 44.0 + 74.0 + 84.0 + 176.0 + SEPARATOR_W
+            + 34.0 + 214.0 + 34.0 + 104.0 + 62.0 + 13.0 * ITEM_SPACING },
         // App buttons row
         Budget { name: "app width", available: inner(l.right_bottom), needed:
             132.0 + ITEM_SPACING + 142.0 },

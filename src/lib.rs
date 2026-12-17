@@ -106,6 +106,10 @@ pub struct MasteringParams {
     #[id = "room_gain"] pub room_gain: FloatParam,
     #[id = "room_q"] pub room_q: FloatParam,
     #[id = "ab_ref"] pub ab_ref: BoolParam,
+    /// One AUTO switch: reference EQ match + multiband/glue suggest,
+    /// kept updated while on (Shawn, 2026-12-16).
+    #[id = "auto_on"] pub auto_on: BoolParam,
+    #[id = "auto_loudness_on"] pub auto_loudness_on: BoolParam,
 }
 
 fn db_param(name: &'static str, default: f32, min: f32, max: f32) -> FloatParam {
@@ -165,6 +169,8 @@ impl Default for MasteringParams {
             room_gain: db_param("Room notch gain", -15.0, -24.0, 0.0),
             room_q: FloatParam::new("Room notch Q", 10.0, FloatRange::Linear { min: 0.5, max: 20.0 }),
             ab_ref: BoolParam::new("A/B reference", false),
+            auto_on: BoolParam::new("Auto", false),
+            auto_loudness_on: BoolParam::new("Auto loudness", false),
         }
     }
 }
