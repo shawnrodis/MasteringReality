@@ -132,8 +132,18 @@ fn section_at(ui: &mut egui::Ui, rect: egui::Rect, title: &str,
             ui.horizontal(|ui| {
                 let (tick, _) = ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
                 ui.painter().rect_filled(tick, 1.5, NEBULA);
-                ui.label(egui::RichText::new(title.to_uppercase())
-                    .color(STAR).strong().size(12.0));
+                // Measured header fit: clever titles must never
+                // clip/wrap (Shawn) — shrink font until it fits.
+                let text = title.to_uppercase();
+                let mut size = 12.0f32;
+                while size > 8.0 && ui.painter().layout_no_wrap(
+                    text.clone(),
+                    egui::FontId::proportional(size), STAR).size().x
+                    > rect.width() - 42.0 {
+                    size -= 0.5;
+                }
+                ui.label(egui::RichText::new(text)
+                    .color(STAR).strong().size(size));
             });
             ui.add_space(4.0);
             body(ui);
@@ -2887,7 +2897,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.right_mid),
-                    "05 · Moonlight Room Corrector", |ui| {
+                    "05 · Kingdom of Moonlight Room Corrector", |ui| {
                     ui.horizontal(|ui| {
                         let on = params.room_on.value();
                         let (rect, response) = ui.allocate_exact_size(
