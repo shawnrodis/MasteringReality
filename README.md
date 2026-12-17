@@ -6,6 +6,28 @@ All-in-one mastering plugin (VST3 + standalone), charcoal hardware-console look 
 with one window — and to auto-dial the settings, leaving the fine-tuning
 to you.
 
+## Screenshots
+
+### Normal mode
+
+Clean professional look based on iZotope Ozone 12 Advanced.
+
+![Mastering Reality — Normal mode, main window](docs/screenshots/normal-main.jpg)
+
+![Mastering Reality — Normal mode, Advisor](docs/screenshots/normal-advisor.jpg)
+
+![Mastering Reality — Normal mode, Manual](docs/screenshots/normal-manual.jpg)
+
+### Reality Shift Mode
+
+Full space theme with Reality Shift song-title section names.
+
+![Mastering Reality — Reality Shift Mode, main window](docs/screenshots/reality-shift-main.jpg)
+
+![Mastering Reality — Reality Shift Mode, Advisor](docs/screenshots/reality-shift-advisor.jpg)
+
+![Mastering Reality — Reality Shift Mode, Manual](docs/screenshots/reality-shift-manual.jpg)
+
 ## What's inside
 
 - **Reference curve matching** — load a reference track (MP3/WAV/FLAC),
