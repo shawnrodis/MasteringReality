@@ -205,12 +205,18 @@ pub fn save_png_rgba(path: &std::path::Path, width: u32, height: u32, rgba: &[u8
 /// baseview backend nih-plug uses, so this goes through Win32
 /// (GetWindowDC + BitBlt + GetDIBits) directly.
 pub fn capture_window_to_downloads() -> Result<String, String> {
+    capture_window_to_downloads_named("mastering-reality.png")
+}
+
+/// Capture to Downloads/<name>, overwritten each run (screenshot
+/// set: main / advisor / manual, Shawn).
+pub fn capture_window_to_downloads_named(name: &str) -> Result<String, String> {
     #[cfg(windows)]
     {
         let (w, h, rgba) = capture_foreground_window()?;
-        let path = downloads_dir().join("mastering-reality.png");
+        let path = downloads_dir().join(name);
         save_png_rgba(&path, w, h, &rgba)?;
-        Ok("mastering-reality.png".to_string())
+        Ok(name.to_string())
     }
     #[cfg(not(windows))]
     {

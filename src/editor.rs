@@ -957,7 +957,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
     ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The Interstellar Auto switch (Reference Match) learns all of it; the individual Auto suggest buttons learn just their section. Everything auto learns during playthrough and locks when settled — no one-shot guesses, no continuous riding. Touching multiband/glue knobs during Interstellar Auto learning switches it off for manual control."),
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
-    ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
+    ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes. Typing: click the question box first; if your DAW still eats keystrokes (spacebar starts playback), enable its send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain). Same applies to the preset-name and node value fields."),
     ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
@@ -1059,9 +1059,9 @@ fn apply_eq_override(setter: &ParamSetter, params: &MasteringParams,
         let d = target - cur;
         max_move = max_move.max(d.abs());
         if d.abs() > 0.01 {
-            setter.begin_set_parameter(p);
-            setter.set_parameter(p, cur + d * lerp.clamp(0.0, 1.0));
-            setter.end_set_parameter(p);
+            setter.begin_set_parameter(*p);
+            setter.set_parameter(*p, cur + d * lerp.clamp(0.0, 1.0));
+            setter.end_set_parameter(*p);
         }
     }
     if let Ok(mut s) = shared.lock() {
@@ -1229,6 +1229,68 @@ pub fn create(
                  update_status, standalone, live_spectrum, live_modes, recent_lufs,
                  input_peak_db, _input_rms_db, correlation,
                  live_input_peak_db, live_input_rms_db) = snap;
+
+            // Screenshot set state machine (Shawn: capture every
+            // aspect incl. advisor + manual): stage 1 main,
+            // 2 advisor, 3 manual, then restore previous overlay
+            // state. Each stage waits for the UI to repaint, then
+            // captures via Win32 to a stable Downloads filename.
+            {
+                let stage_id = egui::Id::new("mr_shot_stage");
+                let stage = ctx.data(|d| d.get_temp::<u8>(stage_id))
+                    .unwrap_or(0);
+                if stage > 0 {
+                    let at_id = egui::Id::new("mr_shot_at");
+                    let at = ctx.data(|d| d.get_temp::<f64>(at_id))
+                        .unwrap_or(0.0);
+                    let now = ctx.input(|i| i.time);
+                    if now - at >= 0.45 {
+                        let name = match stage {
+                            1 => "mastering-reality.png",
+                            2 => "mastering-reality-advisor.png",
+                            _ => "mastering-reality-manual.png",
+                        };
+                        let shared2 = shared.clone();
+                        let name_owned = name.to_string();
+                        std::thread::spawn(move || {
+                            if let Err(e) = updater::capture_window_to_downloads_named(&name_owned) {
+                                if let Ok(mut s) = shared2.lock() {
+                                    s.status = format!("Screenshot failed: {e}");
+                                }
+                            }
+                        });
+                        let next = stage + 1;
+                        ctx.data_mut(|d| {
+                            d.insert_temp(at_id, now);
+                            if next > 3 {
+                                d.insert_temp(stage_id, 0u8);
+                                // Restore previous overlay state.
+                                let pa = d.get_temp::<bool>(
+                                    egui::Id::new("mr_shot_prev_advisor"))
+                                    .unwrap_or(false);
+                                let pm = d.get_temp::<bool>(
+                                    egui::Id::new("mr_shot_prev_manual"))
+                                    .unwrap_or(false);
+                                d.insert_temp(egui::Id::new("mr_advisor_open"), pa);
+                                d.insert_temp(egui::Id::new("mr_manual_open"), pm);
+                            } else {
+                                d.insert_temp(stage_id, next);
+                                d.insert_temp(egui::Id::new("mr_advisor_open"),
+                                              next == 2);
+                                d.insert_temp(egui::Id::new("mr_manual_open"),
+                                              next == 3);
+                            }
+                        });
+                        if next > 3 {
+                            if let Ok(mut s) = shared.lock() {
+                                s.status = "Saved mastering-reality.png, mastering-reality-advisor.png, mastering-reality-manual.png to Downloads.".into();
+                            }
+                        }
+                    }
+                    ctx.request_repaint_after(
+                        std::time::Duration::from_millis(50));
+                }
+            }
 
             // ---- Interstellar Auto engine (one switch, Shawn 2026-12-16) ----
             // Interstellar Auto on: reference EQ match (if loaded+analyzed) +
@@ -1735,9 +1797,9 @@ pub fn create(
                                     // Undo brings his settings back).
                                     for (p, v) in eq_gain_params(&params)
                                         .iter().zip(&nodes) {
-                                        setter.begin_set_parameter(p);
-                                        setter.set_parameter(p, *v);
-                                        setter.end_set_parameter(p);
+                                        setter.begin_set_parameter(*p);
+                                        setter.set_parameter(*p, *v);
+                                        setter.end_set_parameter(*p);
                                     }
                                     setter.begin_set_parameter(&params.output_gain);
                                     setter.set_parameter(&params.output_gain, gain);
@@ -2935,16 +2997,30 @@ pub fn create(
                             // the window via Win32 instead. Status is
                             // always set — success or failure, never silent.
                             if let Ok(mut s) = shared.lock() {
-                                s.status = "Capturing screenshot…".into();
+                                s.status = "Capturing screenshots (main, advisor, manual)…".into();
                             }
-                            let shared2 = shared.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(350));
-                                let msg = match updater::capture_window_to_downloads() {
-                                    Ok(name) => format!("Saved {name} to Downloads."),
-                                    Err(e) => format!("Screenshot failed: {e}"),
-                                };
-                                if let Ok(mut s) = shared2.lock() { s.status = msg; }
+                            // Start the set: save overlay state,
+                            // close both, stage machine captures
+                            // main -> advisor -> manual -> restore.
+                            ctx.data_mut(|d| {
+                                let pa = d.get_temp::<bool>(
+                                    egui::Id::new("mr_advisor_open"))
+                                    .unwrap_or(false);
+                                let pm = d.get_temp::<bool>(
+                                    egui::Id::new("mr_manual_open"))
+                                    .unwrap_or(false);
+                                d.insert_temp(egui::Id::new(
+                                    "mr_shot_prev_advisor"), pa);
+                                d.insert_temp(egui::Id::new(
+                                    "mr_shot_prev_manual"), pm);
+                                d.insert_temp(egui::Id::new(
+                                    "mr_advisor_open"), false);
+                                d.insert_temp(egui::Id::new(
+                                    "mr_manual_open"), false);
+                                d.insert_temp(egui::Id::new(
+                                    "mr_shot_stage"), 1u8);
+                                d.insert_temp(egui::Id::new("mr_shot_at"),
+                                    ctx.input(|i| i.time));
                             });
                         }
                     } else {
