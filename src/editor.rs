@@ -596,9 +596,9 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
         }
         if response.double_clicked() {
             for p in [gain_params[i], freq_params[i], q_params[i]] {
-                setter.begin_set_parameter(*p);
-                setter.set_parameter_normalized(*p, p.default_normalized_value());
-                setter.end_set_parameter(*p);
+                setter.begin_set_parameter(p);
+                setter.set_parameter_normalized(p, p.default_normalized_value());
+                setter.end_set_parameter(p);
             }
         }
     }
@@ -845,9 +845,9 @@ fn comp_restore(setter: &ParamSetter, params: &MasteringParams, snap: &[f32]) {
               &params.bus_ratio, &params.mb1_makeup, &params.mb2_makeup,
               &params.mb3_makeup, &params.mb4_makeup, &params.bus_makeup];
     for (p, v) in ps.iter().zip(snap) {
-        setter.begin_set_parameter(p);
-        setter.set_parameter(p, *v);
-        setter.end_set_parameter(p);
+        setter.begin_set_parameter(*p);
+        setter.set_parameter(*p, *v);
+        setter.end_set_parameter(*p);
     }
 }
 
