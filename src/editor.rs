@@ -2646,7 +2646,7 @@ pub fn create(
                                     ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                                     let fps = float_params(&params);
                                     for (id, v) in &proposals {
-                                        if let Some((_, par)) = fps.iter()
+                                        if let Some((_, &par)) = fps.iter()
                                             .find(|(i, _)| i == id) {
                                             setter.begin_set_parameter(par);
                                             setter.set_parameter(par, *v);
