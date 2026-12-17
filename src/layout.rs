@@ -103,7 +103,7 @@ pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
 
 pub struct Budget { pub name: &'static str, pub needed: f32, pub available: f32 }
 
-pub fn content_budgets() -> [Budget; 13] {
+pub fn content_budgets() -> [Budget; 14] {
     let l = compute(DESIGN_W, DESIGN_H);
     let inner = |r: Rect| r.w - SECTION_PAD;
     [
@@ -163,6 +163,14 @@ pub fn content_budgets() -> [Budget; 13] {
         Budget { name: "header width", available: l.header.w, needed:
             34.0 + 262.0 + 44.0 + 74.0 + 84.0 + SEPARATOR_W
             + 34.0 + 214.0 + 34.0 + 104.0 + 62.0 + 110.0 + 76.0 + 15.0 * ITEM_SPACING },
+        // Section titles (clever Reality Shift song-title names,
+        // Shawn — meaning first, watch length): longest title per
+        // column at ~7.6px/char (12pt strong uppercase) + tick.
+        // Right column is narrowest: "05 · Moonlight Room
+        // Corrector" = 30 chars (monitor-only is in the body;
+        // the longer title would clip at 336px inner).
+        Budget { name: "section titles", available: inner(l.right_top), needed:
+            30.0 * 7.6 + 12.0 },
         // App buttons row
         Budget { name: "app width", available: inner(l.right_bottom), needed:
             132.0 + ITEM_SPACING + 142.0 },

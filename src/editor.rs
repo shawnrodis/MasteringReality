@@ -2224,7 +2224,7 @@ pub fn create(
 
                 // ---- Meter bridge (158) ----
                 section_at(ui, rect(lay.bridge),
-                    "Loudness — Spotify / DistroKid", |ui| {
+                    "Interstellar Loudness — Spotify / DistroKid", |ui| {
                     ui.horizontal_top(|ui| {
                         cell(ui, 128.0, 118.0, |ui| {
                             ui.add_space(4.0);
@@ -2399,7 +2399,7 @@ pub fn create(
 
                 // LEFT: reference match (full height)
                 section_at(ui, rect(lay.left),
-                    "01 · Reference Match", |ui| {
+                    "01 · Fractured Reality Match", |ui| {
                     ui.horizontal(|ui| {
                         if engaged_button(ui, "Load reference…", reference.is_some()).clicked() {
                             let shared2 = shared.clone();
@@ -2698,7 +2698,7 @@ pub fn create(
 
                 // MIDDLE: multiband 330 + glue 302
                 section_at(ui, rect(lay.mid_top),
-                    "02 · Multiband Compressor", |ui| {
+                    "02 · Atomic Multiband Compressor", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.mb_on, "");
                         let learn_id = egui::Id::new("mr_learn_mb");
@@ -2780,7 +2780,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.mid_bottom),
-                    "03 · Glue + Soft Clip", |ui| {
+                    "03 · Elephant in the Glue + Soft Clip", |ui| {
                     ui.horizontal(|ui| {
                         toggle(ui, setter, &params.bus_on, "Glue compressor");
                         let learn_id = egui::Id::new("mr_learn_glue");
@@ -2862,7 +2862,7 @@ pub fn create(
 
                 // RIGHT: front end 254 + room 170 + app 200
                 section_at(ui, rect(lay.right_top),
-                    "04 · Front End", |ui| {
+                    "04 · Zero Oxygen Front End", |ui| {
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(egui::vec2(78.0, 96.0),
                             egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -2887,7 +2887,7 @@ pub fn create(
                 });
 
                 section_at(ui, rect(lay.right_mid),
-                    "05 · Room Corrector — Monitor Only", |ui| {
+                    "05 · Moonlight Room Corrector", |ui| {
                     ui.horizontal(|ui| {
                         let on = params.room_on.value();
                         let (rect, response) = ui.allocate_exact_size(
