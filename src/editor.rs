@@ -946,48 +946,72 @@ pub fn create(
                     d.insert_temp(track_id, tracked);
                 });
 
-                // Auto loudness toggle: maintain target LUFS.
+                // Auto loudness toggle: ABSOLUTE gain from a snapshot
+                // base (Shawn bug: old button "only gets louder" —
+                // it stacked (target-integrated) on current gain
+                // every press, and integrated is a whole-song
+                // average measured after the gain, so it barely
+                // moves and the error never closes). Snapshot
+                // (base_gain, base_integrated) on enable; output
+                // gain is always base_gain + (target - base_int),
+                // up OR down, idempotent. Target change re-derives
+                // from the same base. Rebase after Reset meters.
                 let loud_on = params.auto_loudness_on.value();
-                let gain_id = egui::Id::new("mr_loud_tracked");
-                let mut loud_tracked = ctx.data(|d| d.get_temp::<f32>(gain_id));
+                let base_id = egui::Id::new("mr_loud_base");
+                let mut loud_base = ctx.data(|d|
+                    d.get_temp::<(f32, f32)>(base_id));
                 if loud_on {
-                    if let Some(t) = loud_tracked {
-                        if (params.output_gain.value() - t).abs() > 0.08 {
+                    if let Some((base_gain, _)) = loud_base {
+                        let expected = crate::loudness::auto_loudness_gain(
+                            base_gain, loud_base.unwrap().1,
+                            params.target_lufs.value());
+                        if (params.output_gain.value() - expected).abs() > 0.08
+                            && ctx.data(|d| d.get_temp::<bool>(
+                                egui::Id::new("mr_loud_applied")))
+                                .unwrap_or(false) {
+                            // Manual Output gain touch: disengage.
                             setter.begin_set_parameter(&params.auto_loudness_on);
                             setter.set_parameter(&params.auto_loudness_on, false);
                             setter.end_set_parameter(&params.auto_loudness_on);
-                            loud_tracked = None;
+                            loud_base = None;
                             if let Ok(mut s) = shared.lock() {
                                 s.status = "Auto loudness off — output gain is manual.".into();
                             }
                         }
                     }
-                    if params.auto_loudness_on.value() && integrated > -60.0 {
-                        let ltick_id = egui::Id::new("mr_loud_tick");
-                        let last = ctx.data(|d| d.get_temp::<f64>(ltick_id))
-                            .unwrap_or(0.0);
-                        if now - last >= 0.8 {
-                            ctx.data_mut(|d| d.insert_temp(ltick_id, now));
-                            let err = params.target_lufs.value() - integrated;
-                            if err.abs() > 0.2 {
-                                let step = (err * 0.5).clamp(-1.5, 1.5);
-                                let new_gain = (params.output_gain.value() + step)
-                                    .clamp(-24.0, 24.0);
-                                setter.begin_set_parameter(&params.output_gain);
-                                setter.set_parameter(&params.output_gain, new_gain);
-                                setter.end_set_parameter(&params.output_gain);
-                                loud_tracked = Some(new_gain);
-                            } else {
-                                loud_tracked = Some(params.output_gain.value());
+                    if params.auto_loudness_on.value() {
+                        if integrated <= -60.0 {
+                            // No measurement yet (or meters reset):
+                            // clear base so we re-snapshot fresh.
+                            loud_base = None;
+                            ctx.data_mut(|d| d.insert_temp(
+                                egui::Id::new("mr_loud_applied"), false));
+                        } else {
+                            if loud_base.is_none() {
+                                loud_base = Some((params.output_gain.value(),
+                                                  integrated));
                             }
+                            let (base_gain, base_int) = loud_base.unwrap();
+                            let desired = crate::loudness::auto_loudness_gain(
+                                base_gain, base_int,
+                                params.target_lufs.value());
+                            if (params.output_gain.value() - desired).abs() > 0.01 {
+                                setter.begin_set_parameter(&params.output_gain);
+                                setter.set_parameter(&params.output_gain, desired);
+                                setter.end_set_parameter(&params.output_gain);
+                            }
+                            ctx.data_mut(|d| d.insert_temp(
+                                egui::Id::new("mr_loud_applied"), true));
                         }
                     }
                 } else {
-                    loud_tracked = None;
+                    loud_base = None;
+                    ctx.data_mut(|d| d.insert_temp(
+                        egui::Id::new("mr_loud_applied"), false));
                 }
-                ctx.data_mut(|d| match loud_tracked {
-                    Some(v) => d.insert_temp(gain_id, v),
-                    None => d.remove::<f32>(gain_id),
+                ctx.data_mut(|d| match loud_base {
+                    Some(v) => d.insert_temp(base_id, v),
+                    None => d.remove::<(f32, f32)>(base_id),
                 });
             }
 
@@ -1545,7 +1569,7 @@ pub fn create(
                     ui.horizontal(|ui| {
                         let on = params.room_on.value();
                         let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(84.0, 68.0), egui::Sense::click());
+                            egui::vec2(84.0, 62.0), egui::Sense::click());
                         if response.clicked() {
                             setter.begin_set_parameter(&params.room_on);
                             setter.set_parameter(&params.room_on, !on);
@@ -1580,7 +1604,7 @@ pub fn create(
                             if on { "● ENGAGED" } else { "OFF" },
                             egui::FontId::proportional(10.0),
                             if on { VIOLET } else { MUTED });
-                        ui.allocate_ui_with_layout(egui::vec2(228.0, 68.0),
+                        ui.allocate_ui_with_layout(egui::vec2(228.0, 62.0),
                             egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.label(egui::RichText::new(
                                 "Corrects your room while you mix/master.")
@@ -1593,9 +1617,9 @@ pub fn create(
                     // Room settings knobs (real params; defaults are
                     // his TB EQ notch 120 Hz / -15 dB / Q 10).
                     ui.horizontal_top(|ui| {
-                        knob(ui, setter, &params.room_freq, "Frequency", 40.0);
-                        knob(ui, setter, &params.room_gain, "Gain", 40.0);
-                        knob(ui, setter, &params.room_q, "Q", 40.0);
+                        knob(ui, setter, &params.room_freq, "Frequency", 36.0);
+                        knob(ui, setter, &params.room_gain, "Gain", 36.0);
+                        knob(ui, setter, &params.room_q, "Q", 36.0);
                     });
                 });
 
@@ -1621,8 +1645,12 @@ pub fn create(
                                 });
                             }
                             if engaged_button(ui, "Reinstall / patch",
-                                    flash_active(ctx, "mr_reinstall_flash", 3.0)).clicked() {
+                                    flash_active(ctx, "mr_reinstall_flash", 3.0)).clicked()
+                                && !ctx.data(|d| d.get_temp::<bool>(
+                                    egui::Id::new("mr_reinstall_busy"))).unwrap_or(false) {
                                 mark_flash(ctx, "mr_reinstall_flash");
+                                ctx.data_mut(|d| d.insert_temp(
+                                    egui::Id::new("mr_reinstall_busy"), true));
                                 let shared2 = shared.clone();
                                 std::thread::spawn(move || {
                                     let msg = match updater::fetch_latest() {

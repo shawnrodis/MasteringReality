@@ -97,3 +97,30 @@ impl Loudness {
         self.integrated = Self::lufs_of(gated.iter().sum::<f64>() / gated.len() as f64);
     }
 }
+
+/// Absolute output gain for auto loudness: derived from the
+/// snapshot base (gain at snapshot, integrated at snapshot), never
+/// accumulated. Idempotent and bidirectional (turns down too).
+pub fn auto_loudness_gain(base_gain: f32, base_integrated: f32,
+                          target: f32) -> f32 {
+    (base_gain + (target - base_integrated)).clamp(-24.0, 24.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::auto_loudness_gain;
+    #[test]
+    fn auto_loudness_is_absolute_and_bidirectional() {
+        // Song at -11.6 with +2.9 gain already applied, target -14:
+        // absolute gain turns DOWN to +0.5, not up.
+        assert!((auto_loudness_gain(2.9, -11.6, -14.0) - 0.5).abs() < 1e-4);
+        // Idempotent: re-deriving from same base = same gain.
+        assert_eq!(auto_loudness_gain(0.0, -20.0, -14.0),
+                   auto_loudness_gain(0.0, -20.0, -14.0));
+        // Quiet song turns up; loud song turns down.
+        assert!(auto_loudness_gain(0.0, -20.0, -14.0) > 0.0);
+        assert!(auto_loudness_gain(0.0, -8.0, -14.0) < 0.0);
+        // Clamped.
+        assert_eq!(auto_loudness_gain(20.0, -40.0, -6.0), 24.0);
+    }
+}

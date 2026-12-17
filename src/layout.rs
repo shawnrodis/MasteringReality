@@ -127,9 +127,9 @@ pub fn content_budgets() -> [Budget; 12] {
         Budget { name: "room width", available: inner(l.right_mid), needed:
             84.0 + ITEM_SPACING + 228.0 },
         Budget { name: "room knobs width", available: inner(l.right_mid), needed:
-            3.0 * knob_cell(40.0) + 2.0 * ITEM_SPACING },
+            3.0 * knob_cell(36.0) + 2.0 * ITEM_SPACING },
         Budget { name: "room height", available: l.right_mid.h, needed:
-            18.0 + 20.0 + 68.0 + 80.0 + 18.0 },
+            18.0 + 20.0 + 62.0 + 76.0 + 8.0 },
         // Left height: title + buttons + label + graph + fader row
         // (fader cell = height + 40) + caption + frame margins.
         // Caption must sit fully inside with bottom padding.
