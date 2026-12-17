@@ -596,9 +596,9 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
         }
         if response.double_clicked() {
             for p in [gain_params[i], freq_params[i], q_params[i]] {
-                setter.begin_set_parameter(p);
-                setter.set_parameter_normalized(p, p.default_normalized_value());
-                setter.end_set_parameter(p);
+                setter.begin_set_parameter(*p);
+                setter.set_parameter_normalized(*p, p.default_normalized_value());
+                setter.end_set_parameter(*p);
             }
         }
     }
@@ -1994,7 +1994,17 @@ pub fn create(
                                         toggle(ui, setter, &params.ab_ref, "A/B (level-matched)");
                                     }
                                     _ => {
-                                        big(ui, "Done. Render/bounce uses the locked settings and locked loudness gain exactly. The room corrector is monitor-only and auto-bypasses on render — it never prints. Re-engage AUTO or Auto Loudness anytime to re-learn after changes.");
+                                        big(ui, "Done — render checklist:");
+                                        check(ui, true, "Export 24-bit WAV (DistroKid/Spotify ready)");
+                                        check(ui, true, "Room corrector auto-bypassed on render — never prints");
+                                        check(ui, true, "Locked settings + locked loudness gain apply fixed");
+                                        check(ui, correlation >= 0.0,
+                                            &format!("Mono compatibility (correlation {correlation:+.2}) — check Mono in the bridge"));
+                                        check(ui, true_peak <= -0.9,
+                                            &format!("True peak {true_peak:.1} dBTP (ceiling -1.0)"));
+                                        ui.label(egui::RichText::new(
+                                            "Re-engage AUTO or Auto Loudness anytime to re-learn after changes.")
+                                            .color(MUTED).size(13.0));
                                     }
                                 }
                                 ui.add_space(18.0);

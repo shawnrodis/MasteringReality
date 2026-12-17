@@ -328,7 +328,8 @@ impl Default for MasteringReality {
             spectrum: Spectrum::new(),
             ref_pos: 0,
             room_notch: StereoBiquad::new(),
-            offline: false, input_peak_db: -70.0, correlation: 1.0, input_rms_db: -70.0,
+            offline: false, input_peak_db: -70.0, corr_acc: [0.0; 3],
+            input_rms_acc: 0.0, input_rms_n: 0,
             coeff_counter: 0,
         }
     }
