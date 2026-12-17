@@ -1742,7 +1742,7 @@ pub fn create(
                                 setter.set_parameter(&params.auto_loudness_on, true);
                                 setter.end_set_parameter(&params.auto_loudness_on);
                                 if let Ok(mut sh) = shared.lock() {
-                                    sh.status = "Auto locked — EQ + compressors fixed. Auto Loudness now learning to target.".into();
+                                    sh.status = format!("{} locked — EQ + compressors fixed. Auto Loudness now learning to target.", auto_name());
                                 }
                                 ctx.data_mut(|d| d.insert_temp(
                                     egui::Id::new("mr_done_auto"), true));
@@ -1751,9 +1751,9 @@ pub fn create(
                         if first {
                             if let Ok(mut s) = shared.lock() {
                                 s.status = if reference.is_some() {
-                                    "Auto on — matching EQ + dynamics to the reference; Auto Loudness follows after lock. Touch a compressor knob to take manual control.".into()
+                                    format!("{} on — matching EQ + dynamics to the reference; Auto Loudness follows after lock. Touch a compressor knob to take manual control.", auto_name())
                                 } else {
-                                    "Auto on — dialing multiband + glue from your track; Auto Loudness follows after lock. Load a reference for EQ match too.".into()
+                                    format!("{} on — dialing multiband + glue from your track; Auto Loudness follows after lock. Load a reference for EQ match too.", auto_name())
                                 };
                             }
                         }
@@ -3653,6 +3653,35 @@ mod title_font_tests {
             .contains("Interstellar"));
         assert!(manual_text("Flip Interstellar Auto on", true)
             .contains("Interstellar Auto"));
+    }
+
+    /// String audit, enforced (Shawn screenshot: "Interstellar
+    /// Auto learning 99%" in normal mode): no UI string may
+    /// hardcode Interstellar Auto. Allowed: comments, the
+    /// auto_name_for/manual_text definitions, MANUAL bodies
+    /// (rewritten by manual_text), and the hero switch label
+    /// inside the Reality Shift Mode branch. Everything else
+    /// must go through auto_name().
+    #[test]
+    fn no_hardcoded_interstellar_in_ui_strings() {
+        let src = include_str!("editor.rs").split("#[cfg(test)]")
+            .next().unwrap();
+        for (i, line) in src.lines().enumerate() {
+            if !line.contains("Interstellar") { continue; }
+            let t = line.trim_start();
+            let in_comment = line.find("//")
+                .map(|c| line[c..].contains("Interstellar"))
+                .unwrap_or(false);
+            let allowed = t.starts_with("//") || in_comment
+                || t.starts_with("(\"")
+                || line.contains("auto_name_for")
+                || line.contains("if rs_mode { \"Interstellar Auto\" }")
+                || line.contains("replace(\"Interstellar Auto\"")
+                || line.contains("\"INTERSTELLAR AUTO\"");
+            assert!(allowed,
+                "hardcoded Interstellar at editor.rs:{}: {}",
+                i + 1, t.chars().take(120).collect::<String>());
+        }
     }
 
     /// Text fields must accept typed input once focused (advisor
