@@ -368,6 +368,11 @@ recreated, and the shell notified, so Windows stops showing the
 old blue planet+orbit icon in the taskbar/desktop. CI now verifies
 the current icon image bytes inside the standalone exe.
 
+**Patched again 2026-12-17 (same version):** the standalone
+window's title-bar icon now shows the fractured-planet icon instead
+of Windows' generic icon (the window is created with no class icon,
+so the standalone sets it from the embedded resource on startup).
+
 ## Donations
 
 Mastering Reality is free and open source, and it will stay that way.
