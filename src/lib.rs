@@ -42,6 +42,8 @@ pub struct Shared {
     pub update_status: String,
     pub standalone: bool,
     /// Ollama advisor (optional, off by default): answer text + busy.
+    /// Host is in offline render/bounce: learning freezes.
+    pub offline: bool,
     pub advisor_answer: String,
     pub advisor_busy: bool,
 }
@@ -58,6 +60,7 @@ impl Default for Shared {
             input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
             reset_analysis: false, update_status: String::new(), standalone: false,
+            offline: false,
             advisor_answer: String::new(), advisor_busy: false,
         }
     }
@@ -329,6 +332,7 @@ impl Plugin for MasteringReality {
                   context: &mut impl InitContext<Self>) -> bool {
         self.sr = buffer_config.sample_rate;
         self.offline = matches!(buffer_config.process_mode, ProcessMode::Offline);
+        if let Ok(mut s) = self.shared.lock() { s.offline = self.offline; }
         self.limiter.prepare(self.sr);
         self.loudness.prepare(self.sr);
         self.spectrum.reset();

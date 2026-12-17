@@ -654,7 +654,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off ("AUTO locked"). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -890,7 +890,11 @@ pub fn create(
                     setter.end_set_parameter(&params.target_lufs);
                 }
                 let now = ctx.input(|i| i.time);
-                let auto_on = params.auto_on.value();
+                // Offline render: freeze all learning (locked/
+                // current values apply fixed, like room corrector
+                // auto-bypass). Learning only advances realtime.
+                let offline = shared.lock().map(|sh| sh.offline).unwrap_or(false);
+                let auto_on = params.auto_on.value() && !offline;
                 let prev_id = egui::Id::new("mr_auto_prev");
                 let prev_on = ctx.data(|d| d.get_temp::<bool>(prev_id))
                     .unwrap_or(false);
@@ -1108,7 +1112,7 @@ pub fn create(
                         let on_id = egui::Id::new(format!("mr_learn_{key}"));
                         let on = ctx.data(|d| d.get_temp::<bool>(on_id))
                             .unwrap_or(false);
-                        if !on { continue; }
+                        if !on || offline { continue; }
                         let start_id = egui::Id::new(format!("mr_learn_{key}_start"));
                         let start = ctx.data(|d| d.get_temp::<f64>(start_id))
                             .unwrap_or(now);
@@ -1232,7 +1236,7 @@ pub fn create(
                     loud_ctl.begin_learning();
                 }
                 ctx.data_mut(|d| d.insert_temp(loud_prev_id, loud_on_now));
-                if loud_on_now {
+                if loud_on_now && !offline {
                     if loud_ctl.manual_touch(now, params.output_gain.value()) {
                         setter.begin_set_parameter(&params.auto_loudness_on);
                         setter.set_parameter(&params.auto_loudness_on, false);
