@@ -42,6 +42,18 @@ first run ("More info" -> "Run anyway").
 
 ## v0.2.2 (patched)
 
+Patch (2026-12-16, ninth in-place patch): footer status bar removed
+(it duplicated the bridge INPUT LEVEL indicator); reclaimed height
+goes to the bridge and main sections. Bridge fixes: big LUFS
+readout fits with its minus sign, GR strip fully inside the bridge
+(width budget now measured from the actual cells), LUFS history
+taller with axis labels. Reference Match header tidied: AUTO
+description beside the switch, reference name/hint beside the
+Auto match button, no orphan lines. Input classifier: peaks above
+-1 dB always read TOO HOT (unit-tested, incl. +1.8 dB). Status
+text now shows in the App section. Installer asset replaced;
+version unchanged.
+
 Patch (2026-12-16, seventh in-place patch): learning progress bars
 by the AUTO switch, Auto Loudness switch, section Auto suggest
 buttons — fill as analysis settles, green
@@ -51,8 +63,7 @@ readouts beside the Amount knob. Live INPUT LEVEL
 traffic-light indicator in the meter bridge — red TOO HOT (peaks
 above -1 dB or RMS above -12 dB), amber TOO QUIET, green JUST RIGHT,
 grey NO SIGNAL; hysteresis on every transition, live peak readout.
-Footer guidance text unchanged. Installer asset replaced; version
-unchanged.
+Installer asset replaced; version unchanged.
 
 Patch: 2K/4K support — the auto-scale zoom cap is raised (1.6 -> 2.6)
 so the editor fills 2560x1440 and 3840x2160 windows instead of sitting

@@ -42,13 +42,12 @@ pub struct Layout {
     pub right_top: Rect,
     pub right_mid: Rect,
     pub right_bottom: Rect,
-    pub footer: Rect,
 }
 
 impl Layout {
-    pub fn sections(&self) -> [Rect; 9] {
+    pub fn sections(&self) -> [Rect; 8] {
         [self.header, self.bridge, self.left, self.mid_top, self.mid_bottom,
-         self.right_top, self.right_mid, self.right_bottom, self.footer]
+         self.right_top, self.right_mid, self.right_bottom]
     }
 }
 
@@ -65,16 +64,19 @@ pub fn compute(win_w: f32, win_h: f32) -> Layout {
     // Design coords include the 10px outer margin.
     Layout {
         scale: fx.min(fy),
+        // No footer status bar (Shawn: "this stuff at the bottom
+        // isn't necessary" — it duplicated the bridge INPUT LEVEL
+        // indicator). Reclaimed height goes to the bridge (+18, so
+        // GR strip + LUFS history fit) and the main sections.
         header: r(10.0, 10.0, 1360.0, 36.0),
-        bridge: r(10.0, 52.0, 1360.0, 158.0),
-        manual: r(10.0, 52.0, 1360.0, 820.0),
-        left: r(10.0, 218.0, 520.0, 628.0),
-        mid_top: r(540.0, 218.0, 460.0, 330.0),
-        mid_bottom: r(540.0, 556.0, 460.0, 290.0),
-        right_top: r(1010.0, 218.0, 360.0, 240.0),
-        right_mid: r(1010.0, 466.0, 360.0, 184.0),
-        right_bottom: r(1010.0, 658.0, 360.0, 188.0),
-        footer: r(10.0, 852.0, 1360.0, 38.0),
+        bridge: r(10.0, 52.0, 1360.0, 176.0),
+        manual: r(10.0, 52.0, 1360.0, 838.0),
+        left: r(10.0, 236.0, 520.0, 654.0),
+        mid_top: r(540.0, 236.0, 460.0, 352.0),
+        mid_bottom: r(540.0, 596.0, 460.0, 294.0),
+        right_top: r(1010.0, 236.0, 360.0, 262.0),
+        right_mid: r(1010.0, 506.0, 360.0, 188.0),
+        right_bottom: r(1010.0, 702.0, 360.0, 188.0),
     }
 }
 
@@ -89,24 +91,33 @@ pub const ITEM_SPACING: f32 = 6.0;
 /// (Shawn's 2026-12-16 screenshot, "bottom left still look a bit
 /// wonky"); 195/235 brings content to ~634/640 with the caption
 /// anchored at the section bottom.
-pub const LEFT_GRAPH_H: f32 = 246.0; // fader row removed (Shawn): graph reclaims the space
+pub const LEFT_GRAPH_H: f32 = 262.0; // fader row removed (Shawn): graph reclaims the space
 pub const SECTION_PAD: f32 = 24.0; // left+right inner margin
 pub const SEPARATOR_W: f32 = 12.0;
 pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
 
 pub struct Budget { pub name: &'static str, pub needed: f32, pub available: f32 }
 
-pub fn content_budgets() -> [Budget; 12] {
+pub fn content_budgets() -> [Budget; 13] {
     let l = compute(DESIGN_W, DESIGN_H);
     let inner = |r: Rect| r.w - SECTION_PAD;
     [
         // Bridge: readout + meters + 3 knobs + buttons + GR strip
+        // Bridge width, measured from the actual cells (the old
+        // budget undercounted the meter bars 140 vs 190 and the GR
+        // strip clipped at the right edge in Shawn's screenshot):
+        // readout 128 + input 100 + meters (74 label + 132 bar +
+        // 64 value) + 3 knobs + auto column 156 + GR/history 276
+        // + 4 separators + item spacing.
         Budget { name: "bridge width", available: inner(l.bridge), needed:
-            118.0 + 104.0
-            + (74.0 + ITEM_SPACING + 140.0 + ITEM_SPACING + 62.0)
-            + 3.0 * knob_cell(52.0) + 150.0
-            + (6.0 * 46.0 + 5.0 * ITEM_SPACING)
-            + 5.0 * SEPARATOR_W + 9.0 * ITEM_SPACING },
+            128.0 + 100.0
+            + (74.0 + ITEM_SPACING + 132.0 + ITEM_SPACING + 64.0)
+            + 3.0 * knob_cell(50.0) + 156.0 + 276.0
+            + 4.0 * SEPARATOR_W + 9.0 * ITEM_SPACING },
+        // Bridge height: title + GR label + GR cells + history
+        // label + history graph must fit the 176px bridge.
+        Budget { name: "bridge height", available: l.bridge.h, needed:
+            18.0 + 4.0 + 12.0 + 72.0 + ITEM_SPACING + 12.0 + 32.0 + 18.0 },
         // Left: widest of (Amount knob + band-gain readouts)
         // and (Load reference + A/B toggle + big AUTO switch 176)
         Budget { name: "left width", available: inner(l.left), needed:

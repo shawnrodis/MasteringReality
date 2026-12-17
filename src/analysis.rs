@@ -477,6 +477,13 @@ mod input_level_tests {
     #[test]
     fn traffic_light_states_and_hysteresis() {
         assert_eq!(classify_input(JustRight, 4.3, -8.0), TooHot);
+        // Shawn screenshot: peaks at +1.8 dB must never read green,
+        // whatever the previous state was.
+        for prev in [NoSignal, TooQuiet, JustRight, TooHot] {
+            assert_eq!(classify_input(prev, 1.8, -14.0), TooHot);
+            assert_eq!(classify_input(prev, 0.5, -16.0), TooHot);
+            assert_eq!(classify_input(prev, -0.5, -18.0), TooHot);
+        }
         assert_eq!(classify_input(JustRight, -6.0, -18.0), JustRight);
         assert_eq!(classify_input(JustRight, -20.0, -38.0), TooQuiet);
         assert_eq!(classify_input(JustRight, -70.0, -70.0), NoSignal);
