@@ -970,6 +970,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes. Typing: click the question box first; if your DAW still eats keystrokes (spacebar starts playback), enable its send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain). Same applies to the preset-name and node value fields."),
+    ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP."),
     ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
@@ -1312,14 +1313,35 @@ pub fn create(
             // Auto loudness on: output gain maintained to hit the
             // LUFS target; touching Output gain disengages it.
             {
-                // Target LUFS: whole numbers only — snap any
-                // fractional value (knob drag, automation, old
-                // preset) to the nearest integer.
+                // Target LUFS: platform detents only (verified
+                // 2026 targets) — snap to nearest of -19 Spotify
+                // Quiet, -16 Apple Music, -15 Deezer, -14
+                // Spotify/YouTube/Amazon/Tidal, -11 Spotify Loud,
+                // -9 CD/club. Default -14.
+                const LUFS_DETENTS: [f32; 6] =
+                    [-19.0, -16.0, -15.0, -14.0, -11.0, -9.0];
                 let t = params.target_lufs.value();
-                if (t - t.round()).abs() > 0.001 {
+                let snapped = *LUFS_DETENTS.iter()
+                    .min_by(|a, b| (t - **a).abs()
+                        .partial_cmp(&(t - **b).abs())
+                        .unwrap_or(std::cmp::Ordering::Equal))
+                    .unwrap_or(&-14.0);
+                if (t - snapped).abs() > 0.001 {
                     setter.begin_set_parameter(&params.target_lufs);
-                    setter.set_parameter(&params.target_lufs, t.round());
+                    setter.set_parameter(&params.target_lufs, snapped);
                     setter.end_set_parameter(&params.target_lufs);
+                }
+                // Platform fade text when target changes.
+                {
+                    let now_t = ctx.input(|i| i.time);
+                    let prev_id = egui::Id::new("mr_target_prev");
+                    let prev = ctx.data(|d| d.get_temp::<f32>(prev_id));
+                    if prev.map(|v| (v - snapped).abs() > 0.01)
+                        .unwrap_or(false) {
+                        ctx.data_mut(|d| d.insert_temp(
+                            egui::Id::new("mr_target_changed_at"), now_t));
+                    }
+                    ctx.data_mut(|d| d.insert_temp(prev_id, snapped));
                 }
                 let now = ctx.input(|i| i.time);
                 // Offline render: freeze all learning (locked/
@@ -2276,7 +2298,7 @@ pub fn create(
 
                 // ---- Meter bridge (158) ----
                 section_at(ui, rect(lay.bridge),
-                    if rs_mode { "Shattering Limiter — Spotify / DistroKid" } else { "Limiter — Spotify / DistroKid" }, |ui| {
+                    if rs_mode { "Shattering Limiter" } else { "Limiter" }, |ui| {
                     ui.horizontal_top(|ui| {
                         cell(ui, 128.0, 118.0, |ui| {
                             ui.add_space(4.0);
@@ -2450,6 +2472,38 @@ pub fn create(
                 });
 
                 // LEFT: reference match (full height)
+                // Platform fade text for Target LUFS detent.
+                {
+                    let changed_at = ctx.data(|d| d.get_temp::<f64>(
+                        egui::Id::new("mr_target_changed_at")));
+                    if let Some(at) = changed_at {
+                        let age = ctx.input(|i| i.time) - at;
+                        if age < 2.5 {
+                            let alpha = (1.0 - (age / 2.5) as f32)
+                                .clamp(0.0, 1.0);
+                            let t = params.target_lufs.value();
+                            let label = match t.round() as i32 {
+                                -19 => "-19 LUFS · Spotify Quiet",
+                                -16 => "-16 LUFS · Apple Music",
+                                -15 => "-15 LUFS · Deezer",
+                                -14 => "-14 LUFS · Spotify / YouTube / Amazon / Tidal",
+                                -11 => "-11 LUFS · Spotify Loud",
+                                -9 => "-9 LUFS · CD / club",
+                                _ => "",
+                            };
+                            if !label.is_empty() {
+                                let br = rect(lay.bridge);
+                                ui.painter().text(
+                                    egui::pos2(br.center().x, br.top() + 14.0),
+                                    egui::Align2::CENTER_CENTER, label,
+                                    egui::FontId::proportional(13.0),
+                                    CYAN.gamma_multiply(alpha));
+                            }
+                            ctx.request_repaint_after(
+                                std::time::Duration::from_millis(50));
+                        }
+                    }
+                }
                 section_at(ui, rect(lay.left),
                     if rs_mode { "01 · Fractured Match EQ" } else { "01 · Reference Match EQ" }, |ui| {
                     ui.horizontal(|ui| {

@@ -176,3 +176,7 @@ high-mid presence; podcast pushes speech presence with controlled
 dynamics — podcast convention is -16 LUFS mono, kept at -14 here
 per the all-presets streaming rule (set Target to -16 manually for
 podcast platforms that ask for it).
+
+**Loudness targets** (verified 2026): Target LUFS knob snaps to
+-19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify /
+YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club.
