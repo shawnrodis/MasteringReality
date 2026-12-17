@@ -113,7 +113,10 @@ fn title_font_id_themed(ctx: &egui::Context, space_theme: bool) -> egui::FontId 
 
 fn starfield(ui: &egui::Ui, space_theme: bool) {
     let rect = ui.ctx().screen_rect();
-    let painter = ui.ctx().layer_painter(egui::LayerId::background());
+    let mut painter = ui.ctx().layer_painter(egui::LayerId::background());
+    // Keep decoration clear of the window edges (Shawn: clipped
+    // dashes along the very bottom in both modes).
+    painter.set_clip_rect(rect.shrink(2.0));
     // Normal mode: clean charcoal pro look, no decoration.
     // Reality Shift Mode: deep space + nebula glow + starfield.
     painter.rect_filled(rect, 0.0,
@@ -2927,13 +2930,14 @@ pub fn create(
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
+                            let learn_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let on = !learning;
                                 d.insert_temp(learn_id, on);
                                 if on {
                                     d.insert_temp(egui::Id::new(
                                         "mr_learn_eq_start"),
-                                        ctx.input(|i| i.time));
+                                        learn_now);
                                     d.insert_temp(egui::Id::new(
                                         "mr_learn_eq_stable"), 0u8);
                                     d.insert_temp(egui::Id::new(
@@ -3182,13 +3186,14 @@ pub fn create(
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
+                            let learn_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let on = !learning;
                                 d.insert_temp(learn_id, on);
                                 if on {
                                     d.insert_temp(egui::Id::new(
                                         "mr_learn_mb_start"),
-                                        ctx.input(|i| i.time));
+                                        learn_now);
                                     d.insert_temp(egui::Id::new(
                                         "mr_learn_mb_stable"), 0u8);
                                     d.insert_temp(egui::Id::new(
@@ -3264,13 +3269,14 @@ pub fn create(
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
+                            let learn_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let on = !learning;
                                 d.insert_temp(learn_id, on);
                                 if on {
                                     d.insert_temp(egui::Id::new(
                                         "mr_learn_glue_start"),
-                                        ctx.input(|i| i.time));
+                                        learn_now);
                                     d.insert_temp(egui::Id::new(
                                         "mr_learn_glue_stable"), 0u8);
                                     d.insert_temp(egui::Id::new(
@@ -3463,6 +3469,7 @@ pub fn create(
                             // Start the set: save overlay state,
                             // close both, stage machine captures
                             // main -> advisor -> manual -> restore.
+                            let shot_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let pa = d.get_temp::<bool>(
                                     egui::Id::new("mr_advisor_open"))
@@ -3481,7 +3488,7 @@ pub fn create(
                                 d.insert_temp(egui::Id::new(
                                     "mr_shot_stage"), 1u8);
                                 d.insert_temp(egui::Id::new("mr_shot_at"),
-                                    ctx.input(|i| i.time));
+                                    shot_now);
                             });
                         }
                     } else {
@@ -3653,6 +3660,53 @@ mod title_font_tests {
             .contains("Interstellar"));
         assert!(manual_text("Flip Interstellar Auto on", true)
             .contains("Interstellar Auto"));
+    }
+
+    /// Regression (Shawn: screenshot button crashes the app):
+    /// egui Context is one RwLock; data_mut/input both take the
+    /// write lock, so ctx.input() inside a data_mut closure
+    /// deadlocks the editor thread. No ctx.* call may nest
+    /// inside a data/data_mut/input closure.
+    #[test]
+    fn no_nested_ctx_calls_in_lock_closures() {
+        let src = include_str!("editor.rs").split("#[cfg(test)]")
+            .next().unwrap();
+        for (i, line) in src.lines().enumerate() {
+            if line.contains("ctx.input") && line.contains("insert_temp") {
+                panic!("nested ctx.input in insert_temp at line {}", i + 1);
+            }
+        }
+        // Headless: the fixed pattern (read time, then store)
+        // completes; the old nested pattern hangs forever.
+        let ctx = egui::Context::default();
+        let now = ctx.input(|i| i.time);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("mr_shot_at"), now));
+        assert!(ctx.data(|d| d.get_temp::<f64>(egui::Id::new("mr_shot_at"))).is_some());
+    }
+
+    /// Regression (Shawn: white spots in normal mode): normal
+    /// mode paints only the opaque charcoal background — zero
+    /// stars/nebula shapes. Reality Shift Mode paints many.
+    #[test]
+    fn normal_mode_has_no_stars() {
+        for (space, expect_many) in [(false, false), (true, true)] {
+            let ctx = egui::Context::default();
+            let out = ctx.run(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0), egui::vec2(1380.0, 900.0))),
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    starfield(ui, space);
+                });
+            });
+            let shapes = out.shapes.len();
+            if expect_many {
+                assert!(shapes > 100, "RS mode shapes: {shapes}");
+            } else {
+                assert!(shapes <= 2, "normal mode shapes: {shapes}");
+            }
+        }
     }
 
     /// String audit, enforced (Shawn screenshot: "Interstellar
