@@ -2,9 +2,15 @@
 
 # Mastering Reality
 
-All-in-one mastering plugin (VST3 + standalone), charcoal hardware-console look with ion-blue accent and a space touch, named for the band Reality Shift. Built to replace a whole mastering chain
-with one window — and to auto-dial the settings, leaving the fine-tuning
-to you.
+All-in-one mastering plugin for Windows (VST3 + standalone), named for
+the band Reality Shift. Built to replace a whole mastering chain with
+one window — load a reference track, let it learn and auto-dial the
+settings, then fine-tune by ear. Two looks: a clean professional
+Normal mode based on iZotope Ozone 12 Advanced, and Reality Shift
+Mode, a full space theme with section names from Reality Shift songs.
+Free and open source (GPL-3.0).
+
+**[Download the latest release](https://github.com/shawnrodis/MasteringReality/releases/latest)**
 
 ## Screenshots
 
@@ -75,163 +81,163 @@ integrated with true peak held at -1.0 dBTP.*
 
 ## What's inside
 
-- **Reference curve matching** — load a reference track (MP3/WAV/FLAC),
-  play your song through once, and it shows the tonal difference
-  (harsh top end, thin low end, scooped mids) and auto-dials a corrective
-  EQ. Amount knob + per-band fine-tuning after.
-- **Auto loudness for Spotify / DistroKid** — BS.1770 LUFS metering
-  (integrated, short-term, momentary, true peak) with one-click gain to
-  -14 LUFS integrated and a -1.0 dBTP true-peak ceiling.
-- **Multiband compressor** — auto-suggested settings from your track's
-  band dynamics, every value fine-tunable.
-- **Glue bus compressor**, **soft clipper** (perceived loudness, never
-  hard clipping), **true-peak limiter**.
-- **30 Hz low cut** (high-pass) and an adjustable **low-pass filter**
-  (GLow replacement, default open like the "All Pass" preset).
-- **Room resonance corrector** — monitor-only notch filters (default
-  120 Hz / -15 dB / Q 10) that auto-bypass during offline render so the
-  correction never prints.
-- **A/B against the reference**, level-matched.
-- **Live INPUT LEVEL traffic light** in the bridge — red TOO HOT,
-  amber TOO QUIET, green JUST RIGHT (grey NO SIGNAL), with hysteresis
-  so it never flickers, plus a live input peak readout.
+- **Full Auto / Interstellar Auto** — one switch learns from a loaded
+  reference track during playthrough: it matches the EQ curve and dials
+  the multiband and glue compressors, watching the settings adjust
+  live, then locks them and switches itself off. Auto Loudness then
+  learns on its own (sequenced after, so it isn't chasing a moving
+  target) and locks the output gain for your loudness target. Without
+  a reference it still works, nudging toward a balanced curve.
+  Individual **Auto match EQ only** / **Auto suggest** buttons learn
+  just their section the same way, and learning overrides manual EQ
+  settings (Undo in the header steps back).
+- **Reference curve matching** — load a reference track (MP3/WAV/FLAC)
+  and see its tonal curve against yours (harsh top end, thin low end,
+  scooped mids), with the reference's own LUFS/true-peak readout and a
+  level-matched **A/B REFERENCE** button. Loading a reference alone
+  changes nothing until you engage an auto control.
+- **True parametric EQ** — eight numbered, draggable nodes
+  (frequency/gain, scroll for Q, bell/shelf types), every selected-node
+  field editable, the primary curve is the actual combined filter
+  response, live spectrum analyzer (L+R sum, L/R, stereo width), and
+  per-band **dynamic EQ** (threshold + range; range 0 = off).
+- **Auto loudness for streaming** — BS.1770 LUFS metering (integrated,
+  short-term, momentary, true peak, LUFS history graph) with a
+  learn-then-lock output gain, -14 LUFS integrated and a -1.0 dBTP
+  true-peak ceiling by default. The Target knob snaps to platform
+  targets: -19 Spotify Quiet, -16 Apple Music, -15 Deezer,
+  -14 Spotify/YouTube/Amazon/Tidal, -11 Spotify Loud, -9 CD/club.
+- **Multiband compressor** (four bands) and **glue bus compressor** —
+  auto-suggested from your track (and the reference, when loaded),
+  gentle by design with per-band makeup so perceived volume is
+  preserved, every value fine-tunable.
+- **Soft clipper** (Drive; Pineapple Drive in Reality Shift Mode) for
+  perceived loudness — never hard clipping — into a **true-peak
+  limiter** whose ceiling is always enforced after output gain.
+- **Front End** — 30 Hz low cut (high-pass) plus an adjustable
+  resonant low-pass filter (Gain / Cut Off / Resonance, default wide
+  open), with a live response display.
+- **Room resonance corrector** — power button plus Frequency / Gain / Q
+  knobs (default 120 Hz / -15 dB / Q 10). Monitor-only: it
+  auto-bypasses during offline render, so the correction never prints
+  into your bounce.
+- **Guardrails** — auto corrections are capped gentle, ranges are sane,
+  and warnings flag deep gain reduction, excess drive, or an extreme
+  target, so you have to try hard to make a master sound bad. A live
+  **INPUT LEVEL** traffic light (red TOO HOT, amber TOO QUIET, green
+  JUST RIGHT, grey NO SIGNAL) with one-click trim, plus a mono check
+  and phase correlation meter.
+- **Genre presets** — header browser (prev/next, genre-grouped
+  dropdown, save/delete, Restore preset). Factory library: Default/Flat,
+  Spotify Ready, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical,
+  Acoustic/Folk, R&B/Soul, Punk, Indie, Cinematic, Podcast, and metal
+  subgenres (Progressive, Slam, Deathcore, Death Metal, Technical
+  Death Metal, Thrash, Black Metal, Doom/Sludge, Metalcore, Djent,
+  Groove, Power, Symphonic, Nu Metal, Hardcore). Every factory preset
+  targets -14 LUFS / -1.0 dBTP; genre character lives in the
+  EQ/compression/drive. User presets are JSON files in
+  `Documents/Mastering Reality/Presets` and capture every parameter,
+  room corrector included. Preset = starting point, reference =
+  target.
+- **Advisor (optional)** — a local AI helper via
+  [Ollama](https://ollama.com) running on your own computer
+  (127.0.0.1:11434). Ask a question in plain words; it reads the
+  measurements and proposes changes in plain knob names. Nothing
+  changes until you press **Apply advisor suggestions** (guardrail-
+  clamped, Undo snapshot first, Discard available). Off by default,
+  zero polling — it only contacts Ollama when you ask.
+- **Master report, codec preview, album mode** — export a settings/
+  loudness report to Downloads, audition a rough streaming-encode
+  approximation (monitor-only, never prints), and save per-track
+  loudness snapshots to check consistency across an album.
+- **Standalone app** — same mastering chain plus Screenshot (captures
+  the main window, Advisor, and Manual to Downloads), Check for
+  updates on opening, and Reinstall / patch. Every parameter is
+  exposed for DAW automation in the VST3.
 
 ## Install
 
-Run the installer from the latest release. The VST3 installs to the
-standard `Common Files\VST3` folder (path selectable in the installer);
-the standalone app installs alongside it.
-
-## License
-
-GPL-3.0. Unsigned personal project — Windows SmartScreen may warn on
-first run ("More info" -> "Run anyway").
-
-## v0.2.2 (patched)
-
-Patch (2026-12-16, ninth in-place patch): footer status bar removed
-(it duplicated the bridge INPUT LEVEL indicator); reclaimed height
-goes to the bridge and main sections. Bridge fixes: big LUFS
-readout fits with its minus sign, GR strip fully inside the bridge
-(width budget now measured from the actual cells), LUFS history
-taller with axis labels. Reference Match header tidied: big AUTO renamed
-**Interstellar Auto**, description beside the switch, reference name/hint beside the
-Auto match button, no orphan lines. Input classifier: peaks above
--1 dB always read TOO HOT (unit-tested, incl. +1.8 dB). Status
-text now shows in the App section. Installer asset replaced;
-version unchanged.
-
-Patch (2026-12-16, seventh in-place patch): learning progress bars
-by the Interstellar Auto switch, Auto Loudness switch, section Auto suggest
-buttons — fill as analysis settles, green
-DONE / LOCKED at 100%. Redundant EQ fader row removed (parametric
-nodes carry the gains); the EQ graph is much larger, with band-gain
-readouts beside the Amount knob. Live INPUT LEVEL
-traffic-light indicator in the meter bridge — red TOO HOT (peaks
-above -1 dB or RMS above -12 dB), amber TOO QUIET, green JUST RIGHT,
-grey NO SIGNAL; hysteresis on every transition, live peak readout.
-Installer asset replaced; version unchanged.
-
-Patch: 2K/4K support — the auto-scale zoom cap is raised (1.6 -> 2.6)
-so the editor fills 2560x1440 and 3840x2160 windows instead of sitting
-small; layout tests now cover ten window sizes including 2K and 4K.
-The v0.2.2 release installer asset was replaced with this patched build;
-version number unchanged.
-
-Layout patch: the editor now derives every section from the actual
-window size and auto-scales (zoom) to fit smaller windows/DAW scaling
-instead of overflowing — everything visible, no scrolling, at any
-window size. Layout math is unit-tested headlessly at several window
-sizes in CI. Silence now shows empty meters and "--" readouts instead
-of full pink bars at 0.0.
-
-## v0.2.1
-
-Layout fix: fixed pixel-budget editor (1380x900), everything visible at once, no scrolling, no overlap. v0.2.0 overflowed in the DAW. Compressor Auto suggest is now reference-aware: with a reference loaded, multiband/glue suggestions move your band dynamics toward the reference's (gentle, capped, fine-tunable); without one, behavior is unchanged.
-
-## v0.2.0
-
-Editor redesign: custom rotary knobs (drag vertically, Shift for fine,
-double-click resets), parametric EQ graph, meter bridge with big LUFS
-readout, two-column layout. Room resonance corrector is now a plain
-on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
+Download `MasteringReality-Setup-*.exe` from the
+[latest release](https://github.com/shawnrodis/MasteringReality/releases/latest)
+and run it (Windows). The VST3 installs to the standard
+`C:\Program Files\Common Files\VST3` folder by default, with a
+custom path page in the installer; the standalone app installs
+alongside it. Unsigned personal project — Windows SmartScreen may warn
+on first run ("More info" -> "Run anyway").
 
 ## Manual
 
-1. Load a reference track (**Load reference…**).
+The same manual is built into the plugin (**Manual** button in the
+header).
+
+1. Load a reference track (**Load reference…**), or skip it — the auto
+   controls still work without one.
 2. Play your song through once — the plugin analyzes its tonal curve
-   and loudness live.
-3. Flip the **Interstellar Auto** switch in Reference Match ON: it matches the EQ
-   to the reference and dials multiband + glue, refining smoothly
-   while it stays on. Set **Amount** and drag the EQ nodes
-   any time; touching a multiband/glue knob switches Interstellar Auto off for
-   manual control (settings stay). The graph is a parametric-EQ
-   view: steel = reference, light blue = your track, bright blue
-   with band nodes = after EQ, filled area = the correction.
+   and loudness live. Watch the **INPUT LEVEL** light: if it reads TOO
+   HOT, use the one-click trim.
+3. Flip **Full Auto** (Interstellar Auto in Reality Shift Mode) ON in
+   Reference Match: it learns during playthrough — matching the EQ to
+   the reference and dialing the multiband and glue compressors, with
+   the curve and knobs adjusting live and progress bars filling — then
+   locks the settings and switches itself off. Auto Loudness then
+   starts learning automatically and locks the output gain for your
+   LUFS target (-14 default, ceiling -1.0 dBTP). Re-engage any of them
+   to re-learn. Set **Amount** and drag the EQ nodes any time;
+   touching a multiband/glue knob hands you manual control (settings
+   stay where they are).
 4. The GR strip in the loudness bridge shows every compressor
    (multiband bands, Glue, Limiter) with peak-hold — a little movement
    is glue, constant deep GR is squashing.
-5. Add **Soft Clip Drive** for perceived loudness if needed.
-6. Flip **Auto loudness** ON: it learns during playthrough,
-   then locks a fixed output gain for your LUFS target (-14
-   default, Spotify / DistroKid, ceiling -1.0 dBTP) and
-   switches itself off. Render uses the locked gain; re-engage
-   to re-learn after changes. **Interstellar Auto** works the same way:
-   learns, locks settings, switches off. Preset loads keep the
-   locked gain and never switch either off. **Restore preset**
-   resets everything to the selected preset's saved values.
-   Individual **Auto match EQ** / **Auto suggest** buttons learn
-   just their section the same way; **Remove reference** clears
-   the reference (settings stay).
-7. **A/B** against the reference (level-matched) to check your work.
+5. Add **Soft Clip Drive** (Pineapple Drive in Reality Shift Mode) for
+   perceived loudness if needed.
+6. **A/B REFERENCE** checks your master against the reference,
+   level-matched. **Undo** (header) steps back through auto/preset/
+   advisor changes. Preset loads keep the locked loudness gain and
+   never switch the auto controls off; **Restore preset** resets
+   everything to the selected preset's saved values. Individual
+   **Auto match EQ only** / **Auto suggest** buttons learn just their
+   section; **Remove reference** clears the reference (settings stay).
+7. Rendering/bounce: locked settings and locked loudness gain apply
+   fixed, anything still learning freezes at its current values, and
+   the room corrector auto-bypasses so it never prints.
 
-- **Front End**: low cut (30 Hz default) + low-pass (GLow replacement:
-  Gain / Cut Off / Resonance, wide open by default), with a live
-  response curve.
-- **Room Corrector**: one button, monitor-only 120 Hz notch,
-  auto-bypassed during offline render — never prints.
+- **Front End**: low cut (30 Hz default) + resonant low-pass
+  (Gain / Cut Off / Resonance, wide open by default), with a live
+  response display.
+- **Room Corrector**: power button plus Frequency / Gain / Q knobs
+  (default 120 Hz / -15 dB / Q 10), monitor-only, auto-bypassed
+  during offline render — never prints.
 - **Presets**: every factory preset targets -14 LUFS with a
-  -1.0 dBTP ceiling; genre character lives in EQ/compression/
-  drive. Target knob remains adjustable after loading.
-- **Standalone**: Screenshot to Downloads, Check for updates,
-  Reinstall / patch.
+  -1.0 dBTP ceiling; genre character lives in EQ/compression/drive.
+  Target knob remains adjustable after loading, and snaps to platform
+  loudness targets (see Genre preset notes).
+- **Advisor (optional)**: press **Advisor** in the header, type a
+  question (or leave it blank for a general read), press **Ask
+  advisor**. Needs [Ollama](https://ollama.com) running locally at
+  127.0.0.1:11434; the Model picker lists your installed models and
+  remembers your choice. It reads the measurements (curve difference,
+  gain reduction, LUFS/true peak, settings, preset) — it cannot hear
+  your audio — and proposes changes in plain knob names; nothing
+  changes until you press **Apply advisor suggestions** (Undo snapshot
+  taken first), or **Discard**. If Ollama isn't reachable it just says
+  so; everything else works without it. Typing: click the question box
+  first; spaces are rescued even when the DAW grabs the spacebar for
+  transport, and if other keystrokes still go missing, enable the
+  DAW's send-all-keyboard-input-to-plugin option for this plugin
+  (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper
+  keyboard-focus option).
+- **Standalone**: Screenshot captures the main window, Advisor, and
+  Manual to your Downloads folder; Check for updates and
+  Reinstall / patch keep it current (never downgrades).
 - **Knobs**: drag vertically, Shift for fine, double-click resets.
-  The same manual is in the plugin (? Manual button).
-
-- **Presets for all major genres** — header browser (prev/next,
-  genre-grouped dropdown, save/delete). Factory library: Default/Flat,
-  Spotify Ready, Metal + subgenres (Progressive, Slam, Deathcore,
-  Death Metal, Technical Death Metal, Thrash, Black Metal, Doom/Sludge,
-  Metalcore, Djent, Groove, Power, Symphonic, Nu Metal), Hardcore,
-  Rock, Pop, Hip-Hop, EDM/Electronic, Country, Jazz, Classical,
-  Acoustic/Folk, R&B/Soul, Punk, Indie, Cinematic/Orchestral,
-  Podcast/Spoken Word. User presets are JSON files in
-  `Documents/Mastering Reality/Presets` and capture every parameter
-  (room corrector included). Preset = starting point; reference =
-  target: Auto Match overrides preset EQ (Amount blends), Auto Suggest
-  nudges compression from the preset. Loading a reference alone
-  changes nothing.
-- **Advisor (optional)** — how to use: press **Advisor** in the header,
-  type a question (or leave blank for a general read), press **Ask
-  advisor**. Needs Ollama running locally at 127.0.0.1:11434 (same
-  setup as File Namer AI); model name is selectable and remembered.
-  Off by default — no polling, no startup cost, contacts Ollama only
-  when you ask. It advises from the measurements (curve difference,
-  gain reduction, LUFS/true peak, settings, preset); it cannot hear
-  your audio and never changes parameters itself. If Ollama isn't
-  reachable it just says so; everything else works without it.
-  Typing: click the question box first; if your DAW still eats
-  keystrokes (spacebar starts playback), enable its
-  send-all-keyboard-input-to-plugin option for this plugin
-  (REAPER: right-click the plugin in the FX chain). Same applies
-  to the preset-name and node value fields.
 
 **Reality Shift Mode** (top-right toggle, on by default, remembered):
 clever Reality Shift song-title section names — Fractured Match EQ,
 Atomic Multiband Compressor, Elephant Glue + Soft Clip, Pineapple
 Drive, Zero Oxygen Front End, Moonlight Room Corrector, Shattering
-Limiter, Interstellar Auto, in a full space theme. Turn it off for
-plain functional titles and a clean professional look based on
+Limiter, Interstellar Auto — in a full space theme (starfield, violet
+nebula, amber corona glow). Turn it off for plain functional titles
+(Full Auto, Drive, and so on) and a clean professional look based on
 iZotope Ozone 12 Advanced: dark charcoal modules, restrained
 teal/cyan accent, subtle header dividers.
 
@@ -250,3 +256,16 @@ podcast platforms that ask for it).
 **Loudness targets** (verified 2026): Target LUFS knob snaps to
 -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify /
 YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club.
+
+## Version
+
+Current release: **v0.2.2**, patched in place as fixes and features
+land — every patch is documented in the
+[release notes](https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.2),
+and the installer asset is replaced with the patched build (version
+number unchanged). Reinstall / patch in the standalone always installs
+the latest build.
+
+## License
+
+GPL-3.0 — see [LICENSE](LICENSE).
