@@ -152,6 +152,17 @@ pub struct MasteringParams {
     /// kept updated while on (Shawn, 2026-12-16).
     #[id = "auto_on"] pub auto_on: BoolParam,
     #[id = "auto_loudness_on"] pub auto_loudness_on: BoolParam,
+    // Dynamic EQ per band: threshold + range (range 0 = off).
+    #[id = "dyn1_thr"] pub dyn1_thr: FloatParam, #[id = "dyn1_rng"] pub dyn1_rng: FloatParam,
+    #[id = "dyn2_thr"] pub dyn2_thr: FloatParam, #[id = "dyn2_rng"] pub dyn2_rng: FloatParam,
+    #[id = "dyn3_thr"] pub dyn3_thr: FloatParam, #[id = "dyn3_rng"] pub dyn3_rng: FloatParam,
+    #[id = "dyn4_thr"] pub dyn4_thr: FloatParam, #[id = "dyn4_rng"] pub dyn4_rng: FloatParam,
+    #[id = "dyn5_thr"] pub dyn5_thr: FloatParam, #[id = "dyn5_rng"] pub dyn5_rng: FloatParam,
+    #[id = "dyn6_thr"] pub dyn6_thr: FloatParam, #[id = "dyn6_rng"] pub dyn6_rng: FloatParam,
+    #[id = "dyn7_thr"] pub dyn7_thr: FloatParam, #[id = "dyn7_rng"] pub dyn7_rng: FloatParam,
+    #[id = "dyn8_thr"] pub dyn8_thr: FloatParam, #[id = "dyn8_rng"] pub dyn8_rng: FloatParam,
+    /// Codec preview (monitor only, auto-bypass offline).
+    #[id = "codec_on"] pub codec_on: BoolParam,
 }
 
 fn db_param(name: &'static str, default: f32, min: f32, max: f32) -> FloatParam {
@@ -248,6 +259,15 @@ impl Default for MasteringParams {
             ab_ref: BoolParam::new("A/B reference", false),
             auto_on: BoolParam::new("Auto", false),
             auto_loudness_on: BoolParam::new("Auto loudness", false),
+            dyn1_thr: db_param("Dyn1 thr", -24.0, -48.0, 0.0), dyn1_rng: db_param("Dyn1 range", 0.0, -12.0, 12.0),
+            dyn2_thr: db_param("Dyn2 thr", -24.0, -48.0, 0.0), dyn2_rng: db_param("Dyn2 range", 0.0, -12.0, 12.0),
+            dyn3_thr: db_param("Dyn3 thr", -24.0, -48.0, 0.0), dyn3_rng: db_param("Dyn3 range", 0.0, -12.0, 12.0),
+            dyn4_thr: db_param("Dyn4 thr", -24.0, -48.0, 0.0), dyn4_rng: db_param("Dyn4 range", 0.0, -12.0, 12.0),
+            dyn5_thr: db_param("Dyn5 thr", -24.0, -48.0, 0.0), dyn5_rng: db_param("Dyn5 range", 0.0, -12.0, 12.0),
+            dyn6_thr: db_param("Dyn6 thr", -24.0, -48.0, 0.0), dyn6_rng: db_param("Dyn6 range", 0.0, -12.0, 12.0),
+            dyn7_thr: db_param("Dyn7 thr", -24.0, -48.0, 0.0), dyn7_rng: db_param("Dyn7 range", 0.0, -12.0, 12.0),
+            dyn8_thr: db_param("Dyn8 thr", -24.0, -48.0, 0.0), dyn8_rng: db_param("Dyn8 range", 0.0, -12.0, 12.0),
+            codec_on: BoolParam::new("Codec preview", false),
         }
     }
 }
@@ -270,6 +290,16 @@ impl MasteringParams {
          self.eqt5.value(), self.eqt6.value(), self.eqt7.value(), self.eqt8.value()]
             .map(|v| v.round() as i32)
     }
+    pub fn dyn_params(&self) -> [(f32, f32); EQ_BANDS] {
+        [(self.dyn1_thr.value(), self.dyn1_rng.value()),
+         (self.dyn2_thr.value(), self.dyn2_rng.value()),
+         (self.dyn3_thr.value(), self.dyn3_rng.value()),
+         (self.dyn4_thr.value(), self.dyn4_rng.value()),
+         (self.dyn5_thr.value(), self.dyn5_rng.value()),
+         (self.dyn6_thr.value(), self.dyn6_rng.value()),
+         (self.dyn7_thr.value(), self.dyn7_rng.value()),
+         (self.dyn8_thr.value(), self.dyn8_rng.value())]
+    }
     pub fn mb_makeup(&self) -> [f32; 4] {
         [self.mb1_makeup.value(), self.mb2_makeup.value(),
          self.mb3_makeup.value(), self.mb4_makeup.value()]
@@ -280,6 +310,16 @@ impl MasteringParams {
          (self.mb3_thr.value(), self.mb3_ratio.value()),
          (self.mb4_thr.value(), self.mb4_ratio.value())]
     }
+}
+
+/// Dynamic EQ offset: range scaled by how far the band level
+/// sits above threshold (full range at +12 dB over). Range 0 = off.
+pub fn dynamic_eq_offset(band_db: f32, thr: f32, range: f32) -> f32 {
+    if !band_db.is_finite() || !thr.is_finite() || !range.is_finite() {
+        return 0.0;
+    }
+    range.clamp(-12.0, 12.0)
+        * ((band_db - thr) / 12.0).clamp(0.0, 1.0)
 }
 
 const MB_ATTACK: [f32; 4] = [30.0, 15.0, 8.0, 3.0];
@@ -311,6 +351,8 @@ pub struct MasteringReality {
     input_rms_acc: f64,
     input_rms_n: u64,
     coeff_counter: usize,
+    dyn_smooth: [f32; EQ_BANDS],
+    codec_lp: [f32; 2],
 }
 
 impl Default for MasteringReality {
@@ -338,6 +380,8 @@ impl Default for MasteringReality {
             live_rms_sq: 0.0, corr_acc: [0.0; 3],
             input_rms_acc: 0.0, input_rms_n: 0,
             coeff_counter: 0,
+            dyn_smooth: [0.0; EQ_BANDS],
+            codec_lp: [0.0; 2],
         }
     }
 }
@@ -351,13 +395,21 @@ impl MasteringReality {
             for b in &mut stage.0 { b.lowpass(sr, p.lowpass_freq.value(), p.lowpass_res.value()); }
         }
         let fine = p.eq_gains();
-        let (auto, amount) = {
+        let (auto, amount, curve, rms_db) = {
             let s = self.shared.lock().unwrap();
-            (s.auto_eq, p.eq_amount.value())
+            (s.auto_eq, p.eq_amount.value(), s.input_curve,
+             s.input_rms_db)
         };
+        // Dynamic EQ: band level approx = input RMS + curve shape.
+        let dynp = p.dyn_params();
+        for i in 0..EQ_BANDS {
+            let target = dynamic_eq_offset(
+                rms_db + curve[i], dynp[i].0, dynp[i].1);
+            self.dyn_smooth[i] += (target - self.dyn_smooth[i]) * 0.2;
+        }
         let (freqs, qs) = (p.eq_freqs(), p.eq_qs());
         for i in 0..EQ_BANDS {
-            let gain = fine[i] + auto[i] * amount;
+            let gain = fine[i] + auto[i] * amount + self.dyn_smooth[i];
             for b in &mut self.eq[i].0 {
                 match p.eq_types()[i] {
                     1 => b.lowshelf(sr, freqs[i], qs[i], gain),
@@ -553,6 +605,18 @@ impl Plugin for MasteringReality {
             if room_active {
                 for ch in 0..2 { x[ch] = self.room_notch.0[ch].process(x[ch]); }
             }
+            // Codec preview (monitor only, never prints): rough
+            // streaming-encode approximation — 16 kHz lowpass +
+            // coarse quantization. Clearly a preview, not a codec.
+            if p.codec_on.value() && !self.offline {
+                let a = 1.0 - (-2.0 * std::f32::consts::PI
+                    * 16000.0 / self.sr).exp();
+                for ch in 0..2 {
+                    self.codec_lp[ch] += a * (x[ch] - self.codec_lp[ch]);
+                    let q = 2048.0;
+                    x[ch] = (self.codec_lp[ch] * q).round() / q;
+                }
+            }
             if let Some(samples) = &ref_samples {
                 if !samples.is_empty() {
                     let r = samples[self.ref_pos % samples.len()];
@@ -620,3 +684,17 @@ impl Vst3Plugin for MasteringReality {
 
 nih_export_clap!(MasteringReality);
 nih_export_vst3!(MasteringReality);
+
+#[cfg(test)]
+mod dyn_tests {
+    use super::dynamic_eq_offset;
+    #[test]
+    fn dynamic_eq_behaviour() {
+        assert_eq!(dynamic_eq_offset(-30.0, -24.0, -6.0), 0.0); // below thr
+        assert_eq!(dynamic_eq_offset(-12.0, -24.0, -6.0), -6.0); // +12 over = full
+        assert!((dynamic_eq_offset(-18.0, -24.0, -6.0) + 3.0).abs() < 0.01);
+        assert_eq!(dynamic_eq_offset(-6.0, -24.0, 0.0), 0.0); // range 0 off
+        assert_eq!(dynamic_eq_offset(f32::NAN, -24.0, -6.0), 0.0);
+        assert_eq!(dynamic_eq_offset(0.0, -24.0, 99.0), 12.0); // clamped
+    }
+}

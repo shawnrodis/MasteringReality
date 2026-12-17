@@ -970,6 +970,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes. Typing: click the question box first; if your DAW still eats keystrokes (spacebar starts playback), enable its send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain). Same applies to the preset-name and node value fields."),
+    ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
     ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP."),
     ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
@@ -1032,6 +1033,14 @@ fn float_params(params: &MasteringParams) -> Vec<(&'static str, &FloatParam)> {
         ("target_lufs", &params.target_lufs), ("output_gain", &params.output_gain),
         ("room_freq", &params.room_freq), ("room_gain", &params.room_gain),
         ("room_q", &params.room_q),
+        ("dyn1_thr", &params.dyn1_thr), ("dyn1_rng", &params.dyn1_rng),
+        ("dyn2_thr", &params.dyn2_thr), ("dyn2_rng", &params.dyn2_rng),
+        ("dyn3_thr", &params.dyn3_thr), ("dyn3_rng", &params.dyn3_rng),
+        ("dyn4_thr", &params.dyn4_thr), ("dyn4_rng", &params.dyn4_rng),
+        ("dyn5_thr", &params.dyn5_thr), ("dyn5_rng", &params.dyn5_rng),
+        ("dyn6_thr", &params.dyn6_thr), ("dyn6_rng", &params.dyn6_rng),
+        ("dyn7_thr", &params.dyn7_thr), ("dyn7_rng", &params.dyn7_rng),
+        ("dyn8_thr", &params.dyn8_thr), ("dyn8_rng", &params.dyn8_rng),
     ]
 }
 
@@ -1042,6 +1051,7 @@ fn bool_params(params: &MasteringParams) -> Vec<(&'static str, &BoolParam)> {
         ("room_on", &params.room_on), ("ab_ref", &params.ab_ref),
         ("auto_on", &params.auto_on),
         ("auto_loudness_on", &params.auto_loudness_on),
+        ("codec_on", &params.codec_on),
     ]
 }
 
@@ -2532,7 +2542,28 @@ pub fn create(
                                 }
                             });
                         }
-                        toggle(ui, setter, &params.ab_ref, "A/B (level-matched)");
+                        {
+                            let ab = params.ab_ref.value();
+                            if ui.add_sized([150.0, 30.0], egui::Button::new(
+                                egui::RichText::new(if ab {
+                                    "▶ REFERENCE (A/B)" } else {
+                                    "A/B REFERENCE" })
+                                .strong().size(13.0)
+                                .color(if ab { egui::Color32::from_rgb(10, 18, 30) } else { STAR }))
+                                .fill(if ab { CYAN } else {
+                                    egui::Color32::from_rgb(30, 40, 58) }))
+                                .on_hover_text("Level-matched A/B against the reference track")
+                                .clicked() {
+                                setter.begin_set_parameter(&params.ab_ref);
+                                setter.set_parameter(&params.ab_ref, !ab);
+                                setter.end_set_parameter(&params.ab_ref);
+                            }
+                        }
+                        if let Some(r) = &reference {
+                            ui.label(egui::RichText::new(format!(
+                                "Ref: {:.1} LUFS · {:.1} dBTP", r.2, r.4))
+                                .color(CYAN).size(12.0).strong());
+                        }
                     });
                     // Interstellar Auto row: switch + description beside it,
                     // aligned with the switch (no orphan sublabel
@@ -2767,6 +2798,36 @@ pub fn create(
                                     setter.set_parameter(&params.analyzer_mode, m as f32);
                                     setter.end_set_parameter(&params.analyzer_mode);
                                 }
+                            }
+                            // Dynamic EQ for selected section:
+                            // threshold + range (0 = off).
+                            let dyn_thr = [&params.dyn1_thr, &params.dyn2_thr,
+                                &params.dyn3_thr, &params.dyn4_thr,
+                                &params.dyn5_thr, &params.dyn6_thr,
+                                &params.dyn7_thr, &params.dyn8_thr];
+                            let dyn_rng = [&params.dyn1_rng, &params.dyn2_rng,
+                                &params.dyn3_rng, &params.dyn4_rng,
+                                &params.dyn5_rng, &params.dyn6_rng,
+                                &params.dyn7_rng, &params.dyn8_rng];
+                            let (mut dthr, mut drng) =
+                                params.dyn_params()[sel];
+                            ui.label(egui::RichText::new("Dyn thr")
+                                .color(MUTED).size(10.5));
+                            if ui.add(egui::DragValue::new(&mut dthr)
+                                .range(-48.0..=0.0).speed(0.2)
+                                .fixed_decimals(0)).changed() {
+                                setter.begin_set_parameter(dyn_thr[sel]);
+                                setter.set_parameter(dyn_thr[sel], dthr);
+                                setter.end_set_parameter(dyn_thr[sel]);
+                            }
+                            ui.label(egui::RichText::new("range")
+                                .color(MUTED).size(10.5));
+                            if ui.add(egui::DragValue::new(&mut drng)
+                                .range(-12.0..=12.0).speed(0.05)
+                                .fixed_decimals(1)).changed() {
+                                setter.begin_set_parameter(dyn_rng[sel]);
+                                setter.set_parameter(dyn_rng[sel], drng);
+                                setter.end_set_parameter(dyn_rng[sel]);
                             }
                             ui.label(egui::RichText::new(
                                 "Click curve: move nearest band · Shift-drag: fine · scroll node: Q")
@@ -3145,6 +3206,100 @@ pub fn create(
                             "Updates, reinstall, and screenshots live in the standalone app.")
                             .color(MUTED).size(11.0));
                     }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        // Codec preview toggle (monitor only).
+                        let codec = params.codec_on.value();
+                        if engaged_button(ui,
+                            if codec { "● Codec preview" }
+                            else { "○ Codec preview" }, codec)
+                            .on_hover_text("Preview only: rough streaming-encode approximation (16 kHz lowpass + quantization). Monitor only, never prints in render.")
+                            .clicked() {
+                            setter.begin_set_parameter(&params.codec_on);
+                            setter.set_parameter(&params.codec_on, !codec);
+                            setter.end_set_parameter(&params.codec_on);
+                        }
+                        if engaged_button(ui, "Master report",
+                                flash_active(ctx, "mr_report_flash", 2.0)).clicked() {
+                            mark_flash(ctx, "mr_report_flash");
+                            let mut txt = format!(
+                                "Mastering Reality — master report\nIntegrated: {integrated:.1} LUFS (target {:.0})\nTrue peak: {true_peak:.1} dBTP (ceiling {:.1})\nOutput gain: {:.1} dB\nEQ gains: {:?}\nAuto EQ: {:?}\nReference: {}\n\nSettings:\n",
+                                params.target_lufs.value(),
+                                params.ceiling.value(),
+                                params.output_gain.value(),
+                                params.eq_gains().map(|v| (v * 10.0).round() / 10.0),
+                                auto_eq.map(|v| (v * 10.0).round() / 10.0),
+                                reference.as_ref().map(|r| format!(
+                                    "{} ({:.1} LUFS)", r.0, r.2))
+                                    .unwrap_or_else(|| "none".into()));
+                            for (id, param) in float_params(&params) {
+                                txt += &format!("{id} = {:.3}\n", param.value());
+                            }
+                            let path = updater::downloads_dir()
+                                .join("mastering-reality-report.txt");
+                            let msg = match std::fs::write(&path, txt) {
+                                Ok(()) => "Saved mastering-reality-report.txt to Downloads.".to_string(),
+                                Err(e) => format!("Report failed: {e}"),
+                            };
+                            if let Ok(mut sh) = shared.lock() { sh.status = msg; }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        // Album mode: per-track snapshots + loudness
+                        // consistency check across tracks.
+                        if engaged_button(ui, "Album: save track",
+                                flash_active(ctx, "mr_album_flash", 2.0)).clicked() {
+                            mark_flash(ctx, "mr_album_flash");
+                            let dir = crate::presets::user_preset_dir();
+                            let msg = (|| -> Result<String, String> {
+                                let parent = dir.parent()
+                                    .ok_or("no documents folder")?;
+                                std::fs::create_dir_all(parent)
+                                    .map_err(|e| e.to_string())?;
+                                let path = parent.join("album-tracks.txt");
+                                let mut lines: Vec<String> =
+                                    std::fs::read_to_string(&path)
+                                    .unwrap_or_default().lines()
+                                    .map(|l| l.to_string()).collect();
+                                lines.push(format!(
+                                    "track{} integrated={:.1} target={:.0} gain={:.1}",
+                                    lines.len() + 1, integrated,
+                                    params.target_lufs.value(),
+                                    params.output_gain.value()));
+                                std::fs::write(&path, lines.join("\n"))
+                                    .map_err(|e| e.to_string())?;
+                                Ok(format!("Album: saved track {} ({:.1} LUFS).",
+                                           lines.len(), integrated))
+                            })().unwrap_or_else(|e| format!("Album save failed: {e}"));
+                            if let Ok(mut sh) = shared.lock() { sh.status = msg; }
+                        }
+                        if engaged_button(ui, "Album check", false).clicked() {
+                            let dir = crate::presets::user_preset_dir();
+                            let msg = dir.parent()
+                                .map(|p| p.join("album-tracks.txt"))
+                                .and_then(|p| std::fs::read_to_string(p).ok())
+                                .map(|t| {
+                                    let vals: Vec<f32> = t.lines()
+                                        .filter_map(|l| l.split("integrated=")
+                                            .nth(1)?.split_whitespace().next()?
+                                            .parse().ok()).collect();
+                                    if vals.len() < 2 {
+                                        format!("Album check: {} track(s) saved — save at least 2.", vals.len())
+                                    } else {
+                                        let max = vals.iter().cloned()
+                                            .fold(f32::MIN, f32::max);
+                                        let min = vals.iter().cloned()
+                                            .fold(f32::MAX, f32::min);
+                                        format!("Album check: {} tracks, loudness spread {:.1} LU ({:.1} to {:.1}){}.",
+                                            vals.len(), max - min, min, max,
+                                            if max - min <= 1.0 { " — consistent" }
+                                            else { " — consider evening out" })
+                                    }
+                                })
+                                .unwrap_or_else(|| "Album check: no tracks saved yet.".into());
+                            if let Ok(mut sh) = shared.lock() { sh.status = msg; }
+                        }
+                    });
                     ui.add_space(8.0);
                     if !status.is_empty() {
                         ui.label(egui::RichText::new(&status)
