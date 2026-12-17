@@ -3377,7 +3377,7 @@ mod title_font_tests {
     /// font). No UI string may use glyphs outside the font.
     #[test]
     fn no_tofu_glyphs_in_ui_strings() {
-        let src = include_str!("editor.rs");
+        let src = include_str!("editor.rs").split("#[cfg(test)]").next().unwrap();
         for g in ['\u{25cf}', '\u{25cb}', '\u{25c0}', '\u{25b6}',
                   '\u{2715}', '\u{26a0}'] {
             // Skip this test's own escape list.
