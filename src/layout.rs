@@ -143,7 +143,7 @@ pub fn content_budgets() -> [Budget; 12] {
         // (big AUTO switch moved to Reference Match, Shawn)
         Budget { name: "header width", available: l.header.w, needed:
             34.0 + 262.0 + 44.0 + 74.0 + 84.0 + SEPARATOR_W
-            + 34.0 + 214.0 + 34.0 + 104.0 + 62.0 + 110.0 + 14.0 * ITEM_SPACING },
+            + 34.0 + 214.0 + 34.0 + 104.0 + 62.0 + 110.0 + 76.0 + 15.0 * ITEM_SPACING },
         // App buttons row
         Budget { name: "app width", available: inner(l.right_bottom), needed:
             132.0 + ITEM_SPACING + 142.0 },
