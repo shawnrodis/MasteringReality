@@ -103,7 +103,7 @@ pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
 
 pub struct Budget { pub name: &'static str, pub needed: f32, pub available: f32 }
 
-pub fn content_budgets() -> [Budget; 14] {
+pub fn content_budgets() -> [Budget; 16] {
     let l = compute(DESIGN_W, DESIGN_H);
     let inner = |r: Rect| r.w - SECTION_PAD;
     [
