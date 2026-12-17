@@ -654,7 +654,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nWizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -663,7 +663,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping AUTO on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps AUTO/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes."),
-    ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset\u2019s saved values (undoing AUTO/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
+    ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing AUTO/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
 
@@ -708,7 +708,7 @@ fn float_params(params: &MasteringParams) -> Vec<(&'static str, &FloatParam)> {
     vec![
         ("hpf_freq", &params.hpf_freq), ("lowpass_freq", &params.lowpass_freq),
         ("lowpass_res", &params.lowpass_res), ("lowpass_gain", &params.lowpass_gain),
-        ("eq_amount", &params.eq_amount),
+        ("input_trim", &params.input_trim), ("eq_amount", &params.eq_amount),
         ("eq1", &params.eq1), ("eq2", &params.eq2), ("eq3", &params.eq3), ("eq4", &params.eq4),
         ("eq5", &params.eq5), ("eq6", &params.eq6), ("eq7", &params.eq7), ("eq8", &params.eq8),
         ("mb1_thr", &params.mb1_thr), ("mb1_ratio", &params.mb1_ratio),
@@ -889,11 +889,12 @@ pub fn create(
                  s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs, r.band_dynamics, r.true_peak_db)),
                  s.input_band_dynamics,
                  s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone,
-                 s.live_spectrum, s.recent_lufs)
+                 s.live_spectrum, s.recent_lufs, s.input_peak_db, s.input_rms_db)
             };
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
-                 update_status, standalone, live_spectrum, recent_lufs) = snap;
+                 update_status, standalone, live_spectrum, recent_lufs,
+                 input_peak_db, input_rms_db) = snap;
 
             // ---- AUTO engine (one switch, Shawn 2026-12-16) ----
             // AUTO on: reference EQ match (if loaded+analyzed) +
@@ -1785,6 +1786,19 @@ pub fn create(
                                         check(ui, analyzed, "Analysis running");
                                         check(ui, integrated > -60.0,
                                             &format!("Integrated loudness measured: {integrated:.1} LUFS"));
+                                        check(ui, input_peak_db <= -1.0,
+                                            &format!("Input peaks {input_peak_db:.1} dB (want headroom, ideally below -3)"));
+                                        if input_peak_db > -3.0 && input_peak_db < 20.0 {
+                                            ui.label(egui::RichText::new(format!(
+                                                "Input is hot. Trim input sets {:.1} dB for -6 dB peak headroom (absolute, safe to press again).",
+                                                -6.0 - input_peak_db)).color(PINK).size(13.0));
+                                            if engaged_button(ui, "Trim input to -6 dB headroom", false).clicked() {
+                                                setter.begin_set_parameter(&params.input_trim);
+                                                setter.set_parameter(&params.input_trim,
+                                                    (-6.0 - input_peak_db).clamp(-24.0, 12.0));
+                                                setter.end_set_parameter(&params.input_trim);
+                                            }
+                                        }
                                     }
                                     2 => {
                                         big(ui, "Step 3 — AUTO learn: matches EQ to the reference and dials multiband + glue while the song plays, then locks when settled and switches itself off.");
@@ -2402,8 +2416,34 @@ pub fn create(
 
                 // ---- Footer status (22) ----
                 ui.allocate_ui_at_rect(rect(lay.footer), |ui| {
+                    ui.horizontal(|ui| {
+                    // Guardrail warnings (hard to make it sound bad):
+                    let mut warn = String::new();
+                    if input_peak_db > -1.0 {
+                        warn = format!("⚠ Input is hot: peaks at {input_peak_db:.1} dB — turn down the mix bus ~{:.0} dB or use Trim input (wizard).",
+                            (input_peak_db + 6.0).max(1.0));
+                    } else if input_rms_db > -12.0 && input_rms_db < 0.0 {
+                        warn = format!("⚠ Input loudness high (RMS {input_rms_db:.1} dB) — little headroom; consider trimming the mix bus.");
+                    } else if analyzed && input_rms_db < -32.0 && input_rms_db > -69.0 {
+                        warn = "⚠ Input is very quiet — raise the mix bus for best results.".into();
+                    } else if mb_gr.iter().any(|g| *g < -6.0) || bus_gr < -6.0 {
+                        warn = "⚠ Deep gain reduction — that's squashing; ease thresholds up.".into();
+                    } else if params.clip_drive.value() > 6.0 {
+                        warn = "⚠ Soft clip drive is high — listen for fizz/distortion.".into();
+                    } else if params.ceiling.value() > -0.5 {
+                        warn = "⚠ Ceiling above -0.5 dBTP risks inter-sample clipping on streaming.".into();
+                    } else if (params.target_lufs.value() + 14.0).abs() > 4.0 {
+                        warn = format!("⚠ Target {:.0} LUFS is far from streaming -14 — it'll be turned down/up there.",
+                            params.target_lufs.value());
+                    }
+                    if !warn.is_empty() {
+                        ui.label(egui::RichText::new(warn).color(PINK).size(11.0));
+                        ui.separator();
+                    }
                     if !status.is_empty() {
                         ui.label(egui::RichText::new(&status).color(CYAN).size(11.0));
+                    }
+                    });
                     }
                 });
             });

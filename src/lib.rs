@@ -44,6 +44,9 @@ pub struct Shared {
     /// Ollama advisor (optional, off by default): answer text + busy.
     /// Host is in offline render/bounce: learning freezes.
     pub offline: bool,
+    /// Pre-chain input assessment (raw, before input trim).
+    pub input_peak_db: f32,
+    pub input_rms_db: f32,
     pub advisor_answer: String,
     pub advisor_busy: bool,
 }
@@ -60,7 +63,7 @@ impl Default for Shared {
             input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
             reset_analysis: false, update_status: String::new(), standalone: false,
-            offline: false,
+            offline: false, input_peak_db: -70.0, input_rms_db: -70.0,
             advisor_answer: String::new(), advisor_busy: false,
         }
     }
@@ -82,6 +85,7 @@ pub struct MasteringParams {
     pub lowpass_res: FloatParam,
     #[id = "lowpass_gain"]
     pub lowpass_gain: FloatParam,
+    #[id = "input_trim"] pub input_trim: FloatParam,
     #[id = "eq_amount"]
     pub eq_amount: FloatParam,
     #[id = "eq1"] pub eq1: FloatParam,
@@ -149,6 +153,7 @@ impl Default for MasteringParams {
             // GLow controls: Gain, Cut Off, Resonance (gvst.uk)
             lowpass_res: FloatParam::new("Low-pass resonance", 0.707, FloatRange::Linear { min: 0.5, max: 8.0 }),
             lowpass_gain: db_param("Low-pass gain", 0.0, -12.0, 12.0),
+            input_trim: db_param("Input trim", 0.0, -24.0, 12.0),
             eq_amount: FloatParam::new("Match amount", 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_unit(" %")
                 .with_value_to_string(formatters::v2s_f32_percentage(0)),
@@ -235,6 +240,9 @@ pub struct MasteringReality {
     ref_pos: usize,
     room_notch: StereoBiquad,
     offline: bool,
+    input_peak_db: f32,
+    input_rms_acc: f64,
+    input_rms_n: u64,
     coeff_counter: usize,
 }
 
@@ -259,7 +267,7 @@ impl Default for MasteringReality {
             spectrum: Spectrum::new(),
             ref_pos: 0,
             room_notch: StereoBiquad::new(),
-            offline: false,
+            offline: false, input_peak_db: -70.0, input_rms_db: -70.0,
             coeff_counter: 0,
         }
     }
@@ -373,6 +381,8 @@ impl Plugin for MasteringReality {
                 s.reset_analysis = false;
                 drop(s);
                 self.spectrum.reset();
+                self.input_peak_db = -70.0;
+                self.input_rms_acc = 0.0; self.input_rms_n = 0;
                 self.loudness.reset();
                 self.mb_stats.iter_mut().for_each(|b| b.reset());
             }
@@ -400,6 +410,17 @@ impl Plugin for MasteringReality {
         let mb_makeup = p.mb_makeup();
         for mut frame in buffer.iter_samples() {
             let mut x = [*frame.get_mut(0).unwrap(), *frame.get_mut(1).unwrap()];
+            // Input assessment: raw peak/RMS before trim/chain.
+            {
+                let pk = x[0].abs().max(x[1].abs());
+                let pk_db = 20.0 * (pk + 1e-9).log10();
+                if pk_db > self.input_peak_db { self.input_peak_db = pk_db; }
+                self.input_rms_acc += ((x[0] as f64).powi(2)
+                    + (x[1] as f64).powi(2)) * 0.5;
+                self.input_rms_n += 1;
+            }
+            let trim = 10f32.powf(p.input_trim.value() / 20.0);
+            x = [x[0] * trim, x[1] * trim];
             // Analyze the input as it plays through.
             self.spectrum.push(0.5 * (x[0] + x[1]), self.sr);
             if p.hpf_on.value() {
@@ -474,6 +495,10 @@ impl Plugin for MasteringReality {
                 s.input_band_dynamics[i] = (st.rms_db, st.peak_db);
             }
             s.live_spectrum = self.spectrum.live_bins;
+            s.input_peak_db = self.input_peak_db;
+            s.input_rms_db = if self.input_rms_n > 0 {
+                (10.0 * (self.input_rms_acc / self.input_rms_n as f64 + 1e-12).log10()) as f32
+            } else { -70.0 };
             if self.spectrum.frames > 4 {
                 s.input_curve = self.spectrum.normalized();
                 s.input_analyzed = true;
