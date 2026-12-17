@@ -153,24 +153,22 @@ fn cell<R>(ui: &mut egui::Ui, w: f32, h: f32, body: impl FnOnce(&mut egui::Ui) -
 /// see when it's done").
 fn progress_bar(ui: &mut egui::Ui, label: &str, frac: f32, done: bool,
                 width: f32) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(width, 14.0), egui::Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(rect, 4.0, TRACK);
-        let f = if done { 1.0 } else { frac.clamp(0.0, 0.99) };
-        if f > 0.0 {
-            let mut fill = rect;
-            fill.set_right(rect.left() + rect.width() * f);
-            painter.rect_filled(fill, 4.0, if done { GREEN } else { NEBULA });
-        }
-        ui.label(egui::RichText::new(if done {
-                format!("{label} DONE / LOCKED")
-            } else {
-                format!("{label} learning {:.0}%", f * 100.0)
-            }).color(if done { GREEN } else { STAR })
-            .size(10.5).strong());
-    });
+    let f = if done { 1.0 } else { frac.clamp(0.0, 0.99) };
+    ui.label(egui::RichText::new(if done {
+            format!("{label} DONE / LOCKED")
+        } else {
+            format!("{label} learning {:.0}%", f * 100.0)
+        }).color(if done { GREEN } else { STAR })
+        .size(10.5).strong());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, 12.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, TRACK);
+    if f > 0.0 {
+        let mut fill = rect;
+        fill.set_right(rect.left() + rect.width() * f);
+        painter.rect_filled(fill, 4.0, if done { GREEN } else { NEBULA });
+    }
 }
 
 /// Read a learning progress from stored start/stable temps.
@@ -360,7 +358,7 @@ fn big_switch(ui: &mut egui::Ui, label: &str, on: bool, width: f32) -> bool {
     } else {
         painter.text(egui::pos2(text_rect.center().x, text_rect.center().y - 8.0),
             egui::Align2::CENTER_CENTER, label,
-            egui::FontId::proportional(11.0), color);
+            egui::FontId::proportional(10.5), color);
         painter.text(egui::pos2(text_rect.center().x, text_rect.center().y + 8.0),
             egui::Align2::CENTER_CENTER, if on { "ON" } else { "OFF" },
             egui::FontId::proportional(12.0), color);
@@ -2090,7 +2088,7 @@ pub fn create(
                         ui.vertical(|ui| {
                             // Auto loudness is a toggle: ON maintains
                             // the LUFS target, OFF is manual gain.
-                            if big_switch(ui, if params.auto_loudness_on.value() { "Auto loudness learning" } else { "Auto loudness" },
+                            if big_switch(ui, "Auto loudness",
                                     params.auto_loudness_on.value(), 156.0) {
                                 {
                                     let undo_id = egui::Id::new("mr_undo_stack");
@@ -2125,7 +2123,7 @@ pub fn create(
                                         .unwrap_or(0.0);
                                     progress_bar(ui, "Loudness", frac,
                                         done && !params.auto_loudness_on.value(),
-                                        58.0);
+                                        150.0);
                                 }
                             }
                             ui.add_space(6.0);
@@ -2783,7 +2781,7 @@ pub fn create(
                         "Knobs: drag vertically · Shift for fine · double-click resets")
                         .color(MUTED).size(9.5));
                 });
-
+            });
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         },
     )
