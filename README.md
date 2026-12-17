@@ -25,6 +25,9 @@ to you.
   120 Hz / -15 dB / Q 10) that auto-bypass during offline render so the
   correction never prints.
 - **A/B against the reference**, level-matched.
+- **Live INPUT LEVEL traffic light** in the bridge — red TOO HOT,
+  amber TOO QUIET, green JUST RIGHT (grey NO SIGNAL), with hysteresis
+  so it never flickers, plus a live input peak readout.
 
 ## Install
 
@@ -38,6 +41,13 @@ GPL-3.0. Unsigned personal project — Windows SmartScreen may warn on
 first run ("More info" -> "Run anyway").
 
 ## v0.2.2 (patched)
+
+Patch (2026-12-16, seventh in-place patch): live INPUT LEVEL
+traffic-light indicator in the meter bridge — red TOO HOT (peaks
+above -1 dB or RMS above -12 dB), amber TOO QUIET, green JUST RIGHT,
+grey NO SIGNAL; hysteresis on every transition, live peak readout.
+Footer guidance text unchanged. Installer asset replaced; version
+unchanged.
 
 Patch: 2K/4K support — the auto-scale zoom cap is raised (1.6 -> 2.6)
 so the editor fills 2560x1440 and 3840x2160 windows instead of sitting

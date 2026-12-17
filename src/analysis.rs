@@ -449,3 +449,40 @@ pub fn suggest_comp_ref(user: &BandStats, reference: (f32, f32), band: usize)
     let ratio = (ratio + diff * 0.07).clamp(1.2, 2.5);
     (thr, ratio, attack, release)
 }
+
+/// Live input-level traffic light (Shawn: "live indicator telling me
+/// the input is too high or too low and green when it's just right").
+/// Hysteresis on every transition so it never flickers at a boundary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InputLevel { NoSignal, TooQuiet, JustRight, TooHot }
+
+pub fn classify_input(prev: InputLevel, peak_db: f32, rms_db: f32) -> InputLevel {
+    if peak_db < -50.0 && rms_db < -55.0 { return InputLevel::NoSignal; }
+    let hot = peak_db > -1.0 || rms_db > -12.0;
+    let still_hot = peak_db > -2.5 || rms_db > -13.5;
+    if hot || (prev == InputLevel::TooHot && still_hot) {
+        return InputLevel::TooHot;
+    }
+    let quiet = rms_db < -32.0 && peak_db < -12.0;
+    let still_quiet = rms_db < -29.0 && peak_db < -10.0;
+    if quiet || (prev == InputLevel::TooQuiet && still_quiet) {
+        return InputLevel::TooQuiet;
+    }
+    InputLevel::JustRight
+}
+
+#[cfg(test)]
+mod input_level_tests {
+    use super::{classify_input, InputLevel::*};
+    #[test]
+    fn traffic_light_states_and_hysteresis() {
+        assert_eq!(classify_input(JustRight, 4.3, -8.0), TooHot);
+        assert_eq!(classify_input(JustRight, -6.0, -18.0), JustRight);
+        assert_eq!(classify_input(JustRight, -20.0, -38.0), TooQuiet);
+        assert_eq!(classify_input(JustRight, -70.0, -70.0), NoSignal);
+        assert_eq!(classify_input(TooHot, -1.8, -14.0), TooHot);
+        assert_eq!(classify_input(TooHot, -4.0, -16.0), JustRight);
+        assert_eq!(classify_input(TooQuiet, -11.0, -30.0), TooQuiet);
+        assert_eq!(classify_input(TooQuiet, -8.0, -24.0), JustRight);
+    }
+}

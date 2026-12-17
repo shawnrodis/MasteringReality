@@ -47,6 +47,9 @@ pub struct Shared {
     pub offline: bool,
     /// Pre-chain input assessment (raw, before input trim).
     pub input_peak_db: f32,
+    /// Live (decaying) input peak/RMS for the traffic-light indicator.
+    pub live_input_peak_db: f32,
+    pub live_input_rms_db: f32,
     /// Stereo phase correlation -1..+1 (post-chain).
     pub correlation: f32,
     pub input_rms_db: f32,
@@ -66,7 +69,8 @@ impl Default for Shared {
             input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
             reset_analysis: false, update_status: String::new(), standalone: false,
-            offline: false, input_peak_db: -70.0, correlation: 1.0, input_rms_db: -70.0,
+            offline: false, input_peak_db: -70.0, live_input_peak_db: -70.0,
+            live_input_rms_db: -70.0, correlation: 1.0, input_rms_db: -70.0,
             advisor_answer: String::new(), advisor_busy: false,
         }
     }
@@ -301,6 +305,8 @@ pub struct MasteringReality {
     room_notch: StereoBiquad,
     offline: bool,
     input_peak_db: f32,
+    live_peak_db: f32,
+    live_rms_sq: f64,
     corr_acc: [f64; 3],
     input_rms_acc: f64,
     input_rms_n: u64,
@@ -328,7 +334,8 @@ impl Default for MasteringReality {
             spectrum: Spectrum::new(),
             ref_pos: 0,
             room_notch: StereoBiquad::new(),
-            offline: false, input_peak_db: -70.0, corr_acc: [0.0; 3],
+            offline: false, input_peak_db: -70.0, live_peak_db: -70.0,
+            live_rms_sq: 0.0, corr_acc: [0.0; 3],
             input_rms_acc: 0.0, input_rms_n: 0,
             coeff_counter: 0,
         }
@@ -445,6 +452,7 @@ impl Plugin for MasteringReality {
                 drop(s);
                 self.spectrum.reset();
                 self.input_peak_db = -70.0;
+                self.live_peak_db = -70.0; self.live_rms_sq = 0.0;
                 self.input_rms_acc = 0.0; self.input_rms_n = 0;
                 self.loudness.reset();
                 self.mb_stats.iter_mut().for_each(|b| b.reset());
@@ -478,8 +486,13 @@ impl Plugin for MasteringReality {
                 let pk = x[0].abs().max(x[1].abs());
                 let pk_db = 20.0 * (pk + 1e-9).log10();
                 if pk_db > self.input_peak_db { self.input_peak_db = pk_db; }
-                self.input_rms_acc += ((x[0] as f64).powi(2)
-                    + (x[1] as f64).powi(2)) * 0.5;
+                // Live indicator: peak decays ~12 dB/s, RMS ~250 ms EMA.
+                if pk_db > self.live_peak_db { self.live_peak_db = pk_db; }
+                else { self.live_peak_db -= 12.0 / self.sr; }
+                let ms = ((x[0] as f64).powi(2) + (x[1] as f64).powi(2)) * 0.5;
+                let alpha = 1.0 / (self.sr as f64 * 0.25);
+                self.live_rms_sq += alpha * (ms - self.live_rms_sq);
+                self.input_rms_acc += ms;
                 self.input_rms_n += 1;
             }
             let trim = 10f32.powf(p.input_trim.value() / 20.0);
@@ -567,6 +580,9 @@ impl Plugin for MasteringReality {
             s.live_spectrum = self.spectrum.live_bins;
             s.live_modes = self.spectrum.live_modes;
             s.input_peak_db = self.input_peak_db;
+            s.live_input_peak_db = self.live_peak_db.max(-70.0);
+            s.live_input_rms_db =
+                (10.0 * (self.live_rms_sq + 1e-12).log10()) as f32;
             let denom = (self.corr_acc[1] * self.corr_acc[2]).sqrt();
             s.correlation = if denom > 1e-12 {
                 (self.corr_acc[0] / denom).clamp(-1.0, 1.0) as f32

@@ -21,6 +21,8 @@ const STAR: egui::Color32 = egui::Color32::from_rgb(232, 233, 235);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(150, 154, 160);
 const CYAN: egui::Color32 = egui::Color32::from_rgb(130, 165, 185); // muted steel
 const PINK: egui::Color32 = egui::Color32::from_rgb(205, 95, 80); // muted red
+const GREEN: egui::Color32 = egui::Color32::from_rgb(74, 199, 120);
+const AMBER: egui::Color32 = egui::Color32::from_rgb(230, 170, 60);
 const TRACK: egui::Color32 = egui::Color32::from_rgb(44, 54, 72);
 
 fn starfield(ui: &egui::Ui) {
@@ -647,7 +649,7 @@ fn gr_strip(ui: &mut egui::Ui, items: &[(&str, f32)], peaks: &mut [f32; 6]) {
             peaks[i] = peaks[i].max(*gr);
             peaks[i] += 0.02; // decay toward 0 (gr is negative dB)
             if peaks[i] > 0.0 { peaks[i] = 0.0; }
-            cell(ui, 54.0, 92.0, |ui| {
+            cell(ui, 48.0, 92.0, |ui| {
                 let frac = (-gr / 12.0).clamp(0.0, 1.0);
                 let peak_frac = (-peaks[i] / 12.0).clamp(0.0, 1.0);
                 let (rect, _) = ui.allocate_exact_size(
@@ -743,7 +745,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history strip in the footer. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off (AUTO locked). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work.\nDesigned so you have to try real hard to make a master sound bad: auto corrections are capped gentle, the limiter ceiling is always enforced after output gain (gain can never push past it), soft clip never hard-clips, and warnings appear for hot input, deep GR, excessive drive, or targets far from -14. The INPUT LEVEL traffic light in the bridge is live: red TOO HOT (peaks above -1 dB or RMS above -12), amber TOO QUIET, green JUST RIGHT, grey NO SIGNAL. Mono check + correlation meter in the bridge warn when mono would cancel. Undo (header) steps back through auto/preset changes. LUFS history strip in the footer. EQ is a true parametric: numbered draggable nodes (freq/gain), scroll for Q, selected-node readout with filter type. Wizard button (header) walks the whole workflow step by step; each Auto suggest/Auto match button opens its own mini-wizard ending in Apply/Discard.\n8. Rendering/bounce: locked settings and locked loudness gain apply fixed; anything still learning freezes at its current values for the render (learning only advances in realtime playback), and the room corrector auto-bypasses so it never prints."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -978,12 +980,14 @@ pub fn create(
                  s.reference.as_ref().map(|r| (r.name.clone(), r.curve, r.integrated_lufs, r.band_dynamics, r.true_peak_db)),
                  s.input_band_dynamics,
                  s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone,
-                 s.live_spectrum, s.live_modes, s.recent_lufs, s.input_peak_db, s.input_rms_db, s.correlation)
+                 s.live_spectrum, s.live_modes, s.recent_lufs, s.input_peak_db, s.input_rms_db, s.correlation,
+                 s.live_input_peak_db, s.live_input_rms_db)
             };
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
                  update_status, standalone, live_spectrum, live_modes, recent_lufs,
-                 input_peak_db, input_rms_db, correlation) = snap;
+                 input_peak_db, input_rms_db, correlation,
+                 live_input_peak_db, live_input_rms_db) = snap;
 
             // ---- AUTO engine (one switch, Shawn 2026-12-16) ----
             // AUTO on: reference EQ match (if loaded+analyzed) +
@@ -2173,6 +2177,47 @@ pub fn create(
                                 .size(11.0).monospace());
                         });
                         ui.separator();
+                        // Live input traffic light (Shawn): red too
+                        // hot, amber too quiet, green just right.
+                        cell(ui, 104.0, 104.0, |ui| {
+                            use crate::analysis::{classify_input, InputLevel};
+                            let lvl_id = egui::Id::new("mr_input_level");
+                            let prev = ctx.data(|d| d.get_temp::<u8>(lvl_id))
+                                .unwrap_or(0);
+                            let prev = match prev { 1 => InputLevel::TooQuiet,
+                                2 => InputLevel::JustRight,
+                                3 => InputLevel::TooHot,
+                                _ => InputLevel::NoSignal };
+                            let lvl = classify_input(prev,
+                                live_input_peak_db, live_input_rms_db);
+                            ctx.data_mut(|d| d.insert_temp(lvl_id,
+                                match lvl { InputLevel::NoSignal => 0u8,
+                                    InputLevel::TooQuiet => 1,
+                                    InputLevel::JustRight => 2,
+                                    InputLevel::TooHot => 3 }));
+                            let (color, text) = match lvl {
+                                InputLevel::TooHot => (PINK, "TOO HOT"),
+                                InputLevel::TooQuiet => (AMBER, "TOO QUIET"),
+                                InputLevel::JustRight => (GREEN, "JUST RIGHT"),
+                                InputLevel::NoSignal => (MUTED, "NO SIGNAL"),
+                            };
+                            ui.label(egui::RichText::new("INPUT LEVEL")
+                                .color(MUTED).size(10.0).strong());
+                            let (dot, _) = ui.allocate_exact_size(
+                                egui::vec2(30.0, 30.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 13.0, color);
+                            ui.painter().circle_stroke(dot.center(), 13.0,
+                                egui::Stroke::new(1.5, color.gamma_multiply(0.5)));
+                            ui.label(egui::RichText::new(text)
+                                .color(color).size(13.0).strong());
+                            ui.label(egui::RichText::new(
+                                if live_input_peak_db <= -69.0 {
+                                    "peak -- dB".to_string()
+                                } else {
+                                    format!("peak {:+.1} dB", live_input_peak_db)
+                                }).color(STAR).size(10.5).monospace());
+                        });
+                        ui.separator();
                         ui.vertical(|ui| {
                             meter(ui, "Integrated", integrated, -40.0, -6.0,
                                   if integrated <= -69.0 { "-- LUFS".into() } else { format!("{integrated:.1} LUFS") }, 190.0);
@@ -2185,7 +2230,7 @@ pub fn create(
                             ui.horizontal(|ui| {
                                 ui.add_sized([74.0, 14.0], egui::Label::new(
                                     egui::RichText::new("Limiter GR").color(MUTED).size(10.5)));
-                                gr_meter(ui, lim_gr, 190.0);
+                                gr_meter(ui, lim_gr, 152.0);
                                 ui.label(egui::RichText::new(format!("{lim_gr:.1} dB"))
                                     .color(STAR).size(10.5).monospace());
                             });
