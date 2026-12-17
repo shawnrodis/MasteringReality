@@ -91,7 +91,7 @@ pub const ITEM_SPACING: f32 = 6.0;
 /// (Shawn's 2026-12-16 screenshot, "bottom left still look a bit
 /// wonky"); 195/235 brings content to ~634/640 with the caption
 /// anchored at the section bottom.
-pub const LEFT_GRAPH_H: f32 = 254.0; // fader row removed (Shawn): graph reclaims the space
+pub const LEFT_GRAPH_H: f32 = 244.0; // fader row removed (Shawn): graph reclaims the space
 pub const SECTION_PAD: f32 = 24.0; // left+right inner margin
 pub const SEPARATOR_W: f32 = 12.0;
 pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }

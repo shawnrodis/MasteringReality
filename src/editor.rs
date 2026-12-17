@@ -366,6 +366,79 @@ fn big_switch(ui: &mut egui::Ui, label: &str, on: bool, width: f32) -> bool {
     response.clicked()
 }
 
+/// Interstellar Auto hero switch (Shawn: "definitely don't make
+/// this look like a normal auto button"): starfield track, planet
+/// lever with orbit ring, glow when engaged, segmented sci-fi
+/// label. Still unmistakably a toggle: ON/OFF readable at a glance.
+fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, 44.0), egui::Sense::click());
+    let painter = ui.painter();
+    if on {
+        for (expand, alpha) in [(5.0, 0.18), (3.0, 0.30), (1.5, 0.45)] {
+            painter.rect_stroke(rect.expand(expand), 22.0,
+                egui::Stroke::new(2.0, NEBULA.gamma_multiply(alpha)),
+                egui::StrokeKind::Outside);
+        }
+    }
+    painter.rect_filled(rect, 22.0,
+        if on { egui::Color32::from_rgb(10, 32, 64) }
+        else { egui::Color32::from_rgb(8, 12, 22) });
+    painter.rect_stroke(rect, 22.0,
+        egui::Stroke::new(1.5, if on { NEBULA } else { MUTED.gamma_multiply(0.8) }),
+        egui::StrokeKind::Inside);
+    // Deterministic starfield inside the track.
+    for i in 0..28 {
+        let fx = ((i * 67 + 13) % 97) as f32 / 97.0;
+        let fy = ((i * 41 + 7) % 89) as f32 / 89.0;
+        let pos = egui::pos2(rect.left() + 8.0 + fx * (rect.width() - 16.0),
+                             rect.top() + 6.0 + fy * (rect.height() - 12.0));
+        let bright = if on { 0.9 } else { 0.45 };
+        painter.circle_filled(pos, if i % 5 == 0 { 1.6 } else { 1.0 },
+            STAR.gamma_multiply(bright * (0.4 + 0.6 * fy)));
+    }
+    // Planet lever with orbit ring.
+    let planet_r = 15.0;
+    let cx = if on { rect.right() - planet_r - 7.0 }
+             else { rect.left() + planet_r + 7.0 };
+    let center = egui::pos2(cx, rect.center().y);
+    let ring_pts: Vec<egui::Pos2> = (0..=40).map(|i| {
+        let a = i as f32 / 40.0 * std::f32::consts::TAU;
+        // Tilted ellipse orbit.
+        let (x, y) = (a.cos() * (planet_r + 7.0), a.sin() * 6.0);
+        center + egui::vec2(x, y + x * -0.18)
+    }).collect();
+    for w in ring_pts.windows(2) {
+        painter.line_segment([w[0], w[1]],
+            egui::Stroke::new(1.5, if on { CYAN } else { MUTED }));
+    }
+    painter.circle_filled(center, planet_r,
+        if on { NEBULA } else { egui::Color32::from_rgb(70, 78, 92) });
+    painter.circle_filled(center - egui::vec2(5.0, 5.0), planet_r * 0.55,
+        STAR.gamma_multiply(if on { 0.55 } else { 0.25 }));
+    painter.circle_stroke(center, planet_r,
+        egui::Stroke::new(1.5, STAR.gamma_multiply(0.8)));
+    // Segmented sci-fi label + state, in the exposed track area.
+    let text_rect = if on {
+        egui::Rect::from_min_max(rect.left_top(),
+            egui::pos2(center.x - planet_r - 10.0, rect.bottom()))
+    } else {
+        egui::Rect::from_min_max(
+            egui::pos2(center.x + planet_r + 10.0, rect.top()),
+            rect.right_bottom())
+    };
+    let mut font = title_font_id(ui.ctx());
+    font.size = 12.5;
+    painter.text(egui::pos2(text_rect.center().x, text_rect.center().y - 8.0),
+        egui::Align2::CENTER_CENTER, "INTERSTELLAR AUTO", font,
+        if on { STAR } else { MUTED });
+    painter.text(egui::pos2(text_rect.center().x, text_rect.center().y + 9.0),
+        egui::Align2::CENTER_CENTER, if on { "● ON" } else { "○ OFF" },
+        egui::FontId::proportional(11.0),
+        if on { CYAN } else { MUTED });
+    response.clicked()
+}
+
 fn meter(ui: &mut egui::Ui, label: &str, value: f32, min: f32, max: f32,
          text: String, width: f32) {
     ui.horizontal(|ui| {
@@ -2203,7 +2276,7 @@ pub fn create(
                     // aligned with the switch (no orphan sublabel
                     // under the buttons row).
                     ui.horizontal(|ui| {
-                        if big_switch(ui, "Interstellar Auto", params.auto_on.value(), 190.0) {
+                        if hero_switch(ui, params.auto_on.value(), 212.0) {
                             {
                                     let undo_id = egui::Id::new("mr_undo_stack");
                                     let mut stack = ctx.data(|d| d.get_temp::<
