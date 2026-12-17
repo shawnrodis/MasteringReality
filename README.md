@@ -14,9 +14,24 @@ Clean professional look based on iZotope Ozone 12 Advanced.
 
 ![Mastering Reality — Normal mode, main window](docs/screenshots/normal-main.jpg)
 
+*The main window in Normal mode: the whole mastering chain in one
+place — limiter and loudness meters across the top, reference-match EQ
+on the left, multiband and glue compressors in the middle, front end,
+room corrector, and app controls on the right. Everything is visible at
+once, no scrolling.*
+
 ![Mastering Reality — Normal mode, Advisor](docs/screenshots/normal-advisor.jpg)
 
+*The optional Advisor in Normal mode: ask a question in plain words and
+a local AI model (Ollama, running on your own computer) reads the
+plugin's measurements and suggests tweaks. Nothing changes until you
+press Apply.*
+
 ![Mastering Reality — Normal mode, Manual](docs/screenshots/normal-manual.jpg)
+
+*The built-in manual in Normal mode: a plain-language guide inside the
+plugin covering the workflow, every section, presets, and the Advisor —
+no separate document needed.*
 
 ### Reality Shift Mode
 
@@ -24,9 +39,39 @@ Full space theme with Reality Shift song-title section names.
 
 ![Mastering Reality — Reality Shift Mode, main window](docs/screenshots/reality-shift-main.jpg)
 
+*The main window in Reality Shift Mode: the same mastering chain with a
+full space theme — starfield, violet nebula, and section names taken
+from Reality Shift songs, like Fractured Match EQ, Atomic Multiband
+Compressor, and Elephant Glue + Soft Clip.*
+
 ![Mastering Reality — Reality Shift Mode, Advisor](docs/screenshots/reality-shift-advisor.jpg)
 
+*The Advisor in Reality Shift Mode: same local-AI helper, space-themed.
+It proposes changes in plain language and only moves the knobs when you
+approve them.*
+
 ![Mastering Reality — Reality Shift Mode, Manual](docs/screenshots/reality-shift-manual.jpg)
+
+*The built-in manual in Reality Shift Mode: the same guide, with the
+space-themed names (Interstellar Auto instead of Full Auto, and so on).*
+
+### In action
+
+![Mastering Reality — Full Auto learning in the DAW, Normal mode](docs/screenshots/in-action-normal-full-auto.png)
+
+*In action in the DAW (Normal mode): Full Auto is learning from a
+loaded reference track — the EQ curve, multiband thresholds and ratios,
+and glue settings are adjusting live as the song plays, with progress
+bars showing how far the learning has got. Input level reads JUST
+RIGHT.*
+
+![Mastering Reality — Interstellar Auto locked, loudness learning, Reality Shift Mode](docs/screenshots/in-action-reality-shift-interstellar.png)
+
+*In action (Reality Shift Mode): Interstellar Auto has finished
+learning and locked its settings (green DONE / LOCKED bar), and Auto
+Loudness has taken over, learning the output gain needed to hit the
+-14 LUFS target for streaming. The master is sitting at -14.9 LUFS
+integrated with true peak held at -1.0 dBTP.*
 
 ## What's inside
 
