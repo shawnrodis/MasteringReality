@@ -93,6 +93,11 @@ pub const ITEM_SPACING: f32 = 6.0;
 /// anchored at the section bottom.
 pub const LEFT_GRAPH_H: f32 = 244.0; // fader row removed (Shawn): graph reclaims the space
 pub const SECTION_PAD: f32 = 24.0; // left+right inner margin
+/// Interstellar Auto hero switch width (design px). 212 clipped
+/// "INTERSTELLAR AUTO" in Orbitron and crowded the planet lever
+/// into the label (Shawn screenshot); 300 leaves ~232px of clear
+/// text area beside the planet + orbit ring.
+pub const HERO_SWITCH_W: f32 = 300.0;
 pub const SEPARATOR_W: f32 = 12.0;
 pub const fn knob_cell(size: f32) -> f32 { size + 26.0 }
 
@@ -118,11 +123,13 @@ pub fn content_budgets() -> [Budget; 13] {
         // label + history graph must fit the 176px bridge.
         Budget { name: "bridge height", available: l.bridge.h, needed:
             18.0 + 4.0 + 12.0 + 72.0 + ITEM_SPACING + 12.0 + 32.0 + 18.0 },
-        // Left: widest of (Amount knob + band-gain readouts)
-        // and (Load reference + A/B toggle + big AUTO switch 176)
+        // Left: widest of (Amount knob + band-gain readouts),
+        // (Load reference + A/B toggle), and (Interstellar Auto
+        // hero switch + description beside it ~170)
         Budget { name: "left width", available: inner(l.left), needed:
             (knob_cell(64.0) + SEPARATOR_W + 4.0 * 76.0 + 6.0 * ITEM_SPACING)
-            .max(132.0 + 150.0 + 176.0 + 2.0 * ITEM_SPACING) },
+            .max(132.0 + 150.0 + 2.0 * ITEM_SPACING)
+            .max(HERO_SWITCH_W + ITEM_SPACING + 170.0) },
         // Multiband: 4 band cells
         Budget { name: "multiband width", available: inner(l.mid_top), needed:
             4.0 * 100.0 + 3.0 * ITEM_SPACING },

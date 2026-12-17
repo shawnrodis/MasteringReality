@@ -397,10 +397,13 @@ fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32) -> bool {
         painter.circle_filled(pos, if i % 5 == 0 { 1.6 } else { 1.0 },
             STAR.gamma_multiply(bright * (0.4 + 0.6 * fy)));
     }
-    // Planet lever with orbit ring.
-    let planet_r = 15.0;
-    let cx = if on { rect.right() - planet_r - 7.0 }
-             else { rect.left() + planet_r + 7.0 };
+    // Planet lever with orbit ring. The ring extends planet_r+7
+    // horizontally; the text area starts clear of the ring so the
+    // planet never overlaps the label (Shawn screenshot: lever
+    // crowded the "I" and the label clipped at the right edge).
+    let planet_r = 13.0;
+    let cx = if on { rect.right() - planet_r - 9.0 }
+             else { rect.left() + planet_r + 9.0 };
     let center = egui::pos2(cx, rect.center().y);
     let ring_pts: Vec<egui::Pos2> = (0..=40).map(|i| {
         let a = i as f32 / 40.0 * std::f32::consts::TAU;
@@ -418,20 +421,33 @@ fn hero_switch(ui: &mut egui::Ui, on: bool, width: f32) -> bool {
         STAR.gamma_multiply(if on { 0.55 } else { 0.25 }));
     painter.circle_stroke(center, planet_r,
         egui::Stroke::new(1.5, STAR.gamma_multiply(0.8)));
-    // Segmented sci-fi label + state, in the exposed track area.
+    // Segmented sci-fi label + state, in the exposed track area
+    // clear of the orbit ring, with padding at the track edge.
+    let ring_extent = planet_r + 7.0;
     let text_rect = if on {
-        egui::Rect::from_min_max(rect.left_top(),
-            egui::pos2(center.x - planet_r - 10.0, rect.bottom()))
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 10.0, rect.top()),
+            egui::pos2(center.x - ring_extent - 8.0, rect.bottom()))
     } else {
         egui::Rect::from_min_max(
-            egui::pos2(center.x + planet_r + 10.0, rect.top()),
-            rect.right_bottom())
+            egui::pos2(center.x + ring_extent + 8.0, rect.top()),
+            egui::pos2(rect.right() - 10.0, rect.bottom()))
     };
+    // Measured font-fit: shrink until the full label fits the
+    // text area — never clip (Orbitron is wide; 212px switch
+    // clipped the final "O" in Shawn's screenshot).
+    let label_color = if on { STAR } else { MUTED };
     let mut font = title_font_id(ui.ctx());
-    font.size = 12.5;
+    font.size = 13.0;
+    while font.size > 8.0
+        && painter.layout_no_wrap("INTERSTELLAR AUTO".to_owned(),
+               font.clone(), label_color).size().x > text_rect.width() {
+        font.size -= 0.5;
+    }
     painter.text(egui::pos2(text_rect.center().x, text_rect.center().y - 8.0),
         egui::Align2::CENTER_CENTER, "INTERSTELLAR AUTO", font,
-        if on { STAR } else { MUTED });
+        label_color);
+    // ON/OFF state centered under the label, same text area.
     painter.text(egui::pos2(text_rect.center().x, text_rect.center().y + 9.0),
         egui::Align2::CENTER_CENTER, if on { "● ON" } else { "○ OFF" },
         egui::FontId::proportional(11.0),
@@ -2276,7 +2292,8 @@ pub fn create(
                     // aligned with the switch (no orphan sublabel
                     // under the buttons row).
                     ui.horizontal(|ui| {
-                        if hero_switch(ui, params.auto_on.value(), 212.0) {
+                        if hero_switch(ui, params.auto_on.value(),
+                                       layout::HERO_SWITCH_W) {
                             {
                                     let undo_id = egui::Id::new("mr_undo_stack");
                                     let mut stack = ctx.data(|d| d.get_temp::<
