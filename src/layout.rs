@@ -89,7 +89,7 @@ pub const ITEM_SPACING: f32 = 6.0;
 /// (Shawn's 2026-12-16 screenshot, "bottom left still look a bit
 /// wonky"); 195/235 brings content to ~634/640 with the caption
 /// anchored at the section bottom.
-pub const LEFT_GRAPH_H: f32 = 195.0;
+pub const LEFT_GRAPH_H: f32 = 182.0;
 pub const LEFT_FADER_H: f32 = 235.0;
 pub const SECTION_PAD: f32 = 24.0; // left+right inner margin
 pub const SEPARATOR_W: f32 = 12.0;
@@ -107,9 +107,11 @@ pub fn content_budgets() -> [Budget; 12] {
             + 3.0 * knob_cell(56.0) + 150.0
             + (6.0 * 54.0 + 5.0 * ITEM_SPACING)
             + 4.0 * SEPARATOR_W + 8.0 * ITEM_SPACING },
-        // Left: Amount knob + separator + 8 EQ faders
+        // Left: widest of (Amount knob + separator + 8 EQ faders)
+        // and (Load reference + A/B toggle + big AUTO switch 176)
         Budget { name: "left width", available: inner(l.left), needed:
-            knob_cell(80.0) + SEPARATOR_W + 8.0 * 38.0 + 10.0 * ITEM_SPACING },
+            (knob_cell(80.0) + SEPARATOR_W + 8.0 * 38.0 + 10.0 * ITEM_SPACING)
+            .max(132.0 + 150.0 + 176.0 + 2.0 * ITEM_SPACING) },
         // Multiband: 4 band cells
         Budget { name: "multiband width", available: inner(l.mid_top), needed:
             4.0 * 100.0 + 3.0 * ITEM_SPACING },
@@ -134,12 +136,13 @@ pub fn content_budgets() -> [Budget; 12] {
         // (fader cell = height + 40) + caption + frame margins.
         // Caption must sit fully inside with bottom padding.
         Budget { name: "left height", available: l.left.h, needed:
-            18.0 + 20.0 + 28.0 + 20.0 + LEFT_GRAPH_H + (LEFT_FADER_H + 40.0)
+            18.0 + 34.0 + 28.0 + 20.0 + LEFT_GRAPH_H + (LEFT_FADER_H + 40.0)
             + 18.0 + 8.0 * ITEM_SPACING + 12.0 },
-        // Header: orbit + title + version + Advisor/Manual + AUTO
-        // switch + preset browser (combo 248) + save/delete
+        // Header: orbit + title + version + Advisor/Manual
+        // + preset browser (combo 248) + save/delete
+        // (big AUTO switch moved to Reference Match, Shawn)
         Budget { name: "header width", available: l.header.w, needed:
-            34.0 + 262.0 + 44.0 + 74.0 + 84.0 + 176.0 + SEPARATOR_W
+            34.0 + 262.0 + 44.0 + 74.0 + 84.0 + SEPARATOR_W
             + 34.0 + 214.0 + 34.0 + 104.0 + 62.0 + 13.0 * ITEM_SPACING },
         // App buttons row
         Budget { name: "app width", available: inner(l.right_bottom), needed:

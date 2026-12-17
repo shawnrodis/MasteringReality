@@ -654,7 +654,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in the header ON: it matches the EQ to the reference and dials multiband + glue (toward the reference dynamics when one is loaded), and keeps refining smoothly while it stays on. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: output gain eases itself to hold your LUFS target (-14 default for Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP. It stays on across preset loads until you switch it off; grabbing Output gain yourself switches it off. Same for AUTO: loading a preset keeps it on and it re-dials from the preset.\n7. A/B against the reference (level-matched) to check your work."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it matches the EQ to the reference and dials multiband + glue (toward the reference dynamics when one is loaded), and keeps refining smoothly while it stays on. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: output gain eases itself to hold your LUFS target (-14 default for Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP. It stays on across preset loads until you switch it off; grabbing Output gain yourself switches it off. Same for AUTO: loading a preset keeps it on and it re-dials from the preset.\n7. A/B against the reference (level-matched) to check your work."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -1125,19 +1125,6 @@ pub fn create(
                             manual_open = !manual_open;
                             ctx.data_mut(|d| d.insert_temp(manual_id, manual_open));
                         }
-                        // ONE obvious AUTO switch: EQ match + multiband
-                        // + glue, kept updated while on.
-                        if big_switch(ui, "AUTO", params.auto_on.value(), 176.0) {
-                            let on = !params.auto_on.value();
-                            setter.begin_set_parameter(&params.auto_on);
-                            setter.set_parameter(&params.auto_on, on);
-                            setter.end_set_parameter(&params.auto_on);
-                            if !on {
-                                if let Ok(mut s) = shared.lock() {
-                                    s.status = "AUTO off — manual control. Settings stay where they are.".into();
-                                }
-                            }
-                        }
                         // Preset browser: prev/next + grouped selector
                         // + save/delete user presets.
                         ui.separator();
@@ -1544,6 +1531,20 @@ pub fn create(
                             });
                         }
                         toggle(ui, setter, &params.ab_ref, "A/B (level-matched)");
+                        // Big AUTO switch lives with Reference
+                        // Match (Shawn: "the big auto on/off
+                        // should be near reference match").
+                                                if big_switch(ui, "AUTO", params.auto_on.value(), 176.0) {
+                            let on = !params.auto_on.value();
+                            setter.begin_set_parameter(&params.auto_on);
+                            setter.set_parameter(&params.auto_on, on);
+                            setter.end_set_parameter(&params.auto_on);
+                            if !on {
+                                if let Ok(mut s) = shared.lock() {
+                                    s.status = "AUTO off — manual control. Settings stay where they are.".into();
+                                }
+                            }
+                        }
                     });
                     if let Some((name, _ref_curve, ref_lufs, _, _)) = &reference {
                         ui.label(egui::RichText::new(format!(
