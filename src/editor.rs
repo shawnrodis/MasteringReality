@@ -923,9 +923,9 @@ pub fn create(
                                 let cur = p.value();
                                 let next = cur + (t - cur) * lerp;
                                 if (next - cur).abs() > 0.02 {
-                                    setter.begin_set_parameter(p);
-                                    setter.set_parameter(p, next);
-                                    setter.end_set_parameter(p);
+                                    setter.begin_set_parameter(*p);
+                                    setter.set_parameter(*p, next);
+                                    setter.end_set_parameter(*p);
                                     next
                                 } else { cur }
                             }).collect();
