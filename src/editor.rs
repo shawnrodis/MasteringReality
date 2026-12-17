@@ -838,6 +838,15 @@ pub fn create(
             // Auto loudness on: output gain maintained to hit the
             // LUFS target; touching Output gain disengages it.
             {
+                // Target LUFS: whole numbers only — snap any
+                // fractional value (knob drag, automation, old
+                // preset) to the nearest integer.
+                let t = params.target_lufs.value();
+                if (t - t.round()).abs() > 0.001 {
+                    setter.begin_set_parameter(&params.target_lufs);
+                    setter.set_parameter(&params.target_lufs, t.round());
+                    setter.end_set_parameter(&params.target_lufs);
+                }
                 let now = ctx.input(|i| i.time);
                 let auto_on = params.auto_on.value();
                 let prev_id = egui::Id::new("mr_auto_prev");

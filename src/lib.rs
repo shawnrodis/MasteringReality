@@ -165,7 +165,9 @@ impl Default for MasteringParams {
             bus_release: FloatParam::new("Glue release", 200.0, FloatRange::Skewed { min: 10.0, max: 1000.0, factor: FloatRange::skew_factor(-1.5) }).with_unit(" ms"),
             clip_drive: db_param("Soft clip drive", 0.0, 0.0, 12.0),
             ceiling: db_param("Ceiling", -1.0, -6.0, 0.0),
-            target_lufs: FloatParam::new("Target LUFS", -14.0, FloatRange::Linear { min: -23.0, max: -6.0 }).with_unit(" LUFS"),
+            target_lufs: FloatParam::new("Target LUFS", -14.0, FloatRange::Linear { min: -23.0, max: -6.0 })
+                .with_unit(" LUFS")
+                .with_value_to_string(formatters::v2s_f32_rounded(0)), // whole numbers only (Shawn)
             output_gain: db_param("Output gain", 0.0, -24.0, 24.0),
             room_on: BoolParam::new("Room correction on", false), // off by default (Shawn)
             room_freq: hz_param("Room notch freq", 120.0, 40.0, 400.0),
