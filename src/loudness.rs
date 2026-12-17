@@ -134,6 +134,26 @@ pub struct LoudnessController {
     pub auto_applied: f32,
     /// Consecutive manual-touch detections (sustained check).
     pub manual_hits: u8,
+    /// Learn-then-lock (Shawn's chosen design): engage -> learns
+    /// during playthrough -> locks fixed gain and switches itself
+    /// OFF. Render uses the locked gain; re-engaging re-learns
+    /// idempotently (memory above is never reset).
+    pub learning: bool,
+    pub locked_gain: Option<f32>,
+    /// Seconds of active audio accumulated while learning.
+    pub active_time: f64,
+    last_tick: f64,
+    /// Consecutive control ticks already within deadband.
+    stable_ticks: u8,
+}
+
+/// What the editor should do after a controller tick.
+#[derive(Debug, PartialEq)]
+pub enum LoudAction {
+    None,
+    SetGain(f32),
+    /// Settled: lock this gain, switch auto loudness OFF.
+    Lock(f32),
 }
 
 impl LoudnessController {
@@ -170,6 +190,44 @@ impl LoudnessController {
         Some(new_gain)
     }
 
+    /// Start (or restart) learning. Gain memory persists, so
+    /// re-learning can never stack on gain already applied.
+    pub fn begin_learning(&mut self) {
+        self.learning = true;
+        self.active_time = 0.0;
+        self.stable_ticks = 0;
+        self.last_tick = 0.0;
+    }
+
+    /// Learning tick: step toward target; when settled (enough
+    /// active-audio analysis AND error within deadband for
+    /// consecutive ticks) lock the gain.
+    pub fn tick(&mut self, now: f64, recent: f32, short_term: f32,
+                target: f32, current_gain: f32) -> LoudAction {
+        if self.last_tick > 0.0 && short_term > -50.0 && recent > -50.0 {
+            self.active_time += (now - self.last_tick).min(1.0);
+        }
+        self.last_tick = now;
+        if let Some(g) = self.step(now, recent, short_term, target, current_gain) {
+            self.stable_ticks = 0;
+            return LoudAction::SetGain(g);
+        }
+        // No step taken: count stability only on control-interval
+        // boundaries with active audio and error in deadband.
+        if short_term > -50.0 && recent > -50.0
+            && (target - recent).abs() <= Self::DEADBAND
+            && now - self.last_step >= Self::STEP_INTERVAL {
+            self.stable_ticks = self.stable_ticks.saturating_add(1);
+            self.last_step = now; // pace stability counting
+            if self.active_time >= 15.0 && self.stable_ticks >= 3 {
+                self.learning = false;
+                self.locked_gain = Some(current_gain);
+                return LoudAction::Lock(current_gain);
+            }
+        }
+        LoudAction::None
+    }
+
     /// Manual-touch detection that ignores our own changes.
     /// The DAW applies parameter sets with lag, so right after we
     /// set the gain, value() still reads the old value — the old
@@ -200,13 +258,14 @@ impl LoudnessController {
     /// without treating it as a manual touch or losing memory.
     pub fn adopt(&mut self, gain: f32) {
         self.last_set_gain = Some(gain);
+        if self.locked_gain.is_some() { self.locked_gain = Some(gain); }
         self.manual_hits = 0;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::LoudnessController;
+    use super::{LoudAction, LoudnessController};
 
     /// Simulate Shawn's scenario: integrated -14.8, target -14,
     /// recent loudness lagging as a 10 s average of post-gain
@@ -275,6 +334,39 @@ mod tests {
         let mut ctl = LoudnessController::default();
         let g = ctl.step(10.0, -8.0, -8.0, -14.0, 0.0).unwrap();
         assert!(g < 0.0);
+    }
+
+    #[test]
+    fn learn_then_lock_settles_and_relearn_is_idempotent() {
+        // Playthrough simulation: recent lags post-gain loudness.
+        let run_cycle = |ctl: &mut LoudnessController, gain: &mut f32,
+                         recent: &mut f32, now: &mut f64| -> f32 {
+            ctl.begin_learning();
+            let mut locked = None;
+            for _ in 0..600 {
+                *now += 0.1;
+                *recent += (-14.8 + *gain - *recent) * 0.01;
+                match ctl.tick(*now, *recent, *recent, -14.0, *gain) {
+                    LoudAction::SetGain(g) => *gain = g,
+                    LoudAction::Lock(g) => { locked = Some(g); break; }
+                    LoudAction::None => {}
+                }
+            }
+            locked.expect("must lock when settled")
+        };
+        let (mut ctl, mut gain, mut recent, mut now) =
+            (LoudnessController::default(), 0.0f32, -14.8f32, 0.0f64);
+        let first = run_cycle(&mut ctl, &mut gain, &mut recent, &mut now);
+        assert!(!ctl.learning);
+        assert_eq!(ctl.locked_gain, Some(first));
+        assert!(first > 0.2 && first < 1.4, "locked {first}, expected ~+0.8");
+        // Re-engage: re-learns, settles at (nearly) the same gain —
+        // never stacks another +0.8.
+        let second = run_cycle(&mut ctl, &mut gain, &mut recent, &mut now);
+        assert!((second - first).abs() < 0.35,
+            "relearn locked {second} vs first {first}");
+        let third = run_cycle(&mut ctl, &mut gain, &mut recent, &mut now);
+        assert!((third - first).abs() < 0.35);
     }
 
     #[test]

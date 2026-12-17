@@ -79,12 +79,14 @@ on/off button (fixed 120 Hz / -15 dB / Q 10, monitor-only).
    (multiband bands, Glue, Limiter) with peak-hold — a little movement
    is glue, constant deep GR is squashing.
 5. Add **Soft Clip Drive** for perceived loudness if needed.
-6. Flip **Auto loudness** ON: output gain eases itself to hold
-   your LUFS target (-14 default, Spotify / DistroKid) with the
-   limiter ceiling at -1.0 dBTP. It stays on across preset
-   loads until you switch it off; grabbing Output gain yourself
-   switches it off. Same for **AUTO**: loading a preset keeps it
-   on and it re-dials from the preset.
+6. Flip **Auto loudness** ON: it learns during playthrough,
+   then locks a fixed output gain for your LUFS target (-14
+   default, Spotify / DistroKid, ceiling -1.0 dBTP) and
+   switches itself off. Render uses the locked gain; re-engage
+   to re-learn after changes. **AUTO** works the same way:
+   learns, locks settings, switches off. Preset loads keep the
+   locked gain and never switch either off. **Restore preset**
+   resets everything to the selected preset's saved values.
 7. **A/B** against the reference (level-matched) to check your work.
 
 - **Front End**: low cut (30 Hz default) + low-pass (GLow replacement:

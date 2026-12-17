@@ -654,7 +654,7 @@ fn frontend_curve(ui: &mut egui::Ui, hpf_on: bool, hpf_freq: f32,
 }
 
 const MANUAL: &[(&str, &str)] = &[
-    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it matches the EQ to the reference and dials multiband + glue (toward the reference dynamics when one is loaded), and keeps refining smoothly while it stays on. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: output gain eases itself to hold your LUFS target (-14 default for Spotify / DistroKid) with the limiter ceiling at -1.0 dBTP. It stays on across preset loads until you switch it off; grabbing Output gain yourself switches it off. Same for AUTO: loading a preset keeps it on and it re-dials from the preset.\n7. A/B against the reference (level-matched) to check your work."),
+    ("The workflow", "1. Load a reference track (Load reference…).\n2. Play your song through once — the plugin analyzes its tonal curve and loudness live.\n3. Flip the big AUTO switch in Reference Match ON: it learns during playthrough — matching EQ to the reference and dialing multiband + glue — then locks the settings and switches itself off ("AUTO locked"). Re-engage to re-learn. Set Amount and fine-tune the band faders any time — they never fight AUTO. Touching a multiband/glue knob switches AUTO off and hands you manual control; settings stay where they are.\n4. AUTO compression is gentle (~1-3 dB GR) with per-band makeup gain so perceived volume is preserved. Watch the GR bars — a little movement is glue, constant deep GR is squashing.\n5. Add Soft Clip Drive for perceived loudness if needed.\n6. Flip Auto loudness ON in the bridge: it learns during playthrough, then locks a fixed output gain for your LUFS target (-14 default for Spotify / DistroKid, ceiling -1.0 dBTP) and switches itself off. Render uses the locked gain; re-engage to re-learn after changes. Preset loads keep the locked gain and never switch AUTO/auto-loudness off.\n7. A/B against the reference (level-matched) to check your work."),
     ("Loudness bridge", "Integrated is the whole-song loudness Spotify measures; Short-term and Momentary are live. True peak must stay at or below the ceiling (-1.0 dBTP default). The GR strip shows every compressor: multiband Low / Low-mid / High-mid / High, Glue, and Limiter — bar, number, and peak-hold tick."),
     ("Reference Match", "Parametric-EQ view: steel curve is the reference, light blue is your track, bright blue with band nodes is your track after EQ (AUTO correction x Amount + fader gains); the filled area is the correction. Faders are per-band fine-tuning on top of the auto dial. Amount scales how much of the correction applies."),
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
@@ -663,7 +663,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Standalone app", "Screenshot saves the window to Downloads. Check for updates / Reinstall / patch keep the app and plugin current (never downgrades)."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping AUTO on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset switches AUTO off. Nothing changes while AUTO is off."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (localhost:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick the model name in the Model box (remembered between sessions), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it never changes settings itself, you turn the knobs; answers take as long as your local model takes."),
-    ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
+    ("Presets", "Header selector: ◀ ▶ steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset\u2019s saved values (undoing AUTO/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
 
@@ -934,6 +934,16 @@ pub fn create(
                         s.status = "AUTO off — manual control. Settings stay where they are.".into();
                     }
                 } else if auto_on {
+                    // Learn-then-lock (Shawn): AUTO refines while
+                    // learning; when analysis has run long enough
+                    // and targets are stable, it locks settings
+                    // and switches itself OFF.
+                    let learn_id = egui::Id::new("mr_auto_learn_start");
+                    if !prev_on {
+                        ctx.data_mut(|d| d.insert_temp(learn_id, now));
+                        ctx.data_mut(|d| d.insert_temp(
+                            egui::Id::new("mr_auto_stable"), 0u8));
+                    }
                     let tick_id = egui::Id::new("mr_auto_tick");
                     let last = ctx.data(|d| d.get_temp::<f64>(tick_id))
                         .unwrap_or(0.0);
@@ -1011,6 +1021,38 @@ pub fn create(
                                     next
                                 } else { cur }
                             }).collect();
+                        // Settled? >=20 s learning, analyzed, and
+                        // targets barely moved for 3 ticks.
+                        {
+                            let prev_targets_id = egui::Id::new("mr_auto_prev_targets");
+                            let prev_targets = ctx.data(|d|
+                                d.get_temp::<[f32; 15]>(prev_targets_id));
+                            let stable_id = egui::Id::new("mr_auto_stable");
+                            let mut stable = ctx.data(|d|
+                                d.get_temp::<u8>(stable_id)).unwrap_or(0);
+                            if let Some(pt) = prev_targets {
+                                let max_move = targets.iter().zip(&pt)
+                                    .map(|(a, b)| (a - b).abs())
+                                    .fold(0.0f32, f32::max);
+                                if max_move < 0.1 { stable = stable.saturating_add(1); }
+                                else { stable = 0; }
+                            }
+                            ctx.data_mut(|d| {
+                                d.insert_temp(prev_targets_id, targets);
+                                d.insert_temp(stable_id, stable);
+                            });
+                            let learn_start = ctx.data(|d| d.get_temp::<f64>(
+                                egui::Id::new("mr_auto_learn_start")))
+                                .unwrap_or(now);
+                            if analyzed && now - learn_start >= 20.0 && stable >= 3 {
+                                setter.begin_set_parameter(&params.auto_on);
+                                setter.set_parameter(&params.auto_on, false);
+                                setter.end_set_parameter(&params.auto_on);
+                                if let Ok(mut sh) = shared.lock() {
+                                    sh.status = "AUTO locked — settings fixed. Re-engage to re-learn.".into();
+                                }
+                            }
+                        }
                         if first {
                             if let Ok(mut s) = shared.lock() {
                                 s.status = if reference.is_some() {
@@ -1040,27 +1082,54 @@ pub fn create(
                 // across toggle cycles and preset loads; engaging
                 // at target changes nothing; steps are bounded,
                 // rate-limited, and require fresh measurement.
-                // Stays engaged holding target until Shawn turns
-                // it off or genuinely grabs Output gain.
+                // Learn-then-lock; locked gain survives preset
+                // loads. Manual Output-gain grab disengages.
                 let loud_id = egui::Id::new("mr_loud_ctl");
                 let mut loud_ctl = ctx.data(|d|
                     d.get_temp::<crate::loudness::LoudnessController>(loud_id))
                     .unwrap_or_default();
-                if params.auto_loudness_on.value() {
+                // Learn-then-lock (Shawn's design): engage ->
+                // learns during playthrough -> locks fixed gain
+                // and switches itself OFF. Re-engaging re-learns
+                // idempotently (controller memory persists).
+                let loud_prev_id = egui::Id::new("mr_loud_prev_on");
+                let loud_prev = ctx.data(|d| d.get_temp::<bool>(loud_prev_id))
+                    .unwrap_or(false);
+                let loud_on_now = params.auto_loudness_on.value();
+                if loud_on_now && !loud_prev {
+                    loud_ctl.begin_learning();
+                }
+                ctx.data_mut(|d| d.insert_temp(loud_prev_id, loud_on_now));
+                if loud_on_now {
                     if loud_ctl.manual_touch(now, params.output_gain.value()) {
                         setter.begin_set_parameter(&params.auto_loudness_on);
                         setter.set_parameter(&params.auto_loudness_on, false);
                         setter.end_set_parameter(&params.auto_loudness_on);
+                        loud_ctl.learning = false;
                         if let Ok(mut s) = shared.lock() {
                             s.status = "Auto loudness off — output gain is manual.".into();
                         }
-                    } else if let Some(g) = loud_ctl.step(
-                        now, recent_lufs, short_term,
-                        params.target_lufs.value(),
-                        params.output_gain.value()) {
-                        setter.begin_set_parameter(&params.output_gain);
-                        setter.set_parameter(&params.output_gain, g);
-                        setter.end_set_parameter(&params.output_gain);
+                    } else {
+                        match loud_ctl.tick(now, recent_lufs, short_term,
+                            params.target_lufs.value(),
+                            params.output_gain.value()) {
+                            crate::loudness::LoudAction::SetGain(g) => {
+                                setter.begin_set_parameter(&params.output_gain);
+                                setter.set_parameter(&params.output_gain, g);
+                                setter.end_set_parameter(&params.output_gain);
+                            }
+                            crate::loudness::LoudAction::Lock(g) => {
+                                setter.begin_set_parameter(&params.auto_loudness_on);
+                                setter.set_parameter(&params.auto_loudness_on, false);
+                                setter.end_set_parameter(&params.auto_loudness_on);
+                                if let Ok(mut s) = shared.lock() {
+                                    s.status = format!(
+                                        "Auto loudness locked: {g:+.1} dB for {:.0} LUFS. Re-engage to re-learn after changes.",
+                                        params.target_lufs.value());
+                                }
+                            }
+                            crate::loudness::LoudAction::None => {}
+                        }
                     }
                 }
                 ctx.data_mut(|d| d.insert_temp(loud_id, loud_ctl));
@@ -1157,6 +1226,15 @@ pub fn create(
                             if let Some(mut ctl) = ctx.data(|d| d.get_temp::<
                                 crate::loudness::LoudnessController>(
                                 egui::Id::new("mr_loud_ctl"))) {
+                                // Locked loudness gain is not
+                                // clobbered by preset loads.
+                                if let Some(locked) = ctl.locked_gain {
+                                    if !params.auto_loudness_on.value() {
+                                        setter.begin_set_parameter(&params.output_gain);
+                                        setter.set_parameter(&params.output_gain, locked);
+                                        setter.end_set_parameter(&params.output_gain);
+                                    }
+                                }
                                 ctl.adopt(params.output_gain.value());
                                 ctx.data_mut(|d| d.insert_temp(
                                     egui::Id::new("mr_loud_ctl"), ctl));
@@ -1189,6 +1267,15 @@ pub fn create(
                             if let Some(mut ctl) = ctx.data(|d| d.get_temp::<
                                 crate::loudness::LoudnessController>(
                                 egui::Id::new("mr_loud_ctl"))) {
+                                // Locked loudness gain is not
+                                // clobbered by preset loads.
+                                if let Some(locked) = ctl.locked_gain {
+                                    if !params.auto_loudness_on.value() {
+                                        setter.begin_set_parameter(&params.output_gain);
+                                        setter.set_parameter(&params.output_gain, locked);
+                                        setter.end_set_parameter(&params.output_gain);
+                                    }
+                                }
                                 ctl.adopt(params.output_gain.value());
                                 ctx.data_mut(|d| d.insert_temp(
                                     egui::Id::new("mr_loud_ctl"), ctl));
@@ -1215,6 +1302,15 @@ pub fn create(
                             if let Some(mut ctl) = ctx.data(|d| d.get_temp::<
                                 crate::loudness::LoudnessController>(
                                 egui::Id::new("mr_loud_ctl"))) {
+                                // Locked loudness gain is not
+                                // clobbered by preset loads.
+                                if let Some(locked) = ctl.locked_gain {
+                                    if !params.auto_loudness_on.value() {
+                                        setter.begin_set_parameter(&params.output_gain);
+                                        setter.set_parameter(&params.output_gain, locked);
+                                        setter.end_set_parameter(&params.output_gain);
+                                    }
+                                }
                                 ctl.adopt(params.output_gain.value());
                                 ctx.data_mut(|d| d.insert_temp(
                                     egui::Id::new("mr_loud_ctl"), ctl));
@@ -1244,6 +1340,26 @@ pub fn create(
                                         s.status = format!("Delete failed: {e}");
                                     }
                                 }
+                            }
+                        }
+                        // Restore preset defaults (Shawn): reset
+                        // every parameter to the selected preset's
+                        // saved values, undoing AUTO/manual changes.
+                        // Absolute and idempotent; AUTO/auto-
+                        // loudness switches keep their state.
+                        if engaged_button(ui, "Restore preset",
+                                flash_active(ctx, "mr_preset_restore_flash", 1.5)).clicked()
+                                && !all_presets.is_empty() {
+                            mark_flash(ctx, "mr_preset_restore_flash");
+                            apply_preset(setter, &params, &all_presets[idx].clone());
+                            ctx.data_mut(|d| {
+                                d.insert_temp(egui::Id::new("mr_auto_tracked"),
+                                              Vec::<f32>::new());
+                                d.insert_temp(egui::Id::new("mr_auto_prev"), false);
+                                d.insert_temp(egui::Id::new("mr_auto_manual_hits"), 0u8);
+                            });
+                            if let Ok(mut sh) = shared.lock() {
+                                sh.status = format!("Restored preset defaults: {current}.");
                             }
                         }
                         ctx.data_mut(|d| {
@@ -1460,7 +1576,7 @@ pub fn create(
                         ui.vertical(|ui| {
                             // Auto loudness is a toggle: ON maintains
                             // the LUFS target, OFF is manual gain.
-                            if big_switch(ui, "Auto loudness",
+                            if big_switch(ui, if params.auto_loudness_on.value() { "Auto loudness learning" } else { "Auto loudness" },
                                     params.auto_loudness_on.value(), 150.0) {
                                 let on = !params.auto_loudness_on.value();
                                 setter.begin_set_parameter(&params.auto_loudness_on);
@@ -1468,7 +1584,7 @@ pub fn create(
                                 setter.end_set_parameter(&params.auto_loudness_on);
                                 if let Ok(mut s) = shared.lock() {
                                     s.status = if on {
-                                        format!("Auto loudness on — holding {:.0} LUFS target.", params.target_lufs.value())
+                                        format!("Auto loudness learning — play through; it locks at {:.0} LUFS when settled.", params.target_lufs.value())
                                     } else {
                                         "Auto loudness off — output gain is manual.".into()
                                     };
@@ -1534,7 +1650,7 @@ pub fn create(
                         // Big AUTO switch lives with Reference
                         // Match (Shawn: "the big auto on/off
                         // should be near reference match").
-                                                if big_switch(ui, "AUTO", params.auto_on.value(), 176.0) {
+                                                if big_switch(ui, if params.auto_on.value() { "AUTO learning" } else { "AUTO" }, params.auto_on.value(), 176.0) {
                             let on = !params.auto_on.value();
                             setter.begin_set_parameter(&params.auto_on);
                             setter.set_parameter(&params.auto_on, on);
