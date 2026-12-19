@@ -19,7 +19,13 @@
 //! patch is offered. The first check at a given version records
 //! the then-current fingerprint as the baseline (that is the build
 //! just installed), so a fresh install is never nagged about
-//! itself. A pending fingerprint is written before an install
+//! itself. A baseline left by another version (a manual upgrade
+//! with no pending fingerprint) is stale: it is discarded and
+//! re-recorded for the current version instead of reading as a
+//! same-version patch forever. Automatic install is fail-closed
+//! on integrity: a release asset with no `sha256:` digest is
+//! never downloaded and run — the user is pointed at Manual.
+//! A pending fingerprint is written before an install
 //! starts and promoted on the next opening if the install was
 //! done manually; the silent helper records the fingerprint
 //! itself, but only after the installer succeeds.
@@ -298,7 +304,14 @@ pub fn apply_check_in(dir: &Path, current: &str,
         // re-offers the update instead of suppressing it.
         let _ = std::fs::remove_file(dir.join(PENDING_FILE));
     }
-    let baseline = read_trimmed(&dir.join(INSTALLED_FILE));
+    // A baseline naming another version's installer is stale
+    // (manual upgrade, no pending fingerprint): comparing it
+    // against this version's asset would offer a phantom patch
+    // on every opening. Discard it so the check below
+    // re-baselines on the current version's asset.
+    let expected_name = format!("MasteringReality-Setup-{current}.exe");
+    let baseline = read_trimmed(&dir.join(INSTALLED_FILE))
+        .filter(|fp| fp.split('|').next() == Some(expected_name.as_str()));
     let kind = decide(current, &info, baseline.as_deref());
     if kind == UpdateKind::UpToDate
         && info.version == current && baseline.is_none() {
@@ -392,11 +405,28 @@ pub fn sha256_hex(data: &[u8]) -> String {
     h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
+/// The SHA-256 digest automatic install requires, fail-closed:
+/// an empty, non-sha256, or malformed digest refuses the
+/// automatic install and points at Manual instead of silently
+/// skipping verification.
+pub fn required_sha256(info: &ReleaseInfo) -> Result<String, String> {
+    let expected = info.digest.strip_prefix("sha256:")
+        .map(|d| d.to_ascii_lowercase())
+        .filter(|d| d.len() == 64
+            && d.bytes().all(|b| b.is_ascii_hexdigit()));
+    expected.ok_or_else(|| format!(
+        "the release asset has no SHA-256 digest, so automatic \
+         install is refused; use Manual to download it yourself: {}",
+        info.html_url))
+}
+
 /// Verify a downloaded installer before it is ever run: exact
 /// size from the release asset, PE magic, and the SHA-256 digest
-/// GitHub reports for the asset when one is present.
+/// GitHub reports for the asset. The digest is required — no
+/// digest, no automatic install (see `required_sha256`).
 pub fn verify_installer_bytes(info: &ReleaseInfo,
                               bytes: &[u8]) -> Result<(), String> {
+    let expected = required_sha256(info)?;
     if bytes.len() < 100_000 || &bytes[0..2] != b"MZ" {
         return Err("downloaded installer looks invalid".into());
     }
@@ -405,19 +435,9 @@ pub fn verify_installer_bytes(info: &ReleaseInfo,
             "downloaded installer size mismatch (expected {} bytes, got {})",
             info.size, bytes.len()));
     }
-    if !info.digest.is_empty() {
-        let expected = info.digest.strip_prefix("sha256:")
-            .ok_or("release asset digest is not sha256")?
-            .to_ascii_lowercase();
-        if expected.len() != 64
-            || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("release asset digest is malformed".into());
-        }
-        let actual = sha256_hex(bytes);
-        if actual != expected {
-            return Err(
-                "downloaded installer failed SHA-256 verification".into());
-        }
+    if sha256_hex(bytes) != expected {
+        return Err(
+            "downloaded installer failed SHA-256 verification".into());
     }
     Ok(())
 }
@@ -426,6 +446,8 @@ pub fn verify_installer_bytes(info: &ReleaseInfo,
 /// launched from here.
 pub fn download_installer(info: &ReleaseInfo) -> Result<PathBuf, String> {
     require_standalone()?;
+    // Fail closed before downloading anything unverifiable.
+    required_sha256(info)?;
     if info.installer_name.contains('/')
         || info.installer_name.contains('\\') {
         return Err("installer asset name is not a plain filename".into());
@@ -974,6 +996,32 @@ mod updater_tests {
     }
 
     #[test]
+    fn stale_baseline_from_another_version_rebaselines() {
+        let dir = temp_state_dir();
+        // Baseline left by 0.2.2, this copy is 0.2.3 (manual
+        // upgrade): not a phantom patch — re-baseline on the
+        // current version's asset.
+        let old = info("0.2.2", 100, "t1", "sha256:aaa");
+        write_state(&dir, INSTALLED_FILE, &old.fingerprint()).unwrap();
+        let cur = info("0.2.3", 100, "t1", "sha256:bbb");
+        let out = apply_check_in(&dir, "0.2.3", cur.clone());
+        assert_eq!(out.kind, UpdateKind::UpToDate);
+        assert_eq!(read_trimmed(&dir.join(INSTALLED_FILE)).as_deref(),
+                   Some(cur.fingerprint().as_str()));
+        // A real same-version swap after that still offers a patch.
+        let patched = info("0.2.3", 101, "t2", "sha256:ccc");
+        let out = apply_check_in(&dir, "0.2.3", patched);
+        assert_eq!(out.kind, UpdateKind::Patch);
+        // A malformed baseline re-baselines the same way.
+        write_state(&dir, INSTALLED_FILE, "garbage").unwrap();
+        let out = apply_check_in(&dir, "0.2.3", cur.clone());
+        assert_eq!(out.kind, UpdateKind::UpToDate);
+        assert_eq!(read_trimmed(&dir.join(INSTALLED_FILE)).as_deref(),
+                   Some(cur.fingerprint().as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn pending_promotes_after_manual_install_and_reoffers_on_failure() {
         let dir = temp_state_dir();
         // Baseline at 0.2.2, update to 0.2.3 pending, then the
@@ -1021,9 +1069,17 @@ mod updater_tests {
         let digest = format!("sha256:{}", sha256_hex(&bytes));
         let good = info("0.2.3", bytes.len() as u64, "t", &digest);
         assert!(verify_installer_bytes(&good, &bytes).is_ok());
-        // No digest reported: size + magic still verified.
-        let no_digest = info("0.2.3", bytes.len() as u64, "t", "");
-        assert!(verify_installer_bytes(&no_digest, &bytes).is_ok());
+        // Fail-closed: no digest, a non-sha256 digest, or a
+        // malformed one refuses automatic install and offers
+        // Manual instead of skipping SHA-256 verification.
+        for bad in ["", "md5:abc123", "sha256:abc123",
+                    "sha256:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
+            let no_digest = info("0.2.3", bytes.len() as u64, "t", bad);
+            let err = verify_installer_bytes(&no_digest, &bytes)
+                .unwrap_err();
+            assert!(err.contains("Manual"), "digest {bad:?}: {err}");
+            assert!(required_sha256(&no_digest).is_err());
+        }
         let wrong_size = info("0.2.3", 999, "t", &digest);
         assert!(verify_installer_bytes(&wrong_size, &bytes).is_err());
         let wrong_digest = info("0.2.3", bytes.len() as u64, "t",
@@ -1031,8 +1087,8 @@ mod updater_tests {
         assert!(verify_installer_bytes(&wrong_digest, &bytes).is_err());
         let mut not_pe = bytes.clone();
         not_pe[0] = b'X';
-        assert!(verify_installer_bytes(&no_digest, &not_pe).is_err());
-        assert!(verify_installer_bytes(&no_digest, b"MZ tiny").is_err());
+        assert!(verify_installer_bytes(&good, &not_pe).is_err());
+        assert!(verify_installer_bytes(&good, b"MZ tiny").is_err());
     }
 
     #[test]

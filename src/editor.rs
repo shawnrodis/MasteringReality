@@ -3781,11 +3781,13 @@ pub fn create(
                         }
                         // Update row: when the on-opening (or
                         // manual) check offers a version/patch,
-                        // Update now / Dismiss / Manual replace
-                        // Check / Reinstall in the same row, so
-                        // the banner adds no height to the App
-                        // section. Dismiss is for this opening
-                        // only; the next opening checks again.
+                        // Update now / Dismiss / Manual appear
+                        // above the Check / Reinstall row, which
+                        // always renders (Screenshot shares the
+                        // Codec row below, so the App section
+                        // keeps its height). Dismiss is for this
+                        // opening only; the next opening checks
+                        // again.
                         if let Some(info) = &update_available {
                             let info = info.clone();
                             ui.horizontal(|ui| {
@@ -3841,7 +3843,7 @@ pub fn create(
                                     }
                                 }
                             });
-                        } else {
+                        }
                         ui.horizontal(|ui| {
                             if engaged_button(ui, "Check for updates",
                                     flash_active(ctx, "mr_check_flash", 2.0)).clicked()
@@ -3930,45 +3932,6 @@ pub fn create(
                                 });
                             }
                         });
-                        }
-                        ui.add_space(6.0);
-                        if engaged_button(ui, "Screenshot",
-                                flash_active(ctx, "mr_shot_flash", 2.0)).clicked() {
-                            mark_flash(ctx, "mr_shot_flash");
-                            // baseview (nih-plug standalone) does not
-                            // deliver egui Screenshot events, so capture
-                            // the window via Win32 instead. Status is
-                            // always set — success or failure, never silent.
-                            if let Ok(mut s) = shared.lock() {
-                                s.status = "Capturing screenshots (main, advisor, manual)…".into();
-                            }
-                            // Start the set: save overlay state,
-                            // close both, stage machine captures
-                            // main -> advisor -> manual -> restore.
-                            let shot_now = ctx.input(|i| i.time);
-                            ctx.data_mut(|d| {
-                                let pa = d.get_temp::<bool>(
-                                    egui::Id::new("mr_advisor_open"))
-                                    .unwrap_or(false);
-                                let pm = d.get_temp::<bool>(
-                                    egui::Id::new("mr_manual_open"))
-                                    .unwrap_or(false);
-                                d.insert_temp(egui::Id::new(
-                                    "mr_shot_prev_advisor"), pa);
-                                d.insert_temp(egui::Id::new(
-                                    "mr_shot_prev_manual"), pm);
-                                d.insert_temp(egui::Id::new(
-                                    "mr_advisor_open"), false);
-                                d.insert_temp(egui::Id::new(
-                                    "mr_manual_open"), false);
-                                d.insert_temp(egui::Id::new(
-                                    "mr_shot_stage"), 1u8);
-                                d.insert_temp(egui::Id::new("mr_shot_at"),
-                                    shot_now);
-                                d.insert_temp(egui::Id::new(
-                                    "mr_shot_frames"), 0u32);
-                            });
-                        }
                     } else {
                         ui.label(egui::RichText::new(
                             "Updates, reinstall, and screenshots live in the standalone app.")
@@ -4010,6 +3973,45 @@ pub fn create(
                                 Err(e) => format!("Report failed: {e}"),
                             };
                             if let Ok(mut sh) = shared.lock() { sh.status = msg; }
+                        }
+                        if standalone {
+                            if engaged_button(ui, "Screenshot",
+                                    flash_active(ctx, "mr_shot_flash", 2.0)).clicked() {
+                                mark_flash(ctx, "mr_shot_flash");
+                                // baseview (nih-plug standalone) does not
+                                // deliver egui Screenshot events, so capture
+                                // the window via Win32 instead. Status is
+                                // always set — success or failure, never silent.
+                                if let Ok(mut s) = shared.lock() {
+                                    s.status = "Capturing screenshots (main, advisor, manual)…".into();
+                                }
+                                // Start the set: save overlay state,
+                                // close both, stage machine captures
+                                // main -> advisor -> manual -> restore.
+                                let shot_now = ctx.input(|i| i.time);
+                                ctx.data_mut(|d| {
+                                    let pa = d.get_temp::<bool>(
+                                        egui::Id::new("mr_advisor_open"))
+                                        .unwrap_or(false);
+                                    let pm = d.get_temp::<bool>(
+                                        egui::Id::new("mr_manual_open"))
+                                        .unwrap_or(false);
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_shot_prev_advisor"), pa);
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_shot_prev_manual"), pm);
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_advisor_open"), false);
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_manual_open"), false);
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_shot_stage"), 1u8);
+                                    d.insert_temp(egui::Id::new("mr_shot_at"),
+                                        shot_now);
+                                    d.insert_temp(egui::Id::new(
+                                        "mr_shot_frames"), 0u32);
+                                });
+                            }
                         }
                     });
                     ui.horizontal(|ui| {
