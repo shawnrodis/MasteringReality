@@ -4,6 +4,7 @@
 //! room correction (monitor only, auto-bypassed on offline render).
 
 mod analysis;
+pub mod diag;
 mod dsp;
 mod editor;
 mod layout;
@@ -368,6 +369,10 @@ pub struct MasteringReality {
     input_rms_acc: f64,
     input_rms_n: u64,
     coeff_counter: usize,
+    /// Last host block size seen by process(); a change is
+    /// reported through the diagnostics ring (no IO/locking/
+    /// allocation on the audio thread).
+    last_block: usize,
     dyn_smooth: [f32; EQ_BANDS],
     codec_lp: [f32; 2],
 }
@@ -397,6 +402,7 @@ impl Default for MasteringReality {
             live_rms_sq: 0.0, corr_acc: [0.0; 3],
             input_rms_acc: 0.0, input_rms_n: 0,
             coeff_counter: 0,
+            last_block: 0,
             dyn_smooth: [0.0; EQ_BANDS],
             codec_lp: [0.0; 2],
         }
@@ -477,7 +483,13 @@ impl Plugin for MasteringReality {
     }
     fn initialize(&mut self, _layout: &AudioIOLayout, buffer_config: &BufferConfig,
                   context: &mut impl InitContext<Self>) -> bool {
+        diag::init(VERSION);
         self.sr = buffer_config.sample_rate;
+        diag::log_line(format!(
+            "host initialize: sample rate {} Hz, max block {} samples, mode {:?}, {}",
+            buffer_config.sample_rate, buffer_config.max_buffer_size,
+            buffer_config.process_mode,
+            if updater::is_standalone() { "standalone" } else { "plugin" }));
         self.offline = matches!(buffer_config.process_mode, ProcessMode::Offline);
         if let Ok(mut s) = self.shared.lock() { s.offline = self.offline; }
         self.limiter.prepare(self.sr);
@@ -488,6 +500,8 @@ impl Plugin for MasteringReality {
         true
     }
     fn reset(&mut self) {
+        // Ring push only: reset may run on the audio thread.
+        diag::audio_event(diag::AUDIO_RESET, 0, 0);
         self.hpf.reset();
         self.lowpass.iter_mut().for_each(|s| s.reset());
         self.eq.iter_mut().for_each(|s| s.reset());
@@ -498,6 +512,13 @@ impl Plugin for MasteringReality {
     }
     fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers,
                context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        // Diagnostics: one compare per block; on change, a
+        // fixed-size ring push (no IO, locking, or allocation).
+        if buffer.samples() != self.last_block {
+            self.last_block = buffer.samples();
+            diag::audio_event(diag::AUDIO_BLOCK_SIZE,
+                self.last_block as u64, self.sr.to_bits() as u64);
+        }
         let p = self.params.clone();
         let offline = self.offline;
         let _ = context;

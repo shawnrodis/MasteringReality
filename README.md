@@ -113,6 +113,14 @@ Current release is **v0.2.3**, which added that standalone
 auto-update. Older releases and patch notes are on the
 [Releases page](https://github.com/shawnrodis/MasteringReality/releases).
 
+If something misbehaves, open the **Manual** panel and press
+**Copy log**: a diagnostics log (on by default, toggle in the same
+panel, in the standalone and the VST3) records startup, host
+sample rate/block size, preset/reference loads, auto learn/lock,
+Advisor and update events, and errors — no audio. It lives in
+`Documents/Mastering Reality/mastering-reality.log` and rotates
+at about 1 MB.
+
 ## Requirements
 
 - Windows, with a VST3 host for the plugin (the standalone needs no DAW)

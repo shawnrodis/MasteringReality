@@ -73,6 +73,8 @@ fn main() {
             .open(dir.join("standalone.log")) {
             let _ = writeln!(f, "panic: {info}");
         }
+        mastering_reality::diag::error(format!("panic: {info}"));
+        mastering_reality::diag::flush_force();
     }));
     // WASAPI shared mode delivers its device period (e.g. 1056 samples),
     // which panics nih-plug's CPAL backend when it exceeds the configured

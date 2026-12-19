@@ -4,7 +4,7 @@
 
 use crate::analysis::{load_reference, suggest_comp, suggest_comp_ref, suggest_eq, BandStats, EQ_BANDS, EQ_FREQS};
 use crate::layout;
-use crate::{updater, MasteringParams, Shared, VERSION};
+use crate::{diag, updater, MasteringParams, Shared, VERSION};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui};
 use std::sync::{Arc, Mutex};
@@ -1087,6 +1087,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
     ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP."),
     ("Presets", "Header selector: < > steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
+    ("Diagnostics log", "On by default. The toggle and Copy log button are at the top of this Manual panel, in both the standalone and the VST3. The log is Documents/Mastering Reality/mastering-reality.log, next to your user presets; it rotates at about 1 MB (one backup kept). It records startup and host sample rate/block size, preset and reference loads, auto learn/lock events, Advisor requests (model and success/failure only), update checks, and errors. No audio is recorded. If something misbehaves, press Copy log and paste it wherever you are reporting the problem."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
 ];
 
@@ -1230,6 +1231,8 @@ fn comp_restore(setter: &ParamSetter, params: &MasteringParams, snap: &[f32]) {
 }
 
 fn apply_preset(setter: &ParamSetter, params: &MasteringParams, preset: &crate::presets::Preset) {
+    diag::log_line(format!("preset loaded: '{}' ({}{})", preset.name,
+        preset.genre, if preset.factory { ", factory" } else { ", user" }));
     // Interstellar Auto and Auto loudness are session switches, not preset
     // content (Shawn: "auto loudness should just remain on if I
     // want to hit those LUFS targets"): loading a preset must NOT
@@ -1580,6 +1583,10 @@ pub fn create(
     params: Arc<MasteringParams>,
     shared: Arc<Mutex<Shared>>,
 ) -> Option<Box<dyn Editor>> {
+    diag::init(VERSION);
+    diag::log_line(format!("editor opened ({})",
+        if shared.lock().map(|s| s.standalone).unwrap_or(false) {
+            "standalone" } else { "plugin" }));
     let editor_state = params.editor_state.clone();
     {
         // On-opening update check, standalone only (the VST3
@@ -1598,9 +1605,17 @@ pub fn create(
         if should_check {
             let shared2 = shared.clone();
             std::thread::spawn(move || {
+                diag::log_line("update check on opening: started".into());
                 let failure = updater::take_failure_note();
+                if let Some(note) = &failure {
+                    diag::error(format!("previous update install failed: {note}"));
+                }
                 match updater::check_for_update(VERSION) {
                     Ok(outcome) => {
+                        diag::log_line(format!(
+                            "update check on opening: {} (latest v{})",
+                            if outcome.available() { "update available" }
+                            else { "up to date" }, outcome.info.version));
                         if let Ok(mut s) = shared2.lock() {
                             s.update_available = if outcome.available() {
                                 Some(outcome.info.clone())
@@ -1611,7 +1626,9 @@ pub fn create(
                                 failure.unwrap_or(outcome.message);
                         }
                     }
-                    Err(_) => {
+                    Err(e) => {
+                        diag::log_line(format!(
+                            "update check on opening failed (offline?): {e}"));
                         // Offline on opening is not an error worth
                         // nagging about; only a leftover failure
                         // note from a real install attempt shows.
@@ -1630,6 +1647,9 @@ pub fn create(
         (),
         |_, _| {},
         move |ctx, setter, _state| {
+            // Drain the diagnostics ring/queue to disk (UI
+            // thread only; throttled, no-op when empty).
+            diag::flush();
             // Reality Shift Mode read first so the whole frame
             // (visuals included) uses one consistent theme.
             let rs_mode_top = read_rs_mode(ctx);
@@ -1676,7 +1696,8 @@ pub fn create(
                 let path = updater::downloads_dir().join("mastering-reality.png");
                 let msg = match updater::save_png_rgba(&path, w as u32, h as u32, &rgba) {
                     Ok(()) => format!("Saved {} to Downloads.", path.file_name().unwrap().to_string_lossy()),
-                    Err(e) => format!("Screenshot failed: {e}"),
+                    Err(e) => { diag::error(format!("screenshot failed: {e}"));
+                        format!("Screenshot failed: {e}") }
                 };
                 if let Ok(mut s) = shared.lock() { s.status = msg; }
             }
@@ -1735,6 +1756,8 @@ pub fn create(
                                             .join(&name_owned);
                                         if let Err(e) = updater::save_png_rgba(
                                             &path, w, h, &rgba) {
+                                            diag::error(format!(
+                                                "screenshot save failed: {e}"));
                                             if let Ok(mut s) = shared2.lock() {
                                                 s.status = format!(
                                                     "Screenshot failed: {e}");
@@ -1743,6 +1766,8 @@ pub fn create(
                                     });
                                 }
                                 Err(e) => {
+                                    diag::error(format!(
+                                        "screenshot capture failed: {e}"));
                                     if let Ok(mut s) = shared.lock() {
                                         s.status = format!(
                                             "Screenshot failed: {e}");
@@ -1868,6 +1893,8 @@ pub fn create(
                     setter.end_set_parameter(&params.auto_on);
                     tracked.clear();
                     ctx.data_mut(|d| d.insert_temp(auto_hits_id, 0u8));
+                    diag::log_line(format!(
+                        "{} off: manual knob touch during learning", auto_name()));
                     if let Ok(mut s) = shared.lock() {
                         s.status = format!("{} off — manual control. Settings stay where they are.", auto_name());
                     }
@@ -1996,6 +2023,9 @@ pub fn create(
                                 setter.begin_set_parameter(&params.auto_loudness_on);
                                 setter.set_parameter(&params.auto_loudness_on, true);
                                 setter.end_set_parameter(&params.auto_loudness_on);
+                                diag::log_line(format!(
+                                    "{} locked after learning; Auto Loudness learning started",
+                                    auto_name()));
                                 if let Ok(mut sh) = shared.lock() {
                                     sh.status = format!("{} locked — EQ + compressors fixed. Auto Loudness now learning to target.", auto_name());
                                 }
@@ -2004,6 +2034,9 @@ pub fn create(
                             }
                         }
                         if first {
+                            diag::log_line(format!(
+                                "{} learning started (reference {})", auto_name(),
+                                if reference.is_some() { "loaded" } else { "none" }));
                             if let Ok(mut s) = shared.lock() {
                                 s.status = if reference.is_some() {
                                     format!("{} on — matching EQ + dynamics to the reference; Auto Loudness follows after lock. Touch a compressor knob to take manual control.", auto_name())
@@ -2145,6 +2178,11 @@ pub fn create(
                                 d.insert_temp(egui::Id::new(
                                     format!("mr_done_{key}")), true);
                             });
+                            diag::log_line(match key {
+                                "eq" => "Auto match locked after learning".into(),
+                                "mb" => "Multiband auto suggest locked after learning".into(),
+                                _ => "Glue auto suggest locked after learning".into(),
+                            });
                             if let Ok(mut sh) = shared.lock() {
                                 sh.status = match key {
                                     "eq" => "Auto match locked — EQ fixed. Press again to re-learn.".into(),
@@ -2183,6 +2221,9 @@ pub fn create(
                     .unwrap_or(false);
                 let loud_on_now = params.auto_loudness_on.value();
                 if loud_on_now && !loud_prev {
+                    diag::log_line(format!(
+                        "Auto Loudness learning started (target {:.0} LUFS)",
+                        params.target_lufs.value()));
                     loud_ctl.begin_learning();
                 }
                 ctx.data_mut(|d| d.insert_temp(loud_prev_id, loud_on_now));
@@ -2192,6 +2233,8 @@ pub fn create(
                         setter.set_parameter(&params.auto_loudness_on, false);
                         setter.end_set_parameter(&params.auto_loudness_on);
                         loud_ctl.learning = false;
+                        diag::log_line(
+                            "Auto Loudness off: manual output-gain touch".into());
                         if let Ok(mut s) = shared.lock() {
                             s.status = "Auto loudness off — output gain is manual.".into();
                         }
@@ -2205,6 +2248,9 @@ pub fn create(
                                 setter.end_set_parameter(&params.output_gain);
                             }
                             crate::loudness::LoudAction::Lock(g) => {
+                                diag::log_line(format!(
+                                    "Auto Loudness locked: {g:+.1} dB for {:.0} LUFS",
+                                    params.target_lufs.value()));
                                 setter.begin_set_parameter(&params.auto_loudness_on);
                                 setter.set_parameter(&params.auto_loudness_on, false);
                                 setter.end_set_parameter(&params.auto_loudness_on);
@@ -2512,6 +2558,8 @@ pub fn create(
                                 egui::Button::new("Delete")).clicked() {
                             match crate::presets::delete_user_preset(&current) {
                                 Ok(()) => {
+                                    diag::log_line(format!(
+                                        "preset deleted: '{current}'"));
                                     if let Ok(mut s) = shared.lock() {
                                         s.status = format!("Deleted preset '{current}'.");
                                     }
@@ -2519,6 +2567,8 @@ pub fn create(
                                     current = "Default / Flat".to_string();
                                 }
                                 Err(e) => {
+                                    diag::error(format!(
+                                        "preset delete failed ('{current}'): {e}"));
                                     if let Ok(mut s) = shared.lock() {
                                         s.status = format!("Delete failed: {e}");
                                     }
@@ -2552,6 +2602,8 @@ pub fn create(
                                 d.insert_temp(egui::Id::new("mr_auto_prev"), false);
                                 d.insert_temp(egui::Id::new("mr_auto_manual_hits"), 0u8);
                             });
+                            diag::log_line(format!(
+                                "preset restored to saved values: '{current}'"));
                             if let Ok(mut sh) = shared.lock() {
                                 sh.status = format!("Restored preset defaults: {current}.");
                             }
@@ -2568,6 +2620,9 @@ pub fn create(
                                 else { "Reality Shift Mode" },
                                 rs_mode).clicked() {
                                 let on = !rs_mode;
+                                diag::log_line(format!("mode: {}",
+                                    if on { "Reality Shift Mode" }
+                                    else { "Normal mode" }));
                                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("mr_reality_shift_mode"), on));
                                 let dir = crate::presets::user_preset_dir();
                                 if let Some(parent) = dir.parent() {
@@ -2607,8 +2662,12 @@ pub fn create(
                                     mark_flash(ctx, "mr_preset_save_flash");
                                     let preset = capture_preset(&params, name.trim());
                                     let msg = match crate::presets::save_user_preset(&preset) {
-                                        Ok(_) => format!("Saved preset '{}' to Documents/Mastering Reality/Presets.", preset.name),
-                                        Err(e) => format!("Save failed: {e}"),
+                                        Ok(_) => { diag::log_line(format!(
+                                                "preset saved: '{}'", preset.name));
+                                            format!("Saved preset '{}' to Documents/Mastering Reality/Presets.", preset.name) }
+                                        Err(e) => { diag::error(format!(
+                                                "preset save failed ('{}'): {e}", preset.name));
+                                            format!("Save failed: {e}") }
                                     };
                                     if let Ok(mut s) = shared.lock() { s.status = msg; }
                                     // Refresh list + select the new preset.
@@ -2663,6 +2722,12 @@ pub fn create(
                                             .map(|s| s.to_string()))
                                         .collect::<Vec<String>>())
                                     .unwrap_or_default();
+                                diag::log_line(format!(
+                                    "advisor model list: {} installed model(s){}",
+                                    models.len(),
+                                    if models.is_empty() {
+                                        " (Ollama not reachable or none installed)"
+                                    } else { "" }));
                                 if let Ok(mut sh) = shared_tags.lock() {
                                     sh.advisor_models = models;
                                     sh.advisor_models_state = 2;
@@ -2771,6 +2836,8 @@ pub fn create(
                                 sh.advisor_busy = true;
                                 sh.advisor_answer = "Asking local Ollama…".into();
                             }
+                            diag::log_line(format!(
+                                "advisor request started (model '{model}')"));
                             let shared2 = shared.clone();
                             let model2 = model.clone();
                             std::thread::spawn(move || {
@@ -2786,19 +2853,39 @@ pub fn create(
                                         "messages": [{ "role": "user",
                                                        "content": prompt }] }))
                                 {
-                                    Ok(resp) => resp.into_json::<serde_json::Value>()
-                                        .ok()
-                                        .and_then(|v| v.get("message")
-                                            .and_then(|m| m.get("content"))
-                                            .and_then(|r| r.as_str()).map(|t| t.to_string()))
-                                        .unwrap_or_else(|| "Ollama replied without text.".into()),
+                                    Ok(resp) => {
+                                        let text = resp.into_json::<serde_json::Value>()
+                                            .ok()
+                                            .and_then(|v| v.get("message")
+                                                .and_then(|m| m.get("content"))
+                                                .and_then(|r| r.as_str()).map(|t| t.to_string()));
+                                        match text {
+                                            Some(t) => {
+                                                diag::log_line(format!(
+                                                    "advisor request succeeded (model '{model2}', {} chars)",
+                                                    t.chars().count()));
+                                                t
+                                            }
+                                            None => {
+                                                diag::error(format!(
+                                                    "advisor request failed (model '{model2}'): Ollama replied without text"));
+                                                "Ollama replied without text.".into()
+                                            }
+                                        }
+                                    }
                                     Err(ureq::Error::Status(code, resp)) => {
+                                        diag::error(format!(
+                                            "advisor request failed (model '{model2}'): Ollama HTTP {code}"));
                                         let body = resp.into_string().unwrap_or_default();
                                         format!("Ollama error {code}: {} (model '{model2}' — check it is installed, e.g. ollama list). Advisor is optional, everything else works.",
                                             body.trim().chars().take(200).collect::<String>())
                                     }
-                                    Err(e) => format!(
-                                        "Ollama not reachable at 127.0.0.1:11434 ({e}) — advisor is optional, everything else works."),
+                                    Err(e) => {
+                                        diag::error(format!(
+                                            "advisor request failed (model '{model2}'): Ollama not reachable ({e})"));
+                                        format!(
+                                        "Ollama not reachable at 127.0.0.1:11434 ({e}) — advisor is optional, everything else works.")
+                                    }
                                 };
                                 if let Ok(mut sh) = shared2.lock() {
                                     sh.advisor_answer = answer;
@@ -2900,6 +2987,9 @@ pub fn create(
                                             setter.end_set_parameter(*par);
                                         }
                                     }
+                                    diag::log_line(format!(
+                                        "advisor suggestions applied: {} change(s)",
+                                        visible.len()));
                                     if let Ok(mut sh) = shared.lock() {
                                         sh.status = format!(
                                             "Applied {} advisor suggestion(s). Undo restores previous settings.",
@@ -2910,6 +3000,8 @@ pub fn create(
                                         egui::Id::new("mr_advisor_dismissed"), ans));
                                 }
                                 if engaged_button(ui, "Discard", false).clicked() {
+                                    diag::log_line(
+                                        "advisor suggestions discarded".into());
                                     let ans = answer.clone();
                                     ctx.data_mut(|d| d.insert_temp(
                                         egui::Id::new("mr_advisor_dismissed"), ans));
@@ -2929,14 +3021,45 @@ pub fn create(
                     // Manual replaces the main area (no scrolling).
                     section_at(ui, rect(lay.manual),
                         "Manual — how to use Mastering Reality", |ui| {
+                        // Diagnostics logging controls (standalone
+                        // and VST3): toggle + copy, no main-UI
+                        // scrolling added. On by default.
+                        ui.horizontal(|ui| {
+                            let on = diag::enabled();
+                            if engaged_button(ui,
+                                if on { "Diagnostics logging: ON" }
+                                else { "Diagnostics logging: OFF" },
+                                on).clicked() {
+                                diag::set_enabled(!on);
+                            }
+                            if engaged_button(ui, "Copy log", false).clicked() {
+                                let text = diag::copy_text();
+                                let lines = text.lines().count();
+                                ctx.copy_text(text);
+                                diag::log_line(format!(
+                                    "log copied to clipboard ({lines} lines)"));
+                                ctx.data_mut(|d| d.insert_temp(
+                                    egui::Id::new("mr_diag_msg"),
+                                    format!("Copied {lines} log lines.")));
+                            }
+                            let msg = ctx.data(|d| d.get_temp::<String>(
+                                egui::Id::new("mr_diag_msg")))
+                                .unwrap_or_default();
+                            ui.label(egui::RichText::new(
+                                if msg.is_empty() {
+                                    "Documents/Mastering Reality/mastering-reality.log (rotates at 1 MB, no audio recorded)".to_string()
+                                } else { msg })
+                                .color(MUTED).size(11.0));
+                        });
+                        ui.add_space(6.0);
                         ui.columns(2, |cols| {
                             for (i, (head, body)) in MANUAL.iter().enumerate() {
                                 let ui = &mut cols[i % 2];
                                 ui.label(egui::RichText::new(*head)
-                                    .color(accent_light()).strong().size(13.0));
+                                    .color(accent_light()).strong().size(12.5));
                                 ui.label(egui::RichText::new(manual_text(body, rs_mode))
-                                    .color(STAR).size(12.0));
-                                ui.add_space(10.0);
+                                    .color(STAR).size(11.5));
+                                ui.add_space(7.0);
                             }
                         });
                     });
@@ -3167,6 +3290,12 @@ pub fn create(
                                 {
                                     match load_reference(&path) {
                                         Ok(info) => {
+                                            diag::log_line(format!(
+                                                "reference loaded: '{}' ({:.1} LUFS, {:.1} dBTP, {} Hz, {:.1} s)",
+                                                info.name, info.integrated_lufs,
+                                                info.true_peak_db, info.sample_rate,
+                                                info.samples.len() as f32
+                                                    / info.sample_rate.max(1.0)));
                                             if let Ok(mut s) = shared2.lock() {
                                                 s.status = format!(
                                                     "Reference loaded: {} ({:.1} LUFS). Play your song through, then flip {} on.",
@@ -3175,6 +3304,11 @@ pub fn create(
                                             }
                                         }
                                         Err(e) => {
+                                            diag::error(format!(
+                                                "reference load failed ('{}'): {e}",
+                                                path.file_name().map(|n|
+                                                    n.to_string_lossy().to_string())
+                                                    .unwrap_or_default()));
                                             if let Ok(mut s) = shared2.lock() {
                                                 s.status = format!("Reference load failed: {e}");
                                             }
@@ -3238,6 +3372,8 @@ pub fn create(
                             setter.set_parameter(&params.auto_on, on);
                             setter.end_set_parameter(&params.auto_on);
                             if !on {
+                                diag::log_line(format!(
+                                    "{} switched off by user", auto_name()));
                                 if let Ok(mut s) = shared.lock() {
                                     s.status = format!("{} off — manual control. Settings stay where they are.", auto_name());
                                 }
@@ -3264,6 +3400,8 @@ pub fn create(
                             .on_hover_text(format!("EQ only: learns the reference curve match live, overriding manual node gains (Undo restores them), then locks. The {} switch learns EQ + multiband + glue together.", auto_name()))
                             .clicked() {
                             if reference.is_none() && !learning {
+                                diag::log_line(
+                                    "Auto match pressed with no reference loaded".into());
                                 // Nothing to match against: explain,
                                 // don't start a learn that can never
                                 // settle (and never crash the host).
@@ -3286,6 +3424,9 @@ pub fn create(
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
+                            diag::log_line(format!(
+                                "Auto match {}", if learning { "stopped by user" }
+                                else { "learning started" }));
                             let learn_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let on = !learning;
@@ -3306,6 +3447,7 @@ pub fn create(
                             && engaged_button(ui, "Remove reference", false).clicked() {
                             // Clear reference analysis/curve/A-B;
                             // settings (incl. auto EQ) stay.
+                            diag::log_line("reference removed".into());
                             if let Ok(mut sh) = shared.lock() {
                                 sh.reference = None;
                                 sh.status = "Reference removed. Settings stay.".into();
@@ -3547,6 +3689,9 @@ pub fn create(
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
+                            diag::log_line(format!(
+                                "Multiband auto suggest {}", if learning { "stopped by user" }
+                                else { "learning started" }));
                             let learn_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let on = !learning;
@@ -3630,6 +3775,9 @@ pub fn create(
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
+                            diag::log_line(format!(
+                                "Glue auto suggest {}", if learning { "stopped by user" }
+                                else { "learning started" }));
                             let learn_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let on = !learning;
@@ -3793,6 +3941,9 @@ pub fn create(
                             ui.horizontal(|ui| {
                                 if engaged_button(ui, "Update now", true)
                                     .clicked() && !update_busy {
+                                    diag::log_line(format!(
+                                        "update install started (v{} -> v{})",
+                                        VERSION, info.version));
                                     if let Ok(mut sh) = shared.lock() {
                                         sh.update_busy = true;
                                         sh.update_status =
@@ -3803,6 +3954,10 @@ pub fn create(
                                     std::thread::spawn(move || {
                                         match updater::install_update(&info2) {
                                             Ok(()) => {
+                                                diag::log_line(format!(
+                                                    "update downloaded and verified (v{}); closing to install",
+                                                    info2.version));
+                                                diag::flush_force();
                                                 if let Ok(mut sh) = shared2.lock() {
                                                     sh.update_status =
                                                         "Installing update \u{2014} the app will close and reopen.".into();
@@ -3815,6 +3970,8 @@ pub fn create(
                                                 std::process::exit(0);
                                             }
                                             Err(e) => {
+                                                diag::error(format!(
+                                                    "update install failed: {e}"));
                                                 if let Ok(mut sh) = shared2.lock() {
                                                     sh.update_busy = false;
                                                     sh.update_status = format!(
@@ -3826,6 +3983,9 @@ pub fn create(
                                 }
                                 if engaged_button(ui, "Dismiss", false)
                                     .clicked() && !update_busy {
+                                    diag::log_line(format!(
+                                        "update offer dismissed (v{})",
+                                        info.version));
                                     if let Ok(mut sh) = shared.lock() {
                                         sh.update_available = None;
                                         sh.update_status =
@@ -3835,8 +3995,12 @@ pub fn create(
                                 if engaged_button(ui, "Manual", false)
                                     .clicked() {
                                     let msg = match updater::open_release_page(&info) {
-                                        Ok(()) => "Opened the release page \u{2014} download the installer there, close this app and your DAW, then run it.".to_string(),
-                                        Err(e) => e,
+                                        Ok(()) => { diag::log_line(
+                                                "manual update: release page opened".into());
+                                            "Opened the release page \u{2014} download the installer there, close this app and your DAW, then run it.".to_string() }
+                                        Err(e) => { diag::error(format!(
+                                                "manual update: opening release page failed: {e}"));
+                                            e }
                                     };
                                     if let Ok(mut sh) = shared.lock() {
                                         sh.update_status = msg;
@@ -3849,6 +4013,8 @@ pub fn create(
                                     flash_active(ctx, "mr_check_flash", 2.0)).clicked()
                                 && !update_busy {
                                 mark_flash(ctx, "mr_check_flash");
+                                diag::log_line(
+                                    "update check (manual): started".into());
                                 if let Ok(mut sh) = shared.lock() {
                                     sh.update_busy = true;
                                     sh.update_status =
@@ -3858,13 +4024,23 @@ pub fn create(
                                 std::thread::spawn(move || {
                                     let (available, msg) =
                                         match updater::check_for_update(VERSION) {
-                                            Ok(outcome) => (
+                                            Ok(outcome) => {
+                                                diag::log_line(format!(
+                                                    "update check (manual): {} (latest v{})",
+                                                    if outcome.available() {
+                                                        "update available"
+                                                    } else { "up to date" },
+                                                    outcome.info.version));
+                                                (
                                                 if outcome.available() {
                                                     Some(outcome.info.clone())
                                                 } else { None },
-                                                outcome.message),
-                                            Err(e) => (None, format!(
-                                                "Update check failed: {e}")),
+                                                outcome.message) }
+                                            Err(e) => {
+                                                diag::error(format!(
+                                                    "update check (manual) failed: {e}"));
+                                                (None, format!(
+                                                "Update check failed: {e}")) }
                                         };
                                     if let Ok(mut sh) = shared2.lock() {
                                         sh.update_busy = false;
@@ -3877,6 +4053,8 @@ pub fn create(
                                     flash_active(ctx, "mr_reinstall_flash", 3.0)).clicked()
                                 && !update_busy {
                                 mark_flash(ctx, "mr_reinstall_flash");
+                                diag::log_line(
+                                    "reinstall / patch: started".into());
                                 if let Ok(mut sh) = shared.lock() {
                                     sh.update_busy = true;
                                     sh.update_status =
@@ -3894,6 +4072,9 @@ pub fn create(
                                     match updater::fetch_latest() {
                                         Ok(info) if updater::is_newer(
                                                 VERSION, &info.version) => {
+                                            diag::log_line(format!(
+                                                "reinstall / patch: latest v{} is older than v{VERSION}, not downgrading",
+                                                info.version));
                                             if let Ok(mut sh) = shared2.lock() {
                                                 sh.update_busy = false;
                                                 sh.update_status =
@@ -3903,6 +4084,10 @@ pub fn create(
                                         Ok(info) => {
                                             match updater::install_update(&info) {
                                                 Ok(()) => {
+                                                    diag::log_line(format!(
+                                                        "reinstall downloaded and verified (v{}); closing to install",
+                                                        info.version));
+                                                    diag::flush_force();
                                                     if let Ok(mut sh) = shared2.lock() {
                                                         sh.update_status =
                                                             "Installing update \u{2014} the app will close and reopen.".into();
@@ -3912,6 +4097,8 @@ pub fn create(
                                                     std::process::exit(0);
                                                 }
                                                 Err(e) => {
+                                                    diag::error(format!(
+                                                        "reinstall install failed: {e}"));
                                                     if let Ok(mut sh) = shared2.lock() {
                                                         sh.update_busy = false;
                                                         sh.update_status = format!(
@@ -3922,6 +4109,8 @@ pub fn create(
                                             }
                                         }
                                         Err(e) => {
+                                            diag::error(format!(
+                                                "reinstall failed: {e}"));
                                             if let Ok(mut sh) = shared2.lock() {
                                                 sh.update_busy = false;
                                                 sh.update_status = format!(
@@ -3969,8 +4158,12 @@ pub fn create(
                             let path = updater::downloads_dir()
                                 .join("mastering-reality-report.txt");
                             let msg = match std::fs::write(&path, txt) {
-                                Ok(()) => "Saved mastering-reality-report.txt to Downloads.".to_string(),
-                                Err(e) => format!("Report failed: {e}"),
+                                Ok(()) => { diag::log_line(
+                                        "master report saved to Downloads".into());
+                                    "Saved mastering-reality-report.txt to Downloads.".to_string() }
+                                Err(e) => { diag::error(format!(
+                                        "master report failed: {e}"));
+                                    format!("Report failed: {e}") }
                             };
                             if let Ok(mut sh) = shared.lock() { sh.status = msg; }
                         }
@@ -4040,7 +4233,9 @@ pub fn create(
                                     .map_err(|e| e.to_string())?;
                                 Ok(format!("Album: saved track {} ({:.1} LUFS).",
                                            lines.len(), integrated))
-                            })().unwrap_or_else(|e| format!("Album save failed: {e}"));
+                            })().unwrap_or_else(|e| {
+                                diag::error(format!("album save failed: {e}"));
+                                format!("Album save failed: {e}") });
                             if let Ok(mut sh) = shared.lock() { sh.status = msg; }
                         }
                         if engaged_button(ui, "Album check", false).clicked() {
@@ -4420,6 +4615,35 @@ mod title_font_tests {
         run(&ctx, &mut text,
             vec![egui::Event::Text("brighter".to_owned())]);
         assert_eq!(text, "Could sound brighter");
+    }
+
+    /// Diagnostics logging: toggle (default on) + Copy log in
+    /// the Manual panel for standalone and VST3, rotating file
+    /// next to the user presets, and the audio thread only ever
+    /// pushes fixed-size ring events (no IO/locking/allocation).
+    #[test]
+    fn diagnostics_logging_toggle_copy_and_audio_ring() {
+        let src = include_str!("editor.rs").split("#[cfg(test)]")
+            .next().unwrap();
+        for needle in ["Diagnostics logging: ON", "\"Copy log\"",
+                       "diag::set_enabled", "diag::copy_text",
+                       "diag::flush()"] {
+            assert!(src.contains(needle), "editor missing {needle}");
+        }
+        let lib = include_str!("lib.rs");
+        // process() may only ring-push; file/queue logging there
+        // would put IO or locking on the audio thread.
+        let process = lib.split("fn process(").nth(1).unwrap()
+            .split("impl ClapPlugin").next().unwrap();
+        assert!(process.contains("diag::audio_event"));
+        for banned in ["diag::log_line", "diag::error", "diag::flush",
+                       "std::fs"] {
+            assert!(!process.contains(banned),
+                    "audio thread must not call {banned}");
+        }
+        let diag = include_str!("diag.rs");
+        assert!(diag.contains("MAX_LOG_BYTES: u64 = 1024 * 1024"));
+        assert!(crate::diag::parse_pref(None), "logging defaults on");
     }
 
     /// Regression (Shawn screenshot): persisted advisor model
