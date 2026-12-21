@@ -110,7 +110,15 @@ the VST3, since one installer carries both. Close your DAW first if
 the plugin is loaded.
 
 Current release is **v0.2.3**, which added that standalone
-auto-update. Older releases and patch notes are on the
+auto-update.
+
+Patch (2026-12-21): icon corners fixed — the icon's rounded
+corners are transparent now instead of flat grey squares on the
+standalone exe, VST3, installer, and shortcuts, which point at a
+new MasteringReality-icon-v5.ico so Windows drops the cached
+icon. Same v0.2.3, installer rebuilt in place.
+
+Older releases and patch notes are on the
 [Releases page](https://github.com/shawnrodis/MasteringReality/releases).
 
 If something misbehaves, open the **Manual** panel and press
