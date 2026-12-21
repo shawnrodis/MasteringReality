@@ -6,6 +6,8 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=assets/app.rc");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_resource::compile("assets/app.rc", embed_resource::NONE);
+        // compile_for_everything: plain compile() only links binaries,
+        // so the VST3 cdylib would ship without the icon.
+        embed_resource::compile_for_everything("assets/app.rc", embed_resource::NONE);
     }
 }

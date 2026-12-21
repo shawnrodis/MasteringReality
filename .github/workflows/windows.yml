@@ -30,6 +30,18 @@ jobs:
           $needle = [Text.Encoding]::Latin1.GetString($ico, $best[1]+100, 64)
           if (-not [Text.Encoding]::Latin1.GetString($bytes).Contains($needle)) { throw "Current icon image bytes not found in standalone exe" }
           Write-Host "Current icon image verified inside standalone exe"
+      - name: Verify icon resource embedded in VST3 dll
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target/release/mastering_reality.dll")
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          if (-not $text.Contains(".rsrc")) { throw "No .rsrc section in VST3 dll - icon not embedded" }
+          $ico = [IO.File]::ReadAllBytes("assets/icon.ico")
+          $count = [BitConverter]::ToUInt16($ico, 4); $best = $null
+          for ($i=0; $i -lt $count; $i++) { $off = 6 + 16*$i; $size=[BitConverter]::ToUInt32($ico,$off+8); $pos=[BitConverter]::ToUInt32($ico,$off+12); if (-not $best -or $size -gt $best[0]) { $best = @($size,$pos) } }
+          $needle = [Text.Encoding]::Latin1.GetString($ico, $best[1]+100, 64)
+          if (-not [Text.Encoding]::Latin1.GetString($bytes).Contains($needle)) { throw "Current icon image bytes not found in VST3 dll" }
+          Write-Host "Current icon image verified inside VST3 dll"
       - name: Stage VST3 bundle
         shell: pwsh
         run: |
