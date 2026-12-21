@@ -1,4 +1,4 @@
-<img src="assets/icon.png" width="96" alt="Mastering Reality icon">
+<img src="assets/icon-readme.png" width="96" alt="Mastering Reality icon">
 
 # Mastering Reality
 
