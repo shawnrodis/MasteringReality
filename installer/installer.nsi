@@ -14,6 +14,7 @@ InstallDir "$PROGRAMFILES64\Mastering Reality"
 InstallDirRegKey HKLM "Software\MasteringReality" "InstallDir"
 
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 !define MUI_ABORTWARNING
 !define MUI_ICON "..\assets\icon.ico"
 !define MUI_UNICON "..\assets\icon.ico"
@@ -81,8 +82,63 @@ Section "Mastering Reality (standalone + VST3)"
 
   ; Bust Windows icon cache: new icon filename above + shell refresh
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
-  SetOutPath "$VST3Dir\MasteringReality.vst3\Contents\x86_64-win"
+  ; VST3 swap: never replace the file while a DAW has it
+  ; loaded. Stage the new VST3 under the install dir, then
+  ; rename it into place only if the old file renames away
+  ; (a loaded DLL refuses). If it is locked, the standalone
+  ; above has already updated; the staged swap is recorded
+  ; in the registry, logged, and an elevated waiter completes
+  ; it automatically once the DAW closes. The standalone
+  ; also re-checks every minute as a backstop.
+  CreateDirectory "$INSTDIR\pending-vst3"
+  SetOutPath "$INSTDIR\pending-vst3"
   File "..\bundle\MasteringReality.vst3\Contents\x86_64-win\MasteringReality.vst3"
+  CreateDirectory "$VST3Dir\MasteringReality.vst3\Contents\x86_64-win"
+  StrCpy $0 "$VST3Dir\MasteringReality.vst3\Contents\x86_64-win\MasteringReality.vst3"
+  ClearErrors
+  ${If} ${FileExists} "$0"
+    Rename "$0" "$0.old"
+    IfErrors vst3_pending
+  ${EndIf}
+  ClearErrors
+  Rename "$INSTDIR\pending-vst3\MasteringReality.vst3" "$0"
+  IfErrors vst3_pending
+  Delete "$0.old"
+  DeleteRegValue HKLM "Software\MasteringReality" "PendingVST3"
+  Goto vst3_done
+  vst3_pending:
+  ; Restore the old file if it was renamed but the new one
+  ; could not move in (e.g. cross-volume custom VST3 dir);
+  ; the waiter copies instead of renaming.
+  ${IfNot} ${FileExists} "$0"
+    ${If} ${FileExists} "$0.old"
+      Rename "$0.old" "$0"
+    ${EndIf}
+  ${EndIf}
+  WriteRegStr HKLM "Software\MasteringReality" "PendingVST3" "$0"
+  FileOpen $1 "$INSTDIR\pending-vst3\pending-vst3.log" a
+  FileWrite $1 "Pending VST3 swap staged: DAW has the plugin loaded or the target was locked. It completes automatically when the DAW closes.$\r$\n"
+  FileClose $1
+  ; Elevated waiter: polls the lock every 30 s for up to
+  ; 7 days, copies the staged VST3 in, clears the record.
+  FileOpen $1 "$INSTDIR\pending-vst3\pending-vst3-swap.ps1" w
+  FileWrite $1 "$$ErrorActionPreference = 'Stop'$\r$\n"
+  FileWrite $1 "$$pending = '$INSTDIR\pending-vst3\MasteringReality.vst3'$\r$\n"
+  FileWrite $1 "$$target = '$0'$\r$\n"
+  FileWrite $1 "$$log = '$INSTDIR\pending-vst3\pending-vst3.log'$\r$\n"
+  FileWrite $1 "function Write-Log($$msg) { try { Add-Content -LiteralPath $$log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $$msg) -Encoding ASCII } catch { } }$\r$\n"
+  FileWrite $1 "$$deadline = (Get-Date).AddDays(7)$\r$\n"
+  FileWrite $1 "while ((Get-Date) -lt $$deadline) {$\r$\n"
+  FileWrite $1 "  if (-not (Test-Path -LiteralPath $$pending)) { exit 0 }$\r$\n"
+  FileWrite $1 "  $$locked = $$false$\r$\n"
+  FileWrite $1 "  if (Test-Path -LiteralPath $$target) { try { $$stream = [IO.File]::Open($$target, 'Open', 'ReadWrite', 'None'); $$stream.Close() } catch { $$locked = $$true } }$\r$\n"
+  FileWrite $1 "  if (-not $$locked) { try { $$dir = Split-Path -Parent $$target; New-Item -ItemType Directory -Force -Path $$dir | Out-Null; Copy-Item -LiteralPath $$pending -Destination $$target -Force; Remove-Item -LiteralPath $$pending -Force; Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue; Write-Log 'Pending VST3 swap completed.'; exit 0 } catch { Write-Log ('Pending VST3 swap attempt failed: ' + $$_.Exception.Message) } }$\r$\n"
+  FileWrite $1 "  Start-Sleep -Seconds 30$\r$\n"
+  FileWrite $1 "}$\r$\n"
+  FileWrite $1 "Write-Log 'Pending VST3 swap waiter timed out; the standalone will retry.'$\r$\n"
+  FileClose $1
+  Exec 'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\pending-vst3\pending-vst3-swap.ps1"'
+  vst3_done:
 SectionEnd
 
 Section "Uninstall"
@@ -93,6 +149,10 @@ Section "Uninstall"
   Delete "$INSTDIR\MasteringReality-icon-v4.ico"
   Delete "$INSTDIR\MasteringReality-icon-v5.ico"
   Delete "$INSTDIR\MasteringReality-icon-v6.ico"
+  Delete "$INSTDIR\pending-vst3\MasteringReality.vst3"
+  Delete "$INSTDIR\pending-vst3\pending-vst3-swap.ps1"
+  Delete "$INSTDIR\pending-vst3\pending-vst3.log"
+  RMDir "$INSTDIR\pending-vst3"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Mastering Reality\Mastering Reality.lnk"

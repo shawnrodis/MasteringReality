@@ -29,6 +29,16 @@
 //! presets and settings files are never touched by the
 //! installer; a loaded reference track is not restored).
 //!
+//! The VST3 file is never swapped while a DAW has it loaded:
+//! the installer stages the new VST3 and renames it into
+//! place only if the old file is unlocked; otherwise an
+//! elevated waiter (started by the installer) completes the
+//! swap automatically once the DAW closes, and the
+//! standalone re-checks every minute as a backstop (e.g.
+//! after a reboot). The standalone itself updates first,
+//! the pending VST3 swap is logged, and no button press is
+//! needed either way.
+//!
 //! The VST3 never self-swaps: every entry point here refuses to run
 //! unless MASTERING_REALITY_STANDALONE=1, which only the standalone
 //! binary sets (src/main.rs). A DAW hosting the plugin therefore
@@ -1219,6 +1229,177 @@ pub fn first_launch_guard(current: &str) -> bool {
     }
 }
 
+
+// ---- Pending VST3 swap (DAW has the plugin loaded) ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingSwapAction {
+    /// Nothing staged.
+    None,
+    /// Staged but the DAW still has the VST3 loaded: wait.
+    WaitForDawClose,
+    /// Staged and the target file is unlocked: swap now.
+    SwapNow,
+}
+
+pub fn pending_swap_action(pending_exists: bool,
+                           target_locked: bool)
+    -> PendingSwapAction {
+    if !pending_exists {
+        PendingSwapAction::None
+    } else if target_locked {
+        PendingSwapAction::WaitForDawClose
+    } else {
+        PendingSwapAction::SwapNow
+    }
+}
+
+/// A loaded VST3 DLL is locked against writing on Windows;
+/// opening it for write (without truncating) is the probe.
+pub fn file_locked(path: &Path) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    std::fs::OpenOptions::new().write(true).open(path).is_err()
+}
+
+fn registry_value(name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("reg")
+            .args(["query", r"HKLM\Software\MasteringReality",
+                   "/v", name])
+            .output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        return parse_reg_value(&text, name);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        None
+    }
+}
+
+/// (pending file, target file) when the installer staged a
+/// VST3 swap because the DAW had the plugin loaded.
+pub fn pending_vst3_swap() -> Option<(PathBuf, PathBuf)> {
+    let target = PathBuf::from(registry_value("PendingVST3")?);
+    let install_dir = registry_install_dir()?;
+    let pending = install_dir
+        .join("pending-vst3").join("MasteringReality.vst3");
+    if pending.is_file() {
+        Some((pending, target))
+    } else {
+        None
+    }
+}
+
+/// The elevated swap script, shared shape with the one the
+/// installer writes: wait for the target to unlock, copy the
+/// staged VST3 over it, clear the pending record, log it.
+pub fn pending_swap_script(pending: &Path, target: &Path,
+                           log: &Path) -> String {
+    const TEMPLATE: &str = r#"$ErrorActionPreference = 'Stop'
+$pending = __PENDING__
+$target = __TARGET__
+$log = __LOG__
+function Write-Log($msg) {
+  try { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding ASCII } catch { }
+}
+$deadline = (Get-Date).AddDays(7)
+while ((Get-Date) -lt $deadline) {
+  if (-not (Test-Path -LiteralPath $pending)) { exit 0 }
+  $locked = $false
+  if (Test-Path -LiteralPath $target) {
+    try {
+      $stream = [IO.File]::Open($target, 'Open', 'ReadWrite', 'None')
+      $stream.Close()
+    } catch { $locked = $true }
+  }
+  if (-not $locked) {
+    try {
+      $dir = Split-Path -Parent $target
+      New-Item -ItemType Directory -Force -Path $dir | Out-Null
+      Copy-Item -LiteralPath $pending -Destination $target -Force
+      Remove-Item -LiteralPath $pending -Force
+      Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue
+      Write-Log 'Pending VST3 swap completed.'
+      exit 0
+    } catch {
+      Write-Log ('Pending VST3 swap attempt failed: ' + $_.Exception.Message)
+    }
+  }
+  Start-Sleep -Seconds 30
+}
+Write-Log 'Pending VST3 swap waiter timed out; the standalone will retry.'
+"#;
+    TEMPLATE
+        .replace("__PENDING__", &ps_quote(&pending.to_string_lossy()))
+        .replace("__TARGET__", &ps_quote(&target.to_string_lossy()))
+        .replace("__LOG__", &ps_quote(&log.to_string_lossy()))
+}
+
+/// Backstop check from the standalone (opening + every
+/// minute while open): if a VST3 swap is pending and the
+/// DAW has closed, launch the elevated swap. Returns a
+/// short status for the diagnostics line when pending.
+pub fn complete_pending_vst3_swap() -> Option<String> {
+    if !is_standalone() {
+        return None;
+    }
+    let (pending, target) = pending_vst3_swap()?;
+    match pending_swap_action(true, file_locked(&target)) {
+        PendingSwapAction::WaitForDawClose => {
+            crate::diag::log_line(
+                "pending VST3 swap: DAW still has the plugin loaded; waiting for it to close".into());
+            Some("VST3 update pending (close your DAW)".into())
+        }
+        PendingSwapAction::SwapNow => {
+            let log = pending.parent()
+                .map(|d| d.join("pending-vst3.log"))
+                .unwrap_or_else(|| PathBuf::from("pending-vst3.log"));
+            let script = pending_swap_script(&pending, &target, &log);
+            let script_path = std::env::temp_dir()
+                .join("MasteringReality-pending-vst3-swap.ps1");
+            let launched = std::fs::write(&script_path, script)
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    #[cfg(windows)]
+                    {
+                        std::process::Command::new("powershell")
+                            .args(["-NoProfile", "-ExecutionPolicy",
+                                   "Bypass", "-WindowStyle", "Hidden",
+                                   "-Command",
+                                   &format!(
+                                       "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
+                                       script_path.to_string_lossy()
+                                           .replace('\'', "''"))])
+                            .spawn()
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        Err("pending VST3 swap is Windows-only".into())
+                    }
+                });
+            match launched {
+                Ok(()) => {
+                    crate::diag::log_line(
+                        "pending VST3 swap: DAW closed, completing the swap now".into());
+                    Some("completing pending VST3 update".into())
+                }
+                Err(e) => {
+                    crate::diag::error(format!(
+                        "pending VST3 swap launch failed: {e}"));
+                    Some("VST3 update pending".into())
+                }
+            }
+        }
+        PendingSwapAction::None => None,
+    }
+}
+
 /// Back-compat name: download, verify, and hand off to the
 /// silent/elevated helper (caller exits after Ok).
 pub fn download_and_launch(info: &ReleaseInfo) -> Result<(), String> {
@@ -1853,6 +2034,36 @@ mod updater_tests {
         assert!(covers_screen((0, 0, 2560, 1440), (2560, 1440)));
         assert!(covers_screen((-8, -8, 2568, 1448), (2560, 1440)));
         assert!(!covers_screen((100, 100, 2000, 1200), (2560, 1440)));
+    }
+
+    #[test]
+    fn pending_vst3_swap_waits_for_daw_close() {
+        assert_eq!(pending_swap_action(false, false),
+                   PendingSwapAction::None);
+        assert_eq!(pending_swap_action(false, true),
+                   PendingSwapAction::None);
+        assert_eq!(pending_swap_action(true, true),
+                   PendingSwapAction::WaitForDawClose);
+        assert_eq!(pending_swap_action(true, false),
+                   PendingSwapAction::SwapNow);
+        // Lock probe: missing file is not locked; a plain
+        // writable file is not locked.
+        let dir = temp_state_dir();
+        let f = dir.join("MasteringReality.vst3");
+        assert!(!file_locked(&f));
+        std::fs::write(&f, b"MZ").unwrap();
+        assert!(!file_locked(&f));
+        // Swap script waits, copies, clears, logs.
+        let script = pending_swap_script(
+            Path::new(r"C:\Program Files\Mastering Reality\pending-vst3\MasteringReality.vst3"),
+            Path::new(r"C:\Program Files\Common Files\VST3\MasteringReality.vst3\Contents\x86_64-win\MasteringReality.vst3"),
+            Path::new(r"C:\Program Files\Mastering Reality\pending-vst3\pending-vst3.log"));
+        assert!(script.contains("Start-Sleep -Seconds 30"));
+        assert!(script.contains("Copy-Item -LiteralPath $pending"));
+        assert!(script.contains("PendingVST3"));
+        assert!(script.contains("Pending VST3 swap completed."));
+        assert!(!script.contains("__PENDING__"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

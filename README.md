@@ -124,7 +124,7 @@ updates**, **Update now** (installs a staged update immediately),
 **Dismiss**, **Manual**, and **Reinstall / patch**. The VST3 never
 checks and never updates itself, but updating through the
 standalone also updates the VST3, since one installer carries
-both. Close your DAW first if the plugin is loaded.
+both. If your DAW has the plugin loaded during an update, the standalone updates first and the VST3 file is never swapped under the DAW: it is staged, logged, and swapped in automatically once the DAW closes, no button press.
 
 Current release is **v0.2.4**, which made that standalone update
 fully automatic (opening + periodic, staged while audio plays).
