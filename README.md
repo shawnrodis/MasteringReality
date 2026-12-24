@@ -108,9 +108,18 @@ default, no button press: it checks on every opening and every
 6 hours while it stays open, including same-version patches, then
 downloads, verifies, installs, and reopens itself with your knob
 settings restored. If audio is playing when an update is found, it
-is staged instead and installs once the audio has been quiet for a
-minute, or on the next opening — it never cuts a session off
-mid-playback. The manual buttons are still there: **Check for
+is staged instead and installs at the next idle moment — audio
+quiet for a minute, nothing fullscreen, outside the Tue-Sat
+12:30-21:00 ET shift, and past a one-hour staged-rollout wait on
+this machine (a server machine installs first) — or on the next
+opening; it never cuts a session off mid-playback. A verified
+rollback copy of the current version is kept before installing:
+if a new version crashes on its first launch, the next launch
+rolls back automatically and logs it, and a failed download or
+verification simply leaves the current version running. The App
+section always shows a status line with the version, last check
+time, and result, and after an update a dismissible note offers
+the changelog. The manual buttons are still there: **Check for
 updates**, **Update now** (installs a staged update immediately),
 **Dismiss**, **Manual**, and **Reinstall / patch**. The VST3 never
 checks and never updates itself, but updating through the

@@ -84,6 +84,12 @@ fn main() {
         args.push("--period-size".into());
         args.push("2048".into());
     }
+    // Crash-on-first-launch rollback: if the last update
+    // never reached the editor, roll back before starting
+    // audio/editor again and exit for the install helper.
+    if mastering_reality::first_launch_guard() {
+        return;
+    }
     #[cfg(windows)]
     set_window_icon();
     nih_export_standalone_with_args::<MasteringReality, _>(args);

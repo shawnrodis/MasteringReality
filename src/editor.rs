@@ -1081,7 +1081,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
     ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The Interstellar Auto switch (Reference Match) learns all of it; the individual Auto suggest buttons learn just their section. Everything auto learns during playthrough and locks when settled — no one-shot guesses, no continuous riding. Touching multiband/glue knobs during Interstellar Auto learning switches it off for manual control."),
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
-    ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Updates are automatic by default, no button press: the standalone checks on every opening and every 6 hours while it stays open, including same-version patches, then downloads, verifies, installs silently (one Windows permission prompt), and reopens itself with your knob settings restored. If audio is playing when an update is found, it is staged instead and installs once the audio has been quiet for a minute, or on the next opening — it never cuts a session off mid-playback. The manual buttons stay: Check for updates checks now, Update now installs a staged update immediately, Dismiss hides the offer (the automatic install still happens when quiet or on next opening), Manual opens the release page, and Reinstall / patch forces the latest build (never downgrades). Updates live in the standalone only — the VST3 never updates itself, but updating through the standalone also updates the VST3, so close your DAW first if the plugin is loaded. To update at all, open the standalone app."),
+    ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Updates are automatic by default, no button press: the standalone checks on every opening and every 6 hours while it stays open, including same-version patches, then downloads, verifies, installs silently (one Windows permission prompt), and reopens itself with your knob settings restored. If audio is playing when an update is found, it is staged instead and installs at the next idle moment — audio quiet for a minute, nothing fullscreen, outside your Tue-Sat 12:30-21:00 ET shift, and past a one-hour staged-rollout wait on this machine (a server machine installs first) — or on the next opening; it never cuts a session off mid-playback. A verified rollback copy of the current version is kept before installing: if a new version crashes on its first launch, the next launch rolls back automatically and logs it, and a failed download or verification simply leaves the current version running. The App section always shows a status line with the version, last check time, and result, and after an update a dismissible note offers the changelog. The manual buttons stay: Check for updates checks now, Update now installs a staged update immediately, Dismiss hides the offer (the automatic install still happens when quiet or on next opening), Manual opens the release page, and Reinstall / patch forces the latest build (never downgrades). Updates live in the standalone only — the VST3 never updates itself, but updating through the standalone also updates the VST3, so close your DAW first if the plugin is loaded. To update at all, open the standalone app."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (127.0.0.1:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick from your installed models in the Model picker (remembered between sessions; a saved model that isn't installed is switched to one that is), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it proposes a settings list under its answer — nothing changes until you press Apply advisor suggestions (guardrail-clamped, Undo snapshot taken first); answers take as long as your local model takes. Typing: click the question box first. Spaces are rescued even when the DAW grabs the spacebar for transport; if other keystrokes still go missing, enable the DAW's send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper keyboard-focus option). Same applies to the preset-name and node value fields."),
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
@@ -1366,6 +1366,32 @@ fn set_update_state(shared: &Arc<Mutex<Shared>>, busy: bool,
     }
 }
 
+/// Diagnostics status line: version + last check + result,
+/// shown in the App section and mirrored into the status
+/// text so it is visible without opening the Manual.
+fn record_check(shared: &Arc<Mutex<Shared>>, result: &str) -> String {
+    let when = updater::format_eastern_hm(updater::unix_now());
+    if let Ok(mut s) = shared.lock() {
+        s.update_last_check = when.clone();
+        s.update_last_result = result.to_string();
+    }
+    format!("v{VERSION} \u{b7} checked {when} \u{b7} {result}")
+}
+
+fn defer_reasons(shared: &Arc<Mutex<Shared>>,
+                 info: &updater::ReleaseInfo)
+    -> updater::DeferReasons {
+    let first_seen = updater::rollout_first_seen(info);
+    updater::DeferReasons {
+        audio: audio_is_active(shared),
+        fullscreen: updater::fullscreen_other_app(),
+        shift: updater::in_shift_window(updater::unix_now()),
+        rollout: !updater::rollout_due(
+            first_seen, updater::unix_now(),
+            updater::is_server_host(&updater::hostname())),
+    }
+}
+
 /// Snapshot, install (download+verify, or reuse the staged
 /// copy), then exit so the helper can swap standalone + VST3
 /// and relaunch. Only returns on failure, with the manual
@@ -1393,69 +1419,83 @@ fn install_and_exit(shared: &Arc<Mutex<Shared>>,
             std::process::exit(0);
         }
         Err(e) => {
-            diag::error(format!("update install failed: {e}"));
+            // Failed verify/install: nothing was swapped, the
+            // current version keeps running (the rollback).
+            diag::error(format!(
+                "update install failed: {e}; staying on v{VERSION}"));
+            let line = record_check(shared, "update failed");
             set_update_state(shared, false, Some(info.clone()), format!(
-                "Update failed: {e} Use Manual to download it yourself."));
+                "{line}: {e} Use Manual to download it yourself."));
         }
     }
 }
 
-/// Automatic path, no button press: install now when quiet;
-/// while audio is playing, stage the verified installer and
-/// install once the audio has been quiet for a full minute
-/// (or on the next opening, via the staged record). Update
-/// now stays available to override the wait.
+/// Automatic path, no button press: install now when
+/// nothing defers it; otherwise stage the verified installer
+/// and install at the next idle moment — audio quiet for a
+/// full minute, no fullscreen app, outside the Tue-Sat
+/// 12:30-21:00 ET shift, and past the staged-rollout hour
+/// on non-server machines — or on the next opening. Update
+/// now stays available and bypasses every deferral.
 fn auto_apply_update(shared: &Arc<Mutex<Shared>>,
                      params: &Arc<MasteringParams>,
                      info: updater::ReleaseInfo) {
-    match updater::auto_action(audio_is_active(shared)) {
-        updater::AutoAction::InstallNow => {
-            install_and_exit(shared, params, &info, "automatic");
+    let reasons = defer_reasons(shared, &info);
+    if !reasons.any() {
+        install_and_exit(shared, params, &info, "automatic");
+        return;
+    }
+    set_update_state(shared, true, Some(info.clone()),
+        "Update found \u{2014} downloading and verifying\u{2026}".into());
+    match updater::stage_update(&info) {
+        Ok(_) => {
+            diag::log_line(format!(
+                "update staged (v{}): deferred because {}; installs at the next idle moment or on next opening",
+                info.version, reasons.describe()));
+            let line = record_check(shared, &format!(
+                "v{} staged ({})", info.version, reasons.describe()));
+            set_update_state(shared, false, Some(info.clone()),
+                format!("{line}. It will install automatically at the next idle moment, or on next opening. Update now installs it immediately."));
         }
-        updater::AutoAction::StageUntilQuiet => {
-            set_update_state(shared, true, Some(info.clone()),
-                "Update found \u{2014} downloading and verifying\u{2026}".into());
-            match updater::stage_update(&info) {
-                Ok(_) => {
-                    diag::log_line(format!(
-                        "update staged (v{}): audio active, installs when quiet or on next opening",
-                        info.version));
-                    set_update_state(shared, false, Some(info.clone()),
-                        format!("Update v{} is staged and will install when the audio is quiet, or on next opening. Update now installs it immediately.", info.version));
-                }
-                Err(e) => {
-                    diag::error(format!("update staging failed: {e}"));
-                    set_update_state(shared, false, Some(info.clone()),
-                        format!("Update failed: {e} Use Manual to download it yourself."));
-                    return;
-                }
-            }
-            // Safe-moment wait: poll the meters every 10 s
-            // (negligible load) until a full quiet minute.
-            let mut quiet_since: Option<std::time::Instant> = None;
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(10));
-                if audio_is_active(shared) {
-                    quiet_since = None;
-                    continue;
-                }
-                let since = *quiet_since
-                    .get_or_insert_with(std::time::Instant::now);
-                if since.elapsed() >= updater::STAGED_QUIET {
-                    // Claim the install so a manual Update now
-                    // in the same moment cannot double-start.
-                    let claimed = shared.lock().map(|mut s| {
-                        if s.update_busy { false }
-                        else { s.update_busy = true; true }
-                    }).unwrap_or(false);
-                    if claimed {
-                        install_and_exit(shared, params, &info,
-                                         "staged, audio quiet");
-                    }
-                    return;
-                }
-            }
+        Err(e) => {
+            diag::error(format!(
+                "update staging failed: {e}; staying on v{VERSION}"));
+            let line = record_check(shared, "update failed");
+            set_update_state(shared, false, Some(info.clone()),
+                format!("{line}: {e} Use Manual to download it yourself."));
+            return;
         }
+    }
+    // Idle-moment wait: poll every 10 s (negligible load)
+    // until audio has been quiet a full minute and no other
+    // deferral applies.
+    let mut quiet_since: Option<std::time::Instant> = None;
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        if audio_is_active(shared) {
+            quiet_since = None;
+            continue;
+        }
+        let since = *quiet_since
+            .get_or_insert_with(std::time::Instant::now);
+        if since.elapsed() < updater::STAGED_QUIET {
+            continue;
+        }
+        let reasons = defer_reasons(shared, &info);
+        if reasons.any() {
+            continue;
+        }
+        // Claim the install so a manual Update now in the
+        // same moment cannot double-start.
+        let claimed = shared.lock().map(|mut s| {
+            if s.update_busy { false }
+            else { s.update_busy = true; true }
+        }).unwrap_or(false);
+        if claimed {
+            install_and_exit(shared, params, &info,
+                             "staged, idle moment");
+        }
+        return;
     }
 }
 
@@ -1806,11 +1846,11 @@ pub fn create(
                                     "update check ({when}): up to date (latest v{})",
                                     outcome.info.version));
                                 updater::clear_staged();
-                                if first {
-                                    set_update_state(&shared2, false,
-                                        None,
-                                        failure.unwrap_or(outcome.message));
-                                }
+                                let line = record_check(&shared2,
+                                    "up to date");
+                                set_update_state(&shared2, false,
+                                    None,
+                                    failure.unwrap_or(line));
                             }
                             Err(e) => {
                                 diag::log_line(format!(
@@ -1819,9 +1859,14 @@ pub fn create(
                                 // nagging about; only a leftover
                                 // failure note from a real
                                 // install attempt shows.
+                                let line = record_check(&shared2,
+                                    "check failed (offline?)");
                                 if let Some(note) = failure {
                                     set_update_state(&shared2, false,
                                         None, note);
+                                } else if first {
+                                    set_update_state(&shared2, false,
+                                        None, line);
                                 }
                             }
                         }
@@ -1851,6 +1896,20 @@ pub fn create(
                     let standalone_now = shared.lock()
                         .map(|s| s.standalone).unwrap_or(false);
                     if standalone_now {
+                        // Editor is up: this launch survived,
+                        // so the crash-on-first-launch guard
+                        // stands down.
+                        updater::clear_first_launch_marker();
+                        // Dismissible changelog note, once,
+                        // after an update changed the version.
+                        if let Some(previous) =
+                            updater::take_changelog_note(VERSION) {
+                            diag::log_line(format!(
+                                "updated from v{previous} to v{VERSION}; changelog note shown"));
+                            if let Ok(mut s) = shared.lock() {
+                                s.changelog_note = Some(previous);
+                            }
+                        }
                         if let Some(snap) = take_update_snapshot() {
                             apply_preset(setter, &params, &snap);
                             // apply_preset preserves the session
@@ -1952,12 +2011,15 @@ pub fn create(
                  s.input_band_dynamics,
                  s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone,
                  s.update_available.clone(), s.update_busy,
+                 s.update_last_check.clone(), s.update_last_result.clone(),
+                 s.changelog_note.clone(),
                  s.live_spectrum, s.live_modes, s.recent_lufs, s.input_peak_db, s.input_rms_db, s.correlation,
                  s.live_input_peak_db, s.live_input_rms_db)
             };
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
                  update_status, standalone, update_available, update_busy,
+                 update_last_check, update_last_result, changelog_note,
                  live_spectrum, live_modes, recent_lufs,
                  input_peak_db, _input_rms_db, correlation,
                  live_input_peak_db, live_input_rms_db) = snap;
@@ -4165,8 +4227,56 @@ pub fn create(
                 section_at(ui, rect(lay.right_bottom),
                     "App", |ui| {
                     if standalone {
-                        if !update_status.is_empty() {
-                            ui.label(egui::RichText::new(&update_status).color(steel()).size(11.0));
+                        // Diagnostics status line, always
+                        // visible: version, last check, result.
+                        // A longer update message (staged,
+                        // failed) takes the same single slot.
+                        let diag_line = if update_status.is_empty() {
+                            if update_last_check.is_empty() {
+                                format!("v{VERSION} \u{b7} checking for updates\u{2026}")
+                            } else {
+                                format!("v{VERSION} \u{b7} checked {} \u{b7} {}",
+                                        update_last_check,
+                                        update_last_result)
+                            }
+                        } else {
+                            update_status.clone()
+                        };
+                        ui.label(egui::RichText::new(&diag_line).color(steel()).size(11.0));
+                        // Changelog note after an update,
+                        // dismissible, in the offer-row slot.
+                        if update_available.is_none() {
+                            if let Some(previous) = &changelog_note {
+                                let previous = previous.clone();
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(format!(
+                                        "Updated from v{previous} to v{VERSION}."))
+                                        .color(steel()).size(11.0));
+                                    if engaged_button(ui, "What's new", true)
+                                        .clicked() {
+                                        let msg = match updater::open_changelog(VERSION) {
+                                            Ok(()) => { diag::log_line(
+                                                    "changelog opened".into());
+                                                None }
+                                            Err(e) => Some(e),
+                                        };
+                                        if let Ok(mut sh) = shared.lock() {
+                                            sh.changelog_note = None;
+                                            if let Some(e) = msg {
+                                                sh.update_status = e;
+                                            }
+                                        }
+                                    }
+                                    if engaged_button(ui, "Dismiss", false)
+                                        .clicked() {
+                                        diag::log_line(
+                                            "changelog note dismissed".into());
+                                        if let Ok(mut sh) = shared.lock() {
+                                            sh.changelog_note = None;
+                                        }
+                                    }
+                                });
+                            }
                         }
                         // Update row: automatic update is the
                         // default, so this row only appears
@@ -4233,7 +4343,7 @@ pub fn create(
                                     if let Ok(mut sh) = shared.lock() {
                                         sh.update_available = None;
                                         sh.update_status =
-                                            "Dismissed \u{2014} the update will still install automatically when the audio is quiet or on next opening.".into();
+                                            "Dismissed \u{2014} the update will still install automatically at the next idle moment or on next opening.".into();
                                     }
                                 }
                                 if engaged_button(ui, "Manual", false)
@@ -4284,16 +4394,19 @@ pub fn create(
                                             diag::log_line(format!(
                                                 "update check (manual): up to date (latest v{})",
                                                 outcome.info.version));
+                                            let line = record_check(
+                                                &shared2, "up to date");
                                             set_update_state(&shared2,
-                                                false, None,
-                                                outcome.message);
+                                                false, None, line);
                                         }
                                         Err(e) => {
                                             diag::error(format!(
                                                 "update check (manual) failed: {e}"));
+                                            let line = record_check(
+                                                &shared2, "check failed");
                                             set_update_state(&shared2,
                                                 false, None, format!(
-                                                "Update check failed: {e}"));
+                                                "{line}: {e}"));
                                         }
                                     }
                                 });
@@ -4700,7 +4813,10 @@ mod title_font_tests {
                        "update_check_started",
                        "UPDATE_CHECK_INTERVAL",
                        "auto_apply_update",
-                       "StageUntilQuiet",
+                       "defer_reasons",
+                       "record_check",
+                       "changelog_note",
+                       "clear_first_launch_marker",
                        "write_update_snapshot",
                        "take_update_snapshot"] {
             assert!(src.contains(needle), "editor missing {needle}");

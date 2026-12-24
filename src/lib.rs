@@ -20,6 +20,14 @@ use std::sync::{Arc, Mutex};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Standalone entry guard: if the previous update crashed on
+/// its first launch, launch the rollback install and return
+/// true so the caller exits for the helper. The VST3 never
+/// runs this (standalone env marker is exact).
+pub fn first_launch_guard() -> bool {
+    updater::first_launch_guard(VERSION)
+}
+
 pub struct Shared {
     pub momentary: f32,
     pub short_term: f32,
@@ -50,6 +58,13 @@ pub struct Shared {
     /// An update check/install thread is running; buttons guard
     /// on this so double-clicks cannot start two installs.
     pub update_busy: bool,
+    /// Diagnostics status line: when the last update check
+    /// ran (ET) and what it found.
+    pub update_last_check: String,
+    pub update_last_result: String,
+    /// Dismissible changelog note after an update: the
+    /// previous version, shown once on the next opening.
+    pub changelog_note: Option<String>,
     /// The automatic update thread (opening check, then
     /// periodic while open) starts once per app opening, even
     /// if the editor is recreated within the session.
@@ -87,6 +102,9 @@ impl Default for Shared {
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
             reset_analysis: false, update_status: String::new(),
             update_available: None, update_busy: false,
+            update_last_check: String::new(),
+            update_last_result: String::new(),
+            changelog_note: None,
             update_check_started: false, standalone: false,
             offline: false, input_peak_db: -70.0, live_input_peak_db: -70.0,
             live_input_rms_db: -70.0, correlation: 1.0, input_rms_db: -70.0,

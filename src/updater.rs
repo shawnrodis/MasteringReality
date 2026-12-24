@@ -14,8 +14,16 @@
 //! standalone when an update is found, the verified installer
 //! is staged instead of killing the session mid-playback. It
 //! installs once the audio has been quiet for a full minute,
-//! or on the next opening, whichever comes first. Update now
-//! overrides the wait. Before any install exit the editor
+//! or on the next opening, whichever comes first. The same
+//! deferral applies while another app is fullscreen, during
+//! Shawn's Tue-Sat 12:30-21:00 ET shift, and for the staged
+//! rollout hour on non-server machines (a server installs
+//! first; manual Update now bypasses every deferral). A
+//! verified rollback copy of the current version is kept
+//! before installing: if the new version crashes on its
+//! first launch, the next launch rolls back and logs it. A
+//! failed download/verify installs nothing, so the current
+//! version simply keeps running. Before any install exit the editor
 //! snapshots every parameter; the reopened app restores it
 //! once, so unsaved knob settings survive the restart (user
 //! presets and settings files are never touched by the
@@ -53,6 +61,17 @@ const PENDING_FILE: &str = "pending-fingerprint.txt";
 const FAILURE_FILE: &str = "update-failure.txt";
 const STAGED_FILE: &str = "staged-update.txt";
 const SNAPSHOT_FILE: &str = "update-state-snapshot.json";
+const FIRST_SEEN_FILE: &str = "rollout-first-seen.txt";
+const LAST_SEEN_FILE: &str = "last-seen-version.txt";
+const FIRST_LAUNCH_FILE: &str = "pending-first-launch.txt";
+
+/// Staged rollout: a server machine installs as soon as an
+/// update is found; every other machine waits this long after
+/// first seeing the release, so a bad build is caught on the
+/// server before the main machine takes it. Manual Update now
+/// bypasses the wait.
+pub const ROLLOUT_DELAY: std::time::Duration =
+    std::time::Duration::from_secs(60 * 60);
 
 /// Periodic check cadence while the standalone stays open.
 /// One small GitHub API request per interval from a sleeping
@@ -71,24 +90,6 @@ pub const STAGED_QUIET: std::time::Duration =
 pub fn audio_active(live_input_peak_db: f32, momentary_db: f32) -> bool {
     live_input_peak_db > -60.0 || momentary_db > -60.0
 }
-
-/// What an automatic check does with an available update:
-/// install right away when quiet, stage it while audio is
-/// playing so a session is never cut off mid-playback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AutoAction {
-    InstallNow,
-    StageUntilQuiet,
-}
-
-pub fn auto_action(audio_is_active: bool) -> AutoAction {
-    if audio_is_active {
-        AutoAction::StageUntilQuiet
-    } else {
-        AutoAction::InstallNow
-    }
-}
-
 
 /// Standalone detection is exact: only the value "1" counts, so a
 /// stray MASTERING_REALITY_STANDALONE=0 (or anything else) in a DAW
@@ -207,13 +208,23 @@ pub fn parse_release(json: &serde_json::Value) -> Result<ReleaseInfo, String> {
     })
 }
 
+pub fn fetch_release_tag(version: &str) -> Result<ReleaseInfo, String> {
+    let url = format!(
+        "https://api.github.com/repos/{REPO}/releases/tags/v{version}");
+    fetch_release_url(&url)
+}
+
 pub fn fetch_latest() -> Result<ReleaseInfo, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    fetch_release_url(&url)
+}
+
+fn fetch_release_url(url: &str) -> Result<ReleaseInfo, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(std::time::Duration::from_secs(30))
         .build();
-    let resp = agent.get(&url)
+    let resp = agent.get(url)
         .set("User-Agent", "MasteringReality")
         .set("Accept", "application/vnd.github+json")
         .call()
@@ -734,6 +745,9 @@ fn install_downloaded(info: &ReleaseInfo, installer: &Path)
 /// reused instead of downloading again.
 pub fn install_update(info: &ReleaseInfo) -> Result<(), String> {
     require_standalone()?;
+    // Keep a verified rollback copy of this version and arm
+    // the first-launch guard before anything is swapped.
+    prepare_rollback(env!("CARGO_PKG_VERSION"), info);
     #[cfg(not(windows))]
     {
         return Err(format!(
@@ -761,6 +775,448 @@ pub fn install_staged(info: &ReleaseInfo, installer: &Path)
     install_downloaded(info, installer)
 }
 
+
+// ---- Quiet restart, staged rollout, changelog, rollback ----
+
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Weekday for a day count since the epoch: 0 = Sunday
+/// (1970-01-01 was a Thursday).
+fn weekday_from_days(days: i64) -> i64 {
+    (days + 4).rem_euclid(7)
+}
+
+fn nth_sunday(year: i64, month: i64, n: i64) -> i64 {
+    let first = days_from_civil(year, month, 1);
+    let offset = (7 - weekday_from_days(first)) % 7;
+    1 + offset + (n - 1) * 7
+}
+
+/// US Eastern offset in hours for a Unix timestamp: EDT (-4)
+/// from the second Sunday of March 07:00 UTC to the first
+/// Sunday of November 06:00 UTC, EST (-5) otherwise.
+pub fn eastern_offset_hours(unix: i64) -> i64 {
+    let (year, _, _) = civil_from_days(unix.div_euclid(86_400));
+    let dst_start = days_from_civil(year, 3, nth_sunday(year, 3, 2))
+        * 86_400 + 7 * 3600;
+    let dst_end = days_from_civil(year, 11, nth_sunday(year, 11, 1))
+        * 86_400 + 6 * 3600;
+    if unix >= dst_start && unix < dst_end { -4 } else { -5 }
+}
+
+/// Eastern (weekday 0=Sunday, hour, minute) for a timestamp.
+pub fn eastern_parts(unix: i64) -> (i64, i64, i64) {
+    let local = unix + eastern_offset_hours(unix) * 3600;
+    let days = local.div_euclid(86_400);
+    let tod = local.rem_euclid(86_400);
+    (weekday_from_days(days), tod / 3600, (tod % 3600) / 60)
+}
+
+pub fn format_eastern_hm(unix: i64) -> String {
+    let (_, h, m) = eastern_parts(unix);
+    format!("{h:02}:{m:02} ET")
+}
+
+/// Quiet-restart window: Shawn's TriMedx shift, Tue-Sat
+/// 12:30-21:00 ET. An automatic restart defers to the next
+/// idle moment outside it; manual Update now bypasses.
+pub fn in_shift_window(unix: i64) -> bool {
+    let (weekday, hour, minute) = eastern_parts(unix);
+    // Tue=2 .. Sat=6
+    (2..=6).contains(&weekday)
+        && (hour * 60 + minute) >= 12 * 60 + 30
+        && (hour * 60 + minute) < 21 * 60
+}
+
+/// A foreground window covering the whole screen (a game or
+/// DAW in fullscreen) defers the automatic restart so the
+/// UAC prompt never steals focus mid-session.
+pub fn covers_screen(rect: (i32, i32, i32, i32),
+                     screen: (i32, i32)) -> bool {
+    rect.0 <= 0 && rect.1 <= 0
+        && rect.2 >= screen.0 && rect.3 >= screen.1
+}
+
+#[cfg(windows)]
+pub fn fullscreen_other_app() -> bool {
+    use std::ffi::c_void;
+    type Hwnd = *mut c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+    extern "system" {
+        fn GetForegroundWindow() -> Hwnd;
+        fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+        fn GetSystemMetrics(index: i32) -> i32;
+        fn GetClassNameW(hwnd: Hwnd, name: *mut u16, max: i32) -> i32;
+    }
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == std::process::id() {
+            return false;
+        }
+        // The desktop shell covers the screen by definition;
+        // it is not a fullscreen app.
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(hwnd, class.as_mut_ptr(), 64);
+        if len > 0 {
+            let class = String::from_utf16_lossy(
+                &class[..len as usize]);
+            if matches!(class.as_str(),
+                        "Progman" | "WorkerW" | "Shell_TrayWnd") {
+                return false;
+            }
+        }
+        let mut rect = Rect::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return false;
+        }
+        covers_screen(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (GetSystemMetrics(SM_CXSCREEN),
+             GetSystemMetrics(SM_CYSCREEN)))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn fullscreen_other_app() -> bool {
+    false
+}
+
+/// Why an automatic install is deferred, if it is. Pure so
+/// the decision is unit-tested; the editor supplies the
+/// live readings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeferReasons {
+    pub audio: bool,
+    pub fullscreen: bool,
+    pub shift: bool,
+    pub rollout: bool,
+}
+
+impl DeferReasons {
+    pub fn any(&self) -> bool {
+        self.audio || self.fullscreen || self.shift || self.rollout
+    }
+
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if self.audio { parts.push("audio is playing"); }
+        if self.fullscreen { parts.push("another app is fullscreen"); }
+        if self.shift { parts.push("it is during your shift (Tue-Sat 12:30-21:00 ET)"); }
+        if self.rollout { parts.push("the staged rollout hour has not passed yet"); }
+        parts.join(", ")
+    }
+}
+
+/// Server machines take an update first; the main machine
+/// waits ROLLOUT_DELAY after first seeing it.
+pub fn is_server_host(hostname: &str) -> bool {
+    hostname.to_ascii_uppercase().contains("SERVER")
+}
+
+pub fn hostname() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default()
+}
+
+pub fn rollout_due(first_seen_unix: i64, now_unix: i64,
+                   server: bool) -> bool {
+    server || now_unix - first_seen_unix
+        >= ROLLOUT_DELAY.as_secs() as i64
+}
+
+/// Record (or read back) when this release was first seen on
+/// this machine, for the staged-rollout wait. A different
+/// release resets the clock.
+pub fn rollout_first_seen_in(dir: &Path, info: &ReleaseInfo,
+                             now_unix: i64) -> i64 {
+    if let Some(text) = read_trimmed(&dir.join(FIRST_SEEN_FILE)) {
+        let mut parts = text.split('|');
+        if parts.next() == Some(info.fingerprint().as_str()) {
+            if let Some(seen) = parts.next()
+                .and_then(|s| s.parse::<i64>().ok()) {
+                return seen;
+            }
+        }
+    }
+    let _ = write_state(dir, FIRST_SEEN_FILE,
+                        &format!("{}|{}", info.fingerprint(), now_unix));
+    now_unix
+}
+
+pub fn rollout_first_seen(info: &ReleaseInfo) -> i64 {
+    rollout_first_seen_in(&state_dir(), info, unix_now())
+}
+
+/// Changelog note after an update: Some(previous version)
+/// when the stored last-seen version differs from this one.
+/// A fresh install (nothing stored) gets no note.
+pub fn changelog_due_in(dir: &Path, current: &str)
+    -> Option<String> {
+    let stored = read_trimmed(&dir.join(LAST_SEEN_FILE))?;
+    if stored != current { Some(stored) } else { None }
+}
+
+pub fn record_last_seen_in(dir: &Path, current: &str) {
+    let _ = write_state(dir, LAST_SEEN_FILE, current);
+}
+
+/// Opening the standalone: returns the previous version when
+/// a changelog note is due, and records this version so the
+/// note shows once. Dismissing is the editor's button.
+pub fn take_changelog_note(current: &str) -> Option<String> {
+    let dir = state_dir();
+    let due = changelog_due_in(&dir, current);
+    record_last_seen_in(&dir, current);
+    due
+}
+
+pub fn open_changelog(version: &str) -> Result<(), String> {
+    require_standalone()?;
+    if version_parts(version).is_none() {
+        return Err(format!("not a version: {version}"));
+    }
+    let url = format!(
+        "https://github.com/{REPO}/releases/tag/v{version}");
+    open_url(&url)
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let spawned = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
+    spawned.map(|_| ()).map_err(|e| format!(
+        "could not open the browser ({e}); download it manually: {url}"))
+}
+
+// Rollback: before an update installs, the current version's
+// verified installer is kept in the state dir and a
+// first-launch marker is written. The reopened app clears
+// the marker once its editor is up. If it crashes before
+// that, the next launch rolls back to the kept installer
+// (standalone + VST3 together), logs it, and leaves a note.
+// A failed download/verify never installs anything, so the
+// current version simply keeps running: that is the
+// verify-failure rollback.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstLaunchMarker {
+    pub target_version: String,
+    pub attempts: u32,
+    pub rollback_version: String,
+    pub rollback_fingerprint: String,
+    pub rollback_installer: String,
+    pub rollback_url: String,
+}
+
+pub fn write_first_launch_marker_in(dir: &Path,
+                                    marker: &FirstLaunchMarker)
+    -> Result<(), String> {
+    write_state(dir, FIRST_LAUNCH_FILE, &format!(
+        "{}\n{}\n{}\n{}\n{}\n{}",
+        marker.target_version, marker.attempts,
+        marker.rollback_version, marker.rollback_fingerprint,
+        marker.rollback_installer, marker.rollback_url))
+}
+
+pub fn read_first_launch_marker_in(dir: &Path)
+    -> Option<FirstLaunchMarker> {
+    let text = std::fs::read_to_string(
+        dir.join(FIRST_LAUNCH_FILE)).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() < 6 {
+        return None;
+    }
+    Some(FirstLaunchMarker {
+        target_version: lines[0].trim().to_string(),
+        attempts: lines[1].trim().parse().ok()?,
+        rollback_version: lines[2].trim().to_string(),
+        rollback_fingerprint: lines[3].trim().to_string(),
+        rollback_installer: lines[4].trim().to_string(),
+        rollback_url: lines[5].trim().to_string(),
+    })
+}
+
+pub fn clear_first_launch_marker() {
+    let _ = std::fs::remove_file(state_dir().join(FIRST_LAUNCH_FILE));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardDecision {
+    /// No marker, or the install never landed (this is still
+    /// the old version): clear and carry on.
+    ClearAndContinue,
+    /// First launch of the new version: count the attempt;
+    /// the editor clears the marker once it is up.
+    CountAttempt,
+    /// The new version already had a launch that never
+    /// reached the editor: roll back.
+    Rollback,
+}
+
+pub fn guard_decision(marker: &FirstLaunchMarker,
+                      current: &str) -> GuardDecision {
+    if marker.target_version != current {
+        GuardDecision::ClearAndContinue
+    } else if marker.attempts == 0 {
+        GuardDecision::CountAttempt
+    } else {
+        GuardDecision::Rollback
+    }
+}
+
+/// Download + verify the current version's installer into the
+/// state dir as the rollback copy. Best effort: failure is
+/// logged and the update proceeds without a rollback copy.
+fn prepare_rollback(current: &str, target: &ReleaseInfo) {
+    if target.version == current {
+        return;
+    }
+    let result = (|| -> Result<FirstLaunchMarker, String> {
+        let old = fetch_release_tag(current)?;
+        let downloaded = download_installer(&old)?;
+        let dir = state_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let kept = dir.join(format!(
+            "rollback-{}", old.installer_name));
+        std::fs::copy(&downloaded, &kept)
+            .map_err(|e| e.to_string())?;
+        Ok(FirstLaunchMarker {
+            target_version: target.version.clone(),
+            attempts: 0,
+            rollback_version: old.version.clone(),
+            rollback_fingerprint: old.fingerprint(),
+            rollback_installer: kept.to_string_lossy().to_string(),
+            rollback_url: old.html_url.clone(),
+        })
+    })();
+    match result {
+        Ok(marker) => {
+            match write_first_launch_marker_in(&state_dir(), &marker) {
+                Ok(()) => crate::diag::log_line(format!(
+                    "update: rollback copy of v{current} kept; first-launch guard armed for v{}",
+                    target.version)),
+                Err(e) => crate::diag::error(format!(
+                    "update: first-launch marker failed: {e}")),
+            }
+        }
+        Err(e) => crate::diag::error(format!(
+            "update: rollback copy unavailable ({e}); updating without it")),
+    }
+}
+
+/// Standalone entry guard, run before the editor/audio start.
+/// Returns true when a rollback install was launched and the
+/// caller must exit so the helper can swap and relaunch.
+pub fn first_launch_guard(current: &str) -> bool {
+    if !is_standalone() {
+        return false;
+    }
+    let dir = state_dir();
+    let Some(marker) = read_first_launch_marker_in(&dir) else {
+        return false;
+    };
+    match guard_decision(&marker, current) {
+        GuardDecision::ClearAndContinue => {
+            clear_first_launch_marker();
+            false
+        }
+        GuardDecision::CountAttempt => {
+            let mut marker = marker;
+            marker.attempts = 1;
+            let _ = write_first_launch_marker_in(&dir, &marker);
+            crate::diag::log_line(format!(
+                "update: first launch of v{current} after update from v{}",
+                marker.rollback_version));
+            false
+        }
+        GuardDecision::Rollback => {
+            crate::diag::error(format!(
+                "update: v{current} crashed on first launch; rolling back to v{}",
+                marker.rollback_version));
+            clear_first_launch_marker();
+            let note = format!(
+                "Version {current} crashed on its first launch, so it was rolled back to version {}. The diagnostics log has the details.",
+                marker.rollback_version);
+            let _ = write_state(&dir, FAILURE_FILE, &note);
+            // Re-verify the kept installer against its
+            // recorded fingerprint before running it.
+            let fp: Vec<&str> =
+                marker.rollback_fingerprint.split('|').collect();
+            let info = ReleaseInfo {
+                version: marker.rollback_version.clone(),
+                installer_name: fp.first().copied()
+                    .unwrap_or("").to_string(),
+                installer_url: String::new(),
+                html_url: marker.rollback_url.clone(),
+                size: fp.get(1).and_then(|s| s.parse().ok())
+                    .unwrap_or(0),
+                updated_at: fp.get(2).copied()
+                    .unwrap_or("").to_string(),
+                digest: fp.get(3).copied()
+                    .unwrap_or("").to_string(),
+            };
+            let installer = PathBuf::from(&marker.rollback_installer);
+            let verified = std::fs::read(&installer)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| verify_installer_bytes(&info, &bytes));
+            crate::diag::flush_force();
+            match verified {
+                Ok(()) => install_downloaded(&info, &installer)
+                    .is_ok(),
+                Err(e) => {
+                    crate::diag::error(format!(
+                        "update: rollback installer failed verification ({e}); staying on v{current}, use Manual: {}",
+                        marker.rollback_url));
+                    false
+                }
+            }
+        }
+    }
+}
+
 /// Back-compat name: download, verify, and hand off to the
 /// silent/elevated helper (caller exits after Ok).
 pub fn download_and_launch(info: &ReleaseInfo) -> Result<(), String> {
@@ -776,15 +1232,7 @@ pub fn open_release_page(info: &ReleaseInfo) -> Result<(), String> {
     if !url.starts_with(&prefix) {
         return Err(format!("refusing to open unexpected URL: {url}"));
     }
-    #[cfg(windows)]
-    let spawned = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url]).spawn();
-    #[cfg(target_os = "macos")]
-    let spawned = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    spawned.map(|_| ()).map_err(|e| format!(
-        "could not open the browser ({e}); download it manually: {url}"))
+    open_url(url)
 }
 
 /// The real Downloads folder (registry-resolved on Windows, since it
@@ -1266,8 +1714,9 @@ mod updater_tests {
         assert!(!audio_active(-60.0, -60.0));
         assert!(audio_active(-12.0, -70.0));
         assert!(audio_active(-70.0, -14.0));
-        assert_eq!(auto_action(false), AutoAction::InstallNow);
-        assert_eq!(auto_action(true), AutoAction::StageUntilQuiet);
+        assert!(!DeferReasons::default().any());
+        assert!(DeferReasons { audio: true,
+                               ..Default::default() }.any());
     }
 
     #[test]
@@ -1293,6 +1742,107 @@ mod updater_tests {
         clear_staged_in(&dir);
         assert_eq!(staged_installer_in(&dir, &rel), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn unix_utc(y: i64, m: i64, d: i64, h: i64, min: i64) -> i64 {
+        days_from_civil(y, m, d) * 86_400 + h * 3600 + min * 60
+    }
+
+    #[test]
+    fn shift_window_eastern_with_dst() {
+        // Thu 2026-12-24 13:00 EST = 18:00 UTC: in shift.
+        assert!(in_shift_window(unix_utc(2026, 12, 24, 18, 0)));
+        // Thu 12:29 EST: before shift. 21:00 EST: shift over.
+        assert!(!in_shift_window(unix_utc(2026, 12, 24, 17, 29)));
+        assert!(in_shift_window(unix_utc(2026, 12, 24, 17, 30)));
+        assert!(!in_shift_window(unix_utc(2026, 12, 25, 2, 0)));
+        // Mon 2026-12-21 13:00 EST and Sun 2026-12-27: off.
+        assert!(!in_shift_window(unix_utc(2026, 12, 21, 18, 0)));
+        assert!(!in_shift_window(unix_utc(2026, 12, 27, 18, 0)));
+        // Sat 2026-12-26 20:59 EST: in shift.
+        assert!(in_shift_window(unix_utc(2026, 12, 27, 1, 59)));
+        // Summer EDT: Wed 2026-07-01 13:00 EDT = 17:00 UTC.
+        assert!(in_shift_window(unix_utc(2026, 7, 1, 17, 0)));
+        assert_eq!(eastern_offset_hours(unix_utc(2026, 7, 1, 17, 0)), -4);
+        assert_eq!(eastern_offset_hours(unix_utc(2026, 12, 24, 18, 0)), -5);
+        assert_eq!(format_eastern_hm(unix_utc(2026, 12, 24, 18, 5)),
+                   "13:05 ET");
+    }
+
+    #[test]
+    fn rollout_server_first_then_hour() {
+        assert!(is_server_host("SERVER-SHAWNR"));
+        assert!(is_server_host("server-pc"));
+        assert!(!is_server_host("DESKTOP-SHAWNR"));
+        let seen = 1_000_000;
+        assert!(rollout_due(seen, seen, true));
+        assert!(!rollout_due(seen, seen + 3599, false));
+        assert!(rollout_due(seen, seen + 3600, false));
+        // First-seen persists per release, resets on a new one.
+        let dir = temp_state_dir();
+        let rel = info("0.2.4", 100, "t1", "sha256:aaa");
+        assert_eq!(rollout_first_seen_in(&dir, &rel, seen), seen);
+        assert_eq!(rollout_first_seen_in(&dir, &rel, seen + 10), seen);
+        let patched = info("0.2.4", 101, "t2", "sha256:bbb");
+        assert_eq!(rollout_first_seen_in(&dir, &patched, seen + 20),
+                   seen + 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changelog_note_once_after_version_change() {
+        let dir = temp_state_dir();
+        // Fresh install: no note.
+        assert_eq!(changelog_due_in(&dir, "0.2.4"), None);
+        record_last_seen_in(&dir, "0.2.3");
+        assert_eq!(changelog_due_in(&dir, "0.2.4").as_deref(),
+                   Some("0.2.3"));
+        record_last_seen_in(&dir, "0.2.4");
+        assert_eq!(changelog_due_in(&dir, "0.2.4"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_launch_guard_decisions() {
+        let marker = FirstLaunchMarker {
+            target_version: "0.2.4".into(),
+            attempts: 0,
+            rollback_version: "0.2.3".into(),
+            rollback_fingerprint:
+                "MasteringReality-Setup-0.2.3.exe|100|t|sha256:aaa".into(),
+            rollback_installer: r"C:\state\rollback.exe".into(),
+            rollback_url:
+                "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.3".into(),
+        };
+        // Install never landed (still old version): clear.
+        assert_eq!(guard_decision(&marker, "0.2.3"),
+                   GuardDecision::ClearAndContinue);
+        // First launch of the new version: count it.
+        assert_eq!(guard_decision(&marker, "0.2.4"),
+                   GuardDecision::CountAttempt);
+        // Second launch without the editor clearing: rollback.
+        let mut crashed = marker.clone();
+        crashed.attempts = 1;
+        assert_eq!(guard_decision(&crashed, "0.2.4"),
+                   GuardDecision::Rollback);
+        // Marker round-trips through the state dir.
+        let dir = temp_state_dir();
+        write_first_launch_marker_in(&dir, &marker).unwrap();
+        assert_eq!(read_first_launch_marker_in(&dir), Some(marker));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn defer_reasons_and_fullscreen_rect() {
+        assert!(!DeferReasons::default().any());
+        let d = DeferReasons { audio: true, shift: true,
+                               ..Default::default() };
+        assert!(d.any());
+        assert!(d.describe().contains("audio is playing"));
+        assert!(d.describe().contains("shift"));
+        assert!(covers_screen((0, 0, 2560, 1440), (2560, 1440)));
+        assert!(covers_screen((-8, -8, 2568, 1448), (2560, 1440)));
+        assert!(!covers_screen((100, 100, 2000, 1200), (2560, 1440)));
     }
 
     #[test]
