@@ -2775,8 +2775,13 @@ mod updater_tests {
     #[test]
     fn verify_installer_checks_size_magic_and_digest() {
         let mut bytes = vec![0u8; 100_001];
-        bytes[0] = b'M';
-        bytes[1] = b'Z';
+        // Platform asset magic: MZ installer / PK zip.
+        if expected_asset_name("0.2.3").ends_with(".zip") {
+            bytes[0..4].copy_from_slice(b"PK\x03\x04");
+        } else {
+            bytes[0] = b'M';
+            bytes[1] = b'Z';
+        }
         let digest = format!("sha256:{}", sha256_hex(&bytes));
         let good = info("0.2.3", bytes.len() as u64, "t", &digest);
         assert!(verify_installer_bytes(&good, &bytes).is_ok());
