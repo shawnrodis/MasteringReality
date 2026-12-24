@@ -1,10 +1,25 @@
 //! Standalone-only auto-update (GitHub releases) + screenshot saving.
 //!
-//! Standing feature set: update check on every opening of the
-//! standalone app, version + same-version patch detection, Update
-//! now / Dismiss, Reinstall / patch next to Check for updates
-//! (refuses older), manual-download fallback, screenshot to the real
-//! Downloads folder with a stable filename.
+//! Standing feature set: fully automatic update by default —
+//! check on every opening of the standalone app and every
+//! UPDATE_CHECK_INTERVAL while it stays open, then download,
+//! verify, install, and restart with no button press. Version +
+//! same-version patch detection. The manual buttons stay:
+//! Check for updates, Update now / Dismiss / Manual, and
+//! Reinstall / patch (refuses older), plus the manual-download
+//! fallback and screenshot to the real Downloads folder with a
+//! stable filename. No toggle: automatic is simply how it works.
+//!
+//! Audio safety: if audio is actively passing through the
+//! standalone when an update is found, the verified installer
+//! is staged instead of killing the session mid-playback. It
+//! installs once the audio has been quiet for a full minute,
+//! or on the next opening, whichever comes first. Update now
+//! overrides the wait. Before any install exit the editor
+//! snapshots every parameter; the reopened app restores it
+//! once, so unsaved knob settings survive the restart (user
+//! presets and settings files are never touched by the
+//! installer; a loaded reference track is not restored).
 //!
 //! The VST3 never self-swaps: every entry point here refuses to run
 //! unless MASTERING_REALITY_STANDALONE=1, which only the standalone
@@ -36,6 +51,44 @@ pub const REPO: &str = "shawnrodis/MasteringReality";
 const INSTALLED_FILE: &str = "installed-fingerprint.txt";
 const PENDING_FILE: &str = "pending-fingerprint.txt";
 const FAILURE_FILE: &str = "update-failure.txt";
+const STAGED_FILE: &str = "staged-update.txt";
+const SNAPSHOT_FILE: &str = "update-state-snapshot.json";
+
+/// Periodic check cadence while the standalone stays open.
+/// One small GitHub API request per interval from a sleeping
+/// thread: negligible CPU, network, and battery.
+pub const UPDATE_CHECK_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(6 * 60 * 60);
+
+/// How long audio must stay quiet before a staged update
+/// installs itself mid-session.
+pub const STAGED_QUIET: std::time::Duration =
+    std::time::Duration::from_secs(60);
+
+/// Audio counts as active when the live input peak or the
+/// post-chain momentary loudness is above -60 dB (silence
+/// reads -70). Pure so the staging decision is unit-tested.
+pub fn audio_active(live_input_peak_db: f32, momentary_db: f32) -> bool {
+    live_input_peak_db > -60.0 || momentary_db > -60.0
+}
+
+/// What an automatic check does with an available update:
+/// install right away when quiet, stage it while audio is
+/// playing so a session is never cut off mid-playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoAction {
+    InstallNow,
+    StageUntilQuiet,
+}
+
+pub fn auto_action(audio_is_active: bool) -> AutoAction {
+    if audio_is_active {
+        AutoAction::StageUntilQuiet
+    } else {
+        AutoAction::InstallNow
+    }
+}
+
 
 /// Standalone detection is exact: only the value "1" counts, so a
 /// stray MASTERING_REALITY_STANDALONE=0 (or anything else) in a DAW
@@ -288,6 +341,61 @@ pub fn take_failure_note() -> Option<String> {
     take_failure_note_in(&state_dir())
 }
 
+/// Where the editor writes the pre-install parameter snapshot
+/// the reopened app restores once (standalone only).
+pub fn state_snapshot_path() -> PathBuf {
+    state_dir().join(SNAPSHOT_FILE)
+}
+
+/// Record a downloaded+verified installer as staged: it
+/// installs when the audio goes quiet or on the next opening.
+/// The record is the release fingerprint plus the installer
+/// path, so a superseded staging is never installed.
+pub fn record_staged_in(dir: &Path, info: &ReleaseInfo,
+                        installer: &Path) -> Result<(), String> {
+    write_state(dir, STAGED_FILE, &format!(
+        "{}\n{}", info.fingerprint(), installer.to_string_lossy()))
+}
+
+/// The staged installer for exactly this release, if one was
+/// staged and the file is still there. The bytes are
+/// re-verified before install (see `install_staged`), so a
+/// tampered or truncated staging is refused, not run.
+pub fn staged_installer_in(dir: &Path, info: &ReleaseInfo)
+    -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join(STAGED_FILE)).ok()?;
+    let mut lines = text.lines();
+    if lines.next()?.trim() != info.fingerprint() {
+        return None;
+    }
+    let path = PathBuf::from(lines.next()?.trim());
+    if path.is_file() { Some(path) } else { None }
+}
+
+pub fn staged_installer(info: &ReleaseInfo) -> Option<PathBuf> {
+    staged_installer_in(&state_dir(), info)
+}
+
+pub fn clear_staged_in(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(STAGED_FILE));
+}
+
+pub fn clear_staged() {
+    clear_staged_in(&state_dir());
+}
+
+/// Download + verify an update and stage it for a safe-moment
+/// install. Nothing is launched from here.
+pub fn stage_update(info: &ReleaseInfo) -> Result<PathBuf, String> {
+    require_standalone()?;
+    if let Some(existing) = staged_installer(info) {
+        return Ok(existing);
+    }
+    let installer = download_installer(info)?;
+    record_staged_in(&state_dir(), info, &installer)?;
+    Ok(installer)
+}
+
 /// Apply a fetched release to the remembered state: promote a
 /// pending fingerprint when this copy is the build that was
 /// pending (manual install finished), record the baseline on
@@ -517,6 +625,7 @@ try {
   New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
   Set-Content -LiteralPath (Join-Path $stateDir 'installed-fingerprint.txt') -Value $fingerprint -NoNewline -Encoding ASCII
   Remove-Item -LiteralPath (Join-Path $stateDir 'pending-fingerprint.txt') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $stateDir 'staged-update.txt') -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath (Join-Path $stateDir 'update-failure.txt') -Force -ErrorAction SilentlyContinue
 } catch {
   try {
@@ -584,27 +693,26 @@ pub fn relaunch_path() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("MasteringReality.exe"))
 }
 
-/// Update now / Reinstall: download + verify the installer,
-/// record the pending fingerprint, and hand off to the helper.
+/// Hand a downloaded+verified installer to the silent helper.
 /// The caller exits the process right after this returns Ok;
-/// the helper waits for that exit, installs silently/elevated,
-/// and relaunches. On Err nothing was launched and the app
-/// stays open with the manual fallback available.
-pub fn install_update(info: &ReleaseInfo) -> Result<(), String> {
+/// the helper waits for that exit, installs silently/elevated
+/// (standalone and VST3 together), records the fingerprint on
+/// success, and relaunches. On Err nothing was launched.
+fn install_downloaded(info: &ReleaseInfo, installer: &Path)
+    -> Result<(), String> {
     require_standalone()?;
     #[cfg(not(windows))]
     {
-        let _ = info;
+        let _ = installer;
         Err(format!(
             "Automatic install is Windows-only. \
              Download it manually: {}", info.html_url))
     }
     #[cfg(windows)]
     {
-        let installer = download_installer(info)?;
         let dir = state_dir();
         record_pending_in(&dir, info)?;
-        let script = helper_script(&installer, &relaunch_path(), &dir,
+        let script = helper_script(installer, &relaunch_path(), &dir,
                                    &info.fingerprint(),
                                    std::process::id(), &info.html_url);
         let script_path = std::env::temp_dir()
@@ -618,6 +726,39 @@ pub fn install_update(info: &ReleaseInfo) -> Result<(), String> {
             .map_err(|e| format!("could not start the update helper: {e}"))?;
         Ok(())
     }
+}
+
+/// Update now / Reinstall / automatic install: download +
+/// verify the installer, then hand off to the helper (caller
+/// exits after Ok). A staged copy of the same release is
+/// reused instead of downloading again.
+pub fn install_update(info: &ReleaseInfo) -> Result<(), String> {
+    require_standalone()?;
+    #[cfg(not(windows))]
+    {
+        return Err(format!(
+            "Automatic install is Windows-only. \
+             Download it manually: {}", info.html_url));
+    }
+    #[cfg(windows)]
+    if let Some(staged) = staged_installer(info) {
+        return install_staged(info, &staged);
+    }
+    let installer = download_installer(info)?;
+    install_downloaded(info, &installer)
+}
+
+/// Install a previously staged installer: re-verify its bytes
+/// against the release size + SHA-256 digest first, so what
+/// runs is exactly what was verified when it was staged.
+pub fn install_staged(info: &ReleaseInfo, installer: &Path)
+    -> Result<(), String> {
+    require_standalone()?;
+    let bytes = std::fs::read(installer).map_err(|e| format!(
+        "staged installer could not be read ({e}); \
+         use Manual to download it yourself: {}", info.html_url))?;
+    verify_installer_bytes(info, &bytes)?;
+    install_downloaded(info, installer)
 }
 
 /// Back-compat name: download, verify, and hand off to the
@@ -1109,6 +1250,49 @@ mod updater_tests {
         // Apostrophes in paths are PowerShell-escaped by doubling.
         assert!(script.contains(r"O''Brien"));
         assert!(!script.contains("__INSTALLER__"));
+    }
+
+    #[test]
+    fn periodic_schedule_and_audio_staging_decision() {
+        // Periodic cadence: every 6 hours while open, quiet
+        // wait a full minute.
+        assert_eq!(UPDATE_CHECK_INTERVAL,
+                   std::time::Duration::from_secs(6 * 60 * 60));
+        assert_eq!(STAGED_QUIET,
+                   std::time::Duration::from_secs(60));
+        // Silence (-70) installs immediately; audio above
+        // -60 dB on either meter stages until quiet.
+        assert!(!audio_active(-70.0, -70.0));
+        assert!(!audio_active(-60.0, -60.0));
+        assert!(audio_active(-12.0, -70.0));
+        assert!(audio_active(-70.0, -14.0));
+        assert_eq!(auto_action(false), AutoAction::InstallNow);
+        assert_eq!(auto_action(true), AutoAction::StageUntilQuiet);
+    }
+
+    #[test]
+    fn staged_installer_matches_only_its_release() {
+        let dir = temp_state_dir();
+        let installer = dir.join("MasteringReality-Setup-0.2.4.exe");
+        std::fs::write(&installer, b"MZ").unwrap();
+        let rel = info("0.2.4", 100, "t1", "sha256:aaa");
+        record_staged_in(&dir, &rel, &installer).unwrap();
+        assert_eq!(staged_installer_in(&dir, &rel),
+                   Some(installer.clone()));
+        // A same-version patch supersedes the staging: the old
+        // staged installer must never be installed for it.
+        let patched = info("0.2.4", 101, "t2", "sha256:bbb");
+        assert_eq!(staged_installer_in(&dir, &patched), None);
+        // A newer version likewise.
+        let newer = info("0.2.5", 100, "t1", "sha256:aaa");
+        assert_eq!(staged_installer_in(&dir, &newer), None);
+        // Missing file = no staging; clearing removes the record.
+        std::fs::remove_file(&installer).unwrap();
+        assert_eq!(staged_installer_in(&dir, &rel), None);
+        std::fs::write(&installer, b"MZ").unwrap();
+        clear_staged_in(&dir);
+        assert_eq!(staged_installer_in(&dir, &rel), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

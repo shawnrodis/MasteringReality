@@ -103,20 +103,24 @@ ports are welcome if you want to take one on.
 
 ## Updates
 
-**To check for updates, open the standalone app.** It checks on every
-opening, including same-version patches. The VST3 never checks and
-never updates itself, but updating through the standalone also updates
-the VST3, since one installer carries both. Close your DAW first if
-the plugin is loaded.
+**To update, open the standalone app.** Updates are automatic by
+default, no button press: it checks on every opening and every
+6 hours while it stays open, including same-version patches, then
+downloads, verifies, installs, and reopens itself with your knob
+settings restored. If audio is playing when an update is found, it
+is staged instead and installs once the audio has been quiet for a
+minute, or on the next opening — it never cuts a session off
+mid-playback. The manual buttons are still there: **Check for
+updates**, **Update now** (installs a staged update immediately),
+**Dismiss**, **Manual**, and **Reinstall / patch**. The VST3 never
+checks and never updates itself, but updating through the
+standalone also updates the VST3, since one installer carries
+both. Close your DAW first if the plugin is loaded.
 
-Current release is **v0.2.3**, which added that standalone
-auto-update.
-
-Patch (2026-12-21): backgroundless Windows icon — just the
-fractured-planet artwork on transparency, no background square,
-on the standalone exe, VST3, installer, and shortcuts, which
-point at a new MasteringReality-icon-v6.ico so Windows drops
-the cached icon. Same v0.2.3, installer rebuilt in place.
+Current release is **v0.2.4**, which made that standalone update
+fully automatic (opening + periodic, staged while audio plays).
+v0.2.3 added the standalone auto-update; its last patch
+(2026-12-21) was the backgroundless Windows icon.
 
 Older releases and patch notes are on the
 [Releases page](https://github.com/shawnrodis/MasteringReality/releases).

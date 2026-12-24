@@ -42,15 +42,17 @@ pub struct Shared {
     pub status: String,
     pub reset_analysis: bool,
     pub update_status: String,
-    /// Set when the on-opening/manual check finds a newer version
-    /// or a same-version patch (standalone only): drives the
-    /// Update now / Dismiss / Manual row in the App section.
+    /// Set while an update is staged (audio playing) or an
+    /// install failed (standalone only): drives the Update
+    /// now / Dismiss / Manual row in the App section. Updates
+    /// otherwise install automatically with no button press.
     pub update_available: Option<updater::ReleaseInfo>,
     /// An update check/install thread is running; buttons guard
     /// on this so double-clicks cannot start two installs.
     pub update_busy: bool,
-    /// The on-opening check runs once per app opening, even if
-    /// the editor is recreated within the session.
+    /// The automatic update thread (opening check, then
+    /// periodic while open) starts once per app opening, even
+    /// if the editor is recreated within the session.
     pub update_check_started: bool,
     pub standalone: bool,
     /// Ollama advisor (optional, off by default): answer text + busy.
