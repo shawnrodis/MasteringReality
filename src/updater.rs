@@ -19,7 +19,10 @@
 //! during Shawn's Tue-Sat 12:30-21:00 ET shift (manual
 //! Update now bypasses every deferral). There is no rollout
 //! delay: outside those quiet moments an update installs as
-//! soon as it is found. A
+//! soon as it is found. During a fullscreen game the
+//! download/verify still runs silently in the background
+//! (no focus steal, no prompt); only the restart/install
+//! exit defers to a safe moment. A
 //! verified rollback copy of the current version is kept
 //! before installing: if the new version crashes on its
 //! first launch, the next launch rolls back and logs it. A

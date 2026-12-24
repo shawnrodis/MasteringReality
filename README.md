@@ -113,6 +113,9 @@ quiet for a minute, nothing fullscreen, and outside the Tue-Sat
 12:30-21:00 ET shift — or on the next opening; it never cuts a
 session off mid-playback. There is no rollout delay: outside
 those quiet moments, an update installs as soon as it is found.
+During a fullscreen game the download and verification still
+happen silently in the background — no focus steal, no prompt —
+and only the restart waits for a safe moment.
 A verified rollback copy of the current version is kept before installing:
 if a new version crashes on its first launch, the next launch
 rolls back automatically and logs it, and a failed download or
