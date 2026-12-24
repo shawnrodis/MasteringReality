@@ -968,17 +968,19 @@ pub fn rollout_due(first_seen_unix: i64, now_unix: i64,
 /// release resets the clock.
 pub fn rollout_first_seen_in(dir: &Path, info: &ReleaseInfo,
                              now_unix: i64) -> i64 {
-    if let Some(text) = read_trimmed(&dir.join(FIRST_SEEN_FILE)) {
-        let mut parts = text.split('|');
-        if parts.next() == Some(info.fingerprint().as_str()) {
-            if let Some(seen) = parts.next()
-                .and_then(|s| s.parse::<i64>().ok()) {
+    // Newline separator: the fingerprint itself contains '|'.
+    if let Ok(text) = std::fs::read_to_string(dir.join(FIRST_SEEN_FILE)) {
+        let mut lines = text.lines();
+        if lines.next().map(str::trim)
+            == Some(info.fingerprint().as_str()) {
+            if let Some(seen) = lines.next()
+                .and_then(|s| s.trim().parse::<i64>().ok()) {
                 return seen;
             }
         }
     }
     let _ = write_state(dir, FIRST_SEEN_FILE,
-                        &format!("{}|{}", info.fingerprint(), now_unix));
+                        &format!("{}\n{}", info.fingerprint(), now_unix));
     now_unix
 }
 
@@ -1238,6 +1240,14 @@ pub fn open_release_page(info: &ReleaseInfo) -> Result<(), String> {
 /// The real Downloads folder (registry-resolved on Windows, since it
 /// may be redirected), falling back to the profile default.
 pub fn downloads_dir() -> PathBuf {
+    // Cached: the Windows path spawns `reg query`, and the
+    // Downloads folder does not move within a session.
+    static CACHED: std::sync::OnceLock<PathBuf> =
+        std::sync::OnceLock::new();
+    CACHED.get_or_init(downloads_dir_uncached).clone()
+}
+
+fn downloads_dir_uncached() -> PathBuf {
     #[cfg(windows)]
     {
         if let Ok(out) = std::process::Command::new("reg")

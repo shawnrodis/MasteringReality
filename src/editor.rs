@@ -1379,17 +1379,24 @@ fn record_check(shared: &Arc<Mutex<Shared>>, result: &str) -> String {
 }
 
 fn defer_reasons(shared: &Arc<Mutex<Shared>>,
-                 info: &updater::ReleaseInfo)
+                 first_seen: i64, server: bool)
     -> updater::DeferReasons {
-    let first_seen = updater::rollout_first_seen(info);
     updater::DeferReasons {
         audio: audio_is_active(shared),
         fullscreen: updater::fullscreen_other_app(),
         shift: updater::in_shift_window(updater::unix_now()),
         rollout: !updater::rollout_due(
-            first_seen, updater::unix_now(),
-            updater::is_server_host(&updater::hostname())),
+            first_seen, updater::unix_now(), server),
     }
+}
+
+/// Idle redraw cadence: 33 ms while audio is moving, a
+/// screenshot set is running, an update is busy, or the
+/// user is interacting; 250 ms when the UI is static and
+/// silent (30 -> 4 frames/s, no visual change).
+fn repaint_ms(audio_active: bool, busy: bool, interacting: bool)
+    -> u64 {
+    if audio_active || busy || interacting { 33 } else { 250 }
 }
 
 /// Snapshot, install (download+verify, or reuse the staged
@@ -1440,7 +1447,11 @@ fn install_and_exit(shared: &Arc<Mutex<Shared>>,
 fn auto_apply_update(shared: &Arc<Mutex<Shared>>,
                      params: &Arc<MasteringParams>,
                      info: updater::ReleaseInfo) {
-    let reasons = defer_reasons(shared, &info);
+    // Cached for the whole staged wait: no per-poll file
+    // read or hostname lookup.
+    let first_seen = updater::rollout_first_seen(&info);
+    let server = updater::is_server_host(&updater::hostname());
+    let reasons = defer_reasons(shared, first_seen, server);
     if !reasons.any() {
         install_and_exit(shared, params, &info, "automatic");
         return;
@@ -1481,7 +1492,7 @@ fn auto_apply_update(shared: &Arc<Mutex<Shared>>,
         if since.elapsed() < updater::STAGED_QUIET {
             continue;
         }
-        let reasons = defer_reasons(shared, &info);
+        let reasons = defer_reasons(shared, first_seen, server);
         if reasons.any() {
             continue;
         }
@@ -4640,7 +4651,18 @@ pub fn create(
                         .color(MUTED).size(9.5));
                 });
             });
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            let interacting = ctx.input(|i| {
+                i.pointer.is_decidedly_dragging()
+                    || i.pointer.any_pressed()
+                    || !i.events.is_empty()
+            });
+            let shot_active = ctx.data(|d| d.get_temp::<u8>(
+                egui::Id::new("mr_shot_stage"))).unwrap_or(0) > 0;
+            ctx.request_repaint_after(std::time::Duration::from_millis(
+                repaint_ms(
+                    updater::audio_active(live_input_peak_db, momentary),
+                    update_busy || shot_active,
+                    interacting)));
         },
     )
 }
@@ -4837,6 +4859,14 @@ mod title_font_tests {
         assert!(lib.contains("updater::is_standalone()"));
         assert!(!lib.contains(
             "MASTERING_REALITY_STANDALONE\").is_ok()"));
+    }
+
+    #[test]
+    fn idle_repaint_slows_only_when_static() {
+        assert_eq!(repaint_ms(true, false, false), 33);
+        assert_eq!(repaint_ms(false, true, false), 33);
+        assert_eq!(repaint_ms(false, false, true), 33);
+        assert_eq!(repaint_ms(false, false, false), 250);
     }
 
     #[test]

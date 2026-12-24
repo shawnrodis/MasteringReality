@@ -389,6 +389,11 @@ pub struct MasteringReality {
     input_rms_acc: f64,
     input_rms_n: u64,
     coeff_counter: usize,
+    /// Sample rate the multiband crossovers were built for;
+    /// they only rebuild when it changes (fixed frequencies),
+    /// instead of allocating a fresh filter bank every
+    /// 512 samples and discarding it to preserve state.
+    mb_sr: f32,
     /// Last host block size seen by process(); a change is
     /// reported through the diagnostics ring (no IO/locking/
     /// allocation on the audio thread).
@@ -421,7 +426,7 @@ impl Default for MasteringReality {
             offline: false, input_peak_db: -70.0, live_peak_db: -70.0,
             live_rms_sq: 0.0, corr_acc: [0.0; 3],
             input_rms_acc: 0.0, input_rms_n: 0,
-            coeff_counter: 0,
+            coeff_counter: 0, mb_sr: 0.0,
             last_block: 0,
             dyn_smooth: [0.0; EQ_BANDS],
             codec_lp: [0.0; 2],
@@ -432,17 +437,20 @@ impl Default for MasteringReality {
 impl MasteringReality {
     fn update_coeffs(&mut self) {
         let sr = self.sr;
+        // try_lock, never block the audio thread on the UI:
+        // on contention this refresh is skipped and retried
+        // at the next 512-sample boundary.
+        let (auto, amount, curve, rms_db) = match self.shared.try_lock() {
+            Ok(s) => (s.auto_eq, self.params.eq_amount.value(),
+                      s.input_curve, s.input_rms_db),
+            Err(_) => return,
+        };
         let p = &self.params;
         for b in &mut self.hpf.0 { b.highpass(sr, p.hpf_freq.value(), 0.707); }
         for stage in &mut self.lowpass {
             for b in &mut stage.0 { b.lowpass(sr, p.lowpass_freq.value(), p.lowpass_res.value()); }
         }
         let fine = p.eq_gains();
-        let (auto, amount, curve, rms_db) = {
-            let s = self.shared.lock().unwrap();
-            (s.auto_eq, p.eq_amount.value(), s.input_curve,
-             s.input_rms_db)
-        };
         // Dynamic EQ: band level approx = input RMS + curve shape.
         let dynp = p.dyn_params();
         for i in 0..EQ_BANDS {
@@ -461,7 +469,14 @@ impl MasteringReality {
                 }
             }
         }
-        // Multiband crossovers (2nd-order Butterworth pairs).
+        // Multiband crossovers (2nd-order Butterworth pairs,
+        // fixed frequencies): rebuild only on a sample-rate
+        // change, preserving filter state otherwise.
+        if self.mb_sr == sr
+            && self.mb_filters.iter().all(|v| !v.is_empty()) {
+            return;
+        }
+        self.mb_sr = sr;
         let q = 0.707;
         let mut mk = |kind: u8, freq: f32| {
             let mut s = StereoBiquad::new();
@@ -546,27 +561,28 @@ impl Plugin for MasteringReality {
         self.coeff_counter += buffer.samples();
         if self.coeff_counter >= 512 {
             self.coeff_counter = 0;
-            // Preserve filter state across coefficient rebuilds for EQ/HPF/AP;
-            // multiband filters are rebuilt (state reset) only here.
-            let mb_state: Vec<Vec<StereoBiquad>> = std::mem::take(&mut self.mb_filters);
+            // Coefficient refresh; multiband crossover state
+            // is preserved inside update_coeffs (it rebuilds
+            // only on a sample-rate change).
             self.update_coeffs();
-            if mb_state.len() == 4 && mb_state.iter().all(|v| !v.is_empty()) {
-                // Keep old multiband state; crossover freqs are fixed anyway.
-                self.mb_filters = mb_state;
-            }
         }
-        {
-            let mut s = self.shared.lock().unwrap();
-            if s.reset_analysis {
+        // try_lock: never block audio on the UI thread; a
+        // contended block simply retries the reset check on
+        // the next block.
+        let reset = match self.shared.try_lock() {
+            Ok(mut s) if s.reset_analysis => {
                 s.reset_analysis = false;
-                drop(s);
-                self.spectrum.reset();
-                self.input_peak_db = -70.0;
-                self.live_peak_db = -70.0; self.live_rms_sq = 0.0;
-                self.input_rms_acc = 0.0; self.input_rms_n = 0;
-                self.loudness.reset();
-                self.mb_stats.iter_mut().for_each(|b| b.reset());
+                true
             }
+            _ => false,
+        };
+        if reset {
+            self.spectrum.reset();
+            self.input_peak_db = -70.0;
+            self.live_peak_db = -70.0; self.live_rms_sq = 0.0;
+            self.input_rms_acc = 0.0; self.input_rms_n = 0;
+            self.loudness.reset();
+            self.mb_stats.iter_mut().for_each(|b| b.reset());
         }
         let room_active = p.room_on.value() && !offline;
         if room_active {
