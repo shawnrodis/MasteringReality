@@ -111,19 +111,44 @@ pub struct Compressor {
     pub env: f32,
     pub gr_db: f32,
 }
+/// Per-block compressor coefficients: attack/release exp() and
+/// the ratio slope depend only on parameters + sample rate, so
+/// they are computed once per block instead of per sample.
+/// Same values, same gain curve.
+#[derive(Clone, Copy)]
+pub struct CompCoeffs {
+    threshold_db: f32,
+    slope: f32,
+    attack_c: f32,
+    release_c: f32,
+}
+
 impl Compressor {
     pub fn new() -> Self { Self { env: 0.0, gr_db: 0.0 } }
     pub fn reset(&mut self) { self.env = 0.0; self.gr_db = 0.0; }
+    pub fn coeffs(sr: f32, threshold_db: f32, ratio: f32,
+                  attack_ms: f32, release_ms: f32) -> CompCoeffs {
+        let coeff = |ms: f32| (-1.0 / (ms.max(0.01) * 0.001 * sr)).exp();
+        CompCoeffs {
+            threshold_db,
+            slope: 1.0 - 1.0 / ratio.max(1.0),
+            attack_c: coeff(attack_ms),
+            release_c: coeff(release_ms),
+        }
+    }
     /// Returns gain (linear) to apply. detector = max |L|,|R|.
+    pub fn gain_with(&mut self, detector: f32, c: &CompCoeffs) -> f32 {
+        let level_db = 20.0 * (detector + 1e-9).log10();
+        let over = level_db - c.threshold_db;
+        let target_gr = if over > 0.0 { -over * c.slope } else { 0.0 };
+        let coeff = if target_gr < self.gr_db { c.attack_c } else { c.release_c };
+        self.gr_db = coeff * self.gr_db + (1.0 - coeff) * target_gr;
+        10f32.powf(self.gr_db / 20.0)
+    }
     pub fn gain(&mut self, sr: f32, detector: f32, threshold_db: f32,
                 ratio: f32, attack_ms: f32, release_ms: f32) -> f32 {
-        let level_db = 20.0 * (detector + 1e-9).log10();
-        let over = level_db - threshold_db;
-        let target_gr = if over > 0.0 { -over * (1.0 - 1.0 / ratio.max(1.0)) } else { 0.0 };
-        let coeff = |ms: f32| (-1.0 / (ms.max(0.01) * 0.001 * sr)).exp();
-        let c = if target_gr < self.gr_db { coeff(attack_ms) } else { coeff(release_ms) };
-        self.gr_db = c * self.gr_db + (1.0 - c) * target_gr;
-        10f32.powf(self.gr_db / 20.0)
+        let c = Self::coeffs(sr, threshold_db, ratio, attack_ms, release_ms);
+        self.gain_with(detector, &c)
     }
 }
 
@@ -133,7 +158,14 @@ impl Compressor {
 pub fn soft_clip(x: f32, drive_db: f32) -> f32 {
     if drive_db <= 0.01 { return x; }
     let drive = 10f32.powf(drive_db / 20.0);
-    (x * drive).tanh() / drive.tanh().max(0.5)
+    soft_clip_prepared(x, drive, drive.tanh().max(0.5))
+}
+
+/// Soft clip with per-block drive/denominator (was a powf and
+/// a tanh per channel per sample for constants).
+#[inline]
+pub fn soft_clip_prepared(x: f32, drive: f32, denom: f32) -> f32 {
+    (x * drive).tanh() / denom
 }
 
 /// Lookahead true-peak-ish limiter (sample peak with 4x interpolation
@@ -141,19 +173,30 @@ pub fn soft_clip(x: f32, drive_db: f32) -> f32 {
 pub struct Limiter {
     delay: Vec<[f32; 2]>,
     pos: usize,
-    pub gr_db: f32,
     env: f32,
 }
 impl Limiter {
-    pub fn new() -> Self { Self { delay: vec![[0.0; 2]; 256], pos: 0, gr_db: 0.0, env: 1.0 } }
+    pub fn new() -> Self { Self { delay: vec![[0.0; 2]; 256], pos: 0, env: 1.0 } }
     pub fn prepare(&mut self, sr: f32) {
         let n = ((sr * 0.0015) as usize).clamp(16, 1024); // 1.5 ms lookahead
         self.delay = vec![[0.0; 2]; n];
-        self.pos = 0; self.env = 1.0; self.gr_db = 0.0;
+        self.pos = 0; self.env = 1.0;
     }
     pub fn latency(&self) -> usize { self.delay.len() }
+    /// Gain reduction in dB, computed when read for the meter
+    /// (was a log10 per sample for a value only shown per block).
+    pub fn gr_db(&self) -> f32 {
+        20.0 * self.env.max(1e-6).log10()
+    }
     pub fn process(&mut self, sr: f32, input: [f32; 2], ceiling_db: f32) -> [f32; 2] {
         let ceiling = 10f32.powf(ceiling_db / 20.0);
+        let rel = (-1.0 / (0.08 * sr)).exp();
+        self.process_prepared(input, ceiling, rel)
+    }
+    /// Limiter with per-block ceiling/release (constants that
+    /// were a powf + exp per sample).
+    pub fn process_prepared(&mut self, input: [f32; 2],
+                            ceiling: f32, rel: f32) -> [f32; 2] {
         // Inter-sample peak estimate via midpoint of previous/current.
         let prev = self.delay[(self.pos + self.delay.len() - 1) % self.delay.len()];
         let mut peak = input[0].abs().max(input[1].abs());
@@ -163,13 +206,11 @@ impl Limiter {
         }
         let target = if peak > ceiling { ceiling / peak } else { 1.0 };
         // Fast attack (lookahead covers it), ~80 ms release.
-        let rel = (-1.0 / (0.08 * sr)).exp();
         if target < self.env {
             self.env = target + (self.env - target) * 0.5;
         } else {
             self.env = rel * self.env + (1.0 - rel) * target;
         }
-        self.gr_db = 20.0 * self.env.max(1e-6).log10();
         let out = self.delay[self.pos];
         self.delay[self.pos] = input;
         self.pos = (self.pos + 1) % self.delay.len();
@@ -201,7 +242,41 @@ pub fn eq_response_db(sr: f32, freq: f32, freqs: &[f32; 8],
 
 #[cfg(test)]
 mod response_tests {
-    use super::eq_response_db;
+    use super::{eq_response_db, soft_clip, soft_clip_prepared,
+                Compressor, Limiter};
+
+    #[test]
+    fn prepared_paths_match_per_sample_wrappers_exactly() {
+        // Compressor: per-block coeffs vs recomputing per sample.
+        let (mut a, mut b) = (Compressor::new(), Compressor::new());
+        let coeffs = Compressor::coeffs(48000.0, -18.0, 2.5, 10.0, 200.0);
+        for i in 0..4800 {
+            let det = 0.5 + 0.4 * (i as f32 * 0.01).sin();
+            let ga = a.gain(48000.0, det, -18.0, 2.5, 10.0, 200.0);
+            let gb = b.gain_with(det, &coeffs);
+            assert_eq!(ga, gb);
+        }
+        assert_eq!(a.gr_db, b.gr_db);
+        // Limiter: prepared ceiling/release vs per-sample.
+        let (mut la, mut lb) = (Limiter::new(), Limiter::new());
+        la.prepare(48000.0); lb.prepare(48000.0);
+        let ceiling = 10f32.powf(-1.0 / 20.0);
+        let rel = (-1.0 / (0.08 * 48000.0f32)).exp();
+        for i in 0..4800 {
+            let x = [1.2 * (i as f32 * 0.05).sin(),
+                     1.1 * (i as f32 * 0.03).cos()];
+            assert_eq!(la.process(48000.0, x, -1.0),
+                       lb.process_prepared(x, ceiling, rel));
+        }
+        assert_eq!(la.gr_db(), lb.gr_db());
+        // Soft clip prepared vs wrapper.
+        let drive = 10f32.powf(6.0 / 20.0);
+        for i in -20..=20 {
+            let x = i as f32 * 0.1;
+            assert_eq!(soft_clip(x, 6.0),
+                       soft_clip_prepared(x, drive, drive.tanh().max(0.5)));
+        }
+    }
     #[test]
     fn displayed_response_matches_dsp() {
         let freqs = [60.0, 150.0, 400.0, 1000.0, 2500.0, 5000.0, 8000.0, 12000.0];

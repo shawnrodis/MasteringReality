@@ -131,6 +131,14 @@ both. If your DAW has the plugin loaded during an update, the standalone updates
 
 Current release is **v0.2.4**, which made that standalone update
 fully automatic (opening + periodic, staged while audio plays).
+Patched 2026-12-24: lighter on the audio thread, same sound —
+the spectrum analyzer only runs FFTs for the mode you selected
+(Off/sum 1 FFT instead of 6, S/M 2, L/R 3; unselected traces
+hold until reselected), loudness gating and true-peak run in
+the linear domain with no per-block allocations, and constant
+per-sample math (trim, makeup gains, compressor/limiter/clip
+coefficients) is computed once per block. The VST3 still never
+updates itself; the standalone update path is unchanged.
 Patched 2026-12-24: removed the one-hour staged-rollout wait
 (server machines no longer go first) — updates install as soon
 as they are found, still deferring only while audio plays,

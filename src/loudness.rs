@@ -2,13 +2,14 @@
 //! true peak (4x oversampled estimate).
 
 use crate::dsp::Biquad;
+use std::collections::VecDeque;
 
 pub struct Loudness {
     sr: f32,
     shelf: [Biquad; 2],
     hp: [Biquad; 2],
     // 100 ms block energies for gating (ring, capped ~ 1 hour)
-    blocks: Vec<f64>,
+    blocks: VecDeque<f64>,
     block_sum: f64,
     block_count: usize,
     block_len: usize,
@@ -18,6 +19,7 @@ pub struct Loudness {
     pub integrated: f32,
     pub recent_lufs: f32,
     pub true_peak_db: f32,
+    true_peak_lin: f32,
     prev: [f32; 2],
 }
 
@@ -27,10 +29,10 @@ impl Loudness {
             sr: 48000.0,
             shelf: [Biquad::new(), Biquad::new()],
             hp: [Biquad::new(), Biquad::new()],
-            blocks: Vec::new(), block_sum: 0.0, block_count: 0, block_len: 4800,
+            blocks: VecDeque::new(), block_sum: 0.0, block_count: 0, block_len: 4800,
             momentary: -70.0, short_term: -70.0, integrated: -70.0,
             recent_lufs: -70.0,
-            true_peak_db: -70.0, prev: [0.0; 2],
+            true_peak_db: -70.0, true_peak_lin: 0.0, prev: [0.0; 2],
         }
     }
     pub fn prepare(&mut self, sr: f32) {
@@ -47,17 +49,23 @@ impl Loudness {
         self.block_sum = 0.0; self.block_count = 0;
         self.momentary = -70.0; self.short_term = -70.0;
         self.integrated = -70.0; self.true_peak_db = -70.0;
+        self.true_peak_lin = 0.0;
         self.recent_lufs = -70.0;
         for b in &mut self.shelf { b.reset(); }
         for b in &mut self.hp { b.reset(); }
     }
     pub fn process(&mut self, frame: [f32; 2]) {
         // True peak estimate: 4x linear-interp oversample points.
+        // Linear-domain max, dB only on a new peak (was 8 log10
+        // per sample); true_peak_db keeps the same value.
         for ch in 0..2 {
             for t in [0.25f32, 0.5, 0.75, 1.0] {
                 let v = (self.prev[ch] + (frame[ch] - self.prev[ch]) * t).abs();
-                let db = 20.0 * (v + 1e-9).log10();
-                if db > self.true_peak_db { self.true_peak_db = db; }
+                if v > self.true_peak_lin {
+                    self.true_peak_lin = v;
+                    let db = 20.0 * (v + 1e-9).log10();
+                    if db > self.true_peak_db { self.true_peak_db = db; }
+                }
             }
         }
         self.prev = frame;
@@ -70,8 +78,10 @@ impl Loudness {
         self.block_count += 1;
         if self.block_count >= self.block_len {
             let mean = self.block_sum / self.block_count as f64;
-            self.blocks.push(mean);
-            if self.blocks.len() > 36000 { self.blocks.remove(0); }
+            self.blocks.push_back(mean);
+            // Ring cap ~1 hour; pop_front is O(1) (Vec::remove(0)
+            // shifted up to 36000 entries every 100 ms).
+            if self.blocks.len() > 36000 { self.blocks.pop_front(); }
             self.block_sum = 0.0; self.block_count = 0;
             self.update_readouts();
         }
@@ -84,21 +94,33 @@ impl Loudness {
         let avg = |count: usize| -> f64 {
             let take = count.min(n);
             if take == 0 { return 0.0; }
-            self.blocks[n - take..].iter().sum::<f64>() / take as f64
+            self.blocks.iter().skip(n - take).sum::<f64>() / take as f64
         };
         self.momentary = Self::lufs_of(avg(4));      // 400 ms
         self.short_term = Self::lufs_of(avg(30));    // 3 s
         self.recent_lufs = Self::lufs_of(avg(100));  // 10 s
-        // Gated integrated: absolute gate -70, relative gate -10 LU.
-        let abs: Vec<f64> = self.blocks.iter().cloned()
-            .filter(|b| Self::lufs_of(*b) > -70.0).collect();
-        if abs.is_empty() { self.integrated = -70.0; return; }
-        let ungated = abs.iter().sum::<f64>() / abs.len() as f64;
-        let rel_thresh = Self::lufs_of(ungated) - 10.0;
-        let gated: Vec<f64> = abs.into_iter()
-            .filter(|b| Self::lufs_of(*b) > rel_thresh).collect();
-        if gated.is_empty() { self.integrated = Self::lufs_of(ungated); return; }
-        self.integrated = Self::lufs_of(gated.iter().sum::<f64>() / gated.len() as f64);
+        // Gated integrated: absolute gate -70 LUFS, relative
+        // gate -10 LU. Done in the linear (mean-square) domain
+        // with no allocation: lufs(ms) > -70  <=>  ms > 10^-6.9309,
+        // and lufs(ms) > lufs(ungated) - 10  <=>  ms > ungated/10.
+        // (Was two Vec allocations and a log10 per stored block —
+        // up to 36000 — every 100 ms on the audio thread.)
+        const ABS_GATE_MS: f64 = 1.1724653045822981e-7; // 10^((-70+0.691)/10)
+        let (mut sum, mut count) = (0f64, 0usize);
+        for b in &self.blocks {
+            if *b > ABS_GATE_MS { sum += b; count += 1; }
+        }
+        if count == 0 { self.integrated = -70.0; return; }
+        let ungated = sum / count as f64;
+        let rel_gate_ms = ungated / 10.0;
+        let (mut gsum, mut gcount) = (0f64, 0usize);
+        for b in &self.blocks {
+            if *b > ABS_GATE_MS && *b > rel_gate_ms {
+                gsum += b; gcount += 1;
+            }
+        }
+        if gcount == 0 { self.integrated = Self::lufs_of(ungated); return; }
+        self.integrated = Self::lufs_of(gsum / gcount as f64);
     }
 }
 
@@ -275,7 +297,37 @@ impl LoudnessController {
 
 #[cfg(test)]
 mod tests {
-    use super::{LoudAction, LoudnessController};
+    use super::{LoudAction, Loudness, LoudnessController};
+
+    #[test]
+    fn linear_gates_match_naive_lufs_gating() {
+        // Deterministic varying-level signal, 30 s: gated
+        // integrated from the linear-domain code must match a
+        // naive per-block LUFS gating of the same blocks.
+        let mut loud = Loudness::new();
+        loud.prepare(48000.0);
+        let mut seed = 0x12345678u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 9) as f32 / (1 << 23) as f32 - 1.0
+        };
+        for i in 0..48000 * 30 {
+            let level = if (i / 48000) % 3 == 0 { 0.02 } else { 0.4 };
+            loud.process([rnd() * level, rnd() * level]);
+        }
+        let blocks: Vec<f64> = loud.blocks.iter().cloned().collect();
+        let abs: Vec<f64> = blocks.iter().cloned()
+            .filter(|b| Loudness::lufs_of(*b) > -70.0).collect();
+        let ungated = abs.iter().sum::<f64>() / abs.len() as f64;
+        let rel = Loudness::lufs_of(ungated) - 10.0;
+        let gated: Vec<f64> = abs.into_iter()
+            .filter(|b| Loudness::lufs_of(*b) > rel).collect();
+        let expect = Loudness::lufs_of(
+            gated.iter().sum::<f64>() / gated.len() as f64);
+        assert!((loud.integrated - expect).abs() < 0.01,
+            "integrated {} vs naive {expect}", loud.integrated);
+        assert!(loud.true_peak_db > -20.0 && loud.true_peak_db < 0.0);
+    }
 
     /// Simulate Shawn's scenario: integrated -14.8, target -14,
     /// recent loudness lagging as a 10 s average of post-gain

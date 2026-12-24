@@ -13,7 +13,7 @@ mod loudness;
 mod updater;
 
 use analysis::{BandStats, ReferenceInfo, Spectrum, EQ_BANDS, EQ_FREQS, EQ_QS};
-use dsp::{soft_clip, Compressor, Limiter, StereoBiquad};
+use dsp::{soft_clip_prepared, Compressor, Limiter, StereoBiquad};
 use loudness::Loudness;
 use nih_plug::prelude::*;
 use std::sync::{Arc, Mutex};
@@ -382,8 +382,11 @@ pub struct MasteringReality {
     ref_pos: usize,
     room_notch: StereoBiquad,
     offline: bool,
-    input_peak_db: f32,
-    live_peak_db: f32,
+    // Input/live peaks tracked in the linear domain, converted
+    // to dB once per block when publishing (was a log10 per
+    // sample). Published values keep the old -70 floor.
+    input_peak_lin: f32,
+    live_peak_lin: f32,
     live_rms_sq: f64,
     corr_acc: [f64; 3],
     input_rms_acc: f64,
@@ -423,7 +426,7 @@ impl Default for MasteringReality {
             spectrum: Spectrum::new(),
             ref_pos: 0,
             room_notch: StereoBiquad::new(),
-            offline: false, input_peak_db: -70.0, live_peak_db: -70.0,
+            offline: false, input_peak_lin: 0.0, live_peak_lin: 0.0,
             live_rms_sq: 0.0, corr_acc: [0.0; 3],
             input_rms_acc: 0.0, input_rms_n: 0,
             coeff_counter: 0, mb_sr: 0.0,
@@ -578,8 +581,8 @@ impl Plugin for MasteringReality {
         };
         if reset {
             self.spectrum.reset();
-            self.input_peak_db = -70.0;
-            self.live_peak_db = -70.0; self.live_rms_sq = 0.0;
+            self.input_peak_lin = 0.0;
+            self.live_peak_lin = 0.0; self.live_rms_sq = 0.0;
             self.input_rms_acc = 0.0; self.input_rms_n = 0;
             self.loudness.reset();
             self.mb_stats.iter_mut().for_each(|b| b.reset());
@@ -605,23 +608,54 @@ impl Plugin for MasteringReality {
         let out_gain = 10f32.powf(p.output_gain.value() / 20.0);
         let mb = p.mb_params();
         let mb_makeup = p.mb_makeup();
+        // Per-block constants (no parameter smoothing in this
+        // plugin, so these are exact): every powf/exp below was
+        // recomputed per sample — trim, low-pass gain, 4x
+        // multiband makeup + compressor coeffs, bus makeup +
+        // coeffs, clip drive, limiter ceiling/release, codec
+        // coefficient, meter decay/alpha.
+        self.spectrum.analyzer_mode = p.analyzer_mode.value().round() as i32;
+        let trim = 10f32.powf(p.input_trim.value() / 20.0);
+        let lowpass_gain = 10f32.powf(p.lowpass_gain.value() / 20.0);
+        let mb_makeup_lin: [f32; 4] =
+            std::array::from_fn(|i| 10f32.powf(mb_makeup[i] / 20.0));
+        let mb_coeffs: [dsp::CompCoeffs; 4] = std::array::from_fn(|i| {
+            Compressor::coeffs(self.sr, mb[i].0, mb[i].1,
+                               MB_ATTACK[i], MB_RELEASE[i])
+        });
+        let bus_coeffs = Compressor::coeffs(
+            self.sr, p.bus_thr.value(), p.bus_ratio.value(),
+            p.bus_attack.value(), p.bus_release.value());
+        let bus_makeup_lin = 10f32.powf(p.bus_makeup.value() / 20.0);
+        let clip = {
+            let drive_db = p.clip_drive.value();
+            if drive_db > 0.01 {
+                let drive = 10f32.powf(drive_db / 20.0);
+                Some((drive, drive.tanh().max(0.5)))
+            } else { None }
+        };
+        let ceiling = 10f32.powf(p.ceiling.value() / 20.0);
+        let limiter_rel = (-1.0 / (0.08 * self.sr)).exp();
+        let codec_a = 1.0 - (-2.0 * std::f32::consts::PI
+            * 16000.0 / self.sr).exp();
+        // Live peak decay ~12 dB/s, as a per-sample linear factor.
+        let live_decay = 10f32.powf(-12.0 / (20.0 * self.sr));
+        let rms_alpha = 1.0 / (self.sr as f64 * 0.25);
         for mut frame in buffer.iter_samples() {
             let mut x = [*frame.get_mut(0).unwrap(), *frame.get_mut(1).unwrap()];
             // Input assessment: raw peak/RMS before trim/chain.
             {
                 let pk = x[0].abs().max(x[1].abs());
-                let pk_db = 20.0 * (pk + 1e-9).log10();
-                if pk_db > self.input_peak_db { self.input_peak_db = pk_db; }
+                if pk > self.input_peak_lin { self.input_peak_lin = pk; }
                 // Live indicator: peak decays ~12 dB/s, RMS ~250 ms EMA.
-                if pk_db > self.live_peak_db { self.live_peak_db = pk_db; }
-                else { self.live_peak_db -= 12.0 / self.sr; }
-                let ms = ((x[0] as f64).powi(2) + (x[1] as f64).powi(2)) * 0.5;
-                let alpha = 1.0 / (self.sr as f64 * 0.25);
-                self.live_rms_sq += alpha * (ms - self.live_rms_sq);
+                if pk > self.live_peak_lin { self.live_peak_lin = pk; }
+                else { self.live_peak_lin *= live_decay; }
+                let (xl, xr) = (x[0] as f64, x[1] as f64);
+                let ms = (xl * xl + xr * xr) * 0.5;
+                self.live_rms_sq += rms_alpha * (ms - self.live_rms_sq);
                 self.input_rms_acc += ms;
                 self.input_rms_n += 1;
             }
-            let trim = 10f32.powf(p.input_trim.value() / 20.0);
             x = [x[0] * trim, x[1] * trim];
             // Analyze the input as it plays through.
             self.spectrum.push_stereo(x[0], x[1], self.sr);
@@ -632,8 +666,7 @@ impl Plugin for MasteringReality {
                 for stage in &mut self.lowpass {
                     for ch in 0..2 { x[ch] = stage.0[ch].process(x[ch]); }
                 }
-                let g = 10f32.powf(p.lowpass_gain.value() / 20.0);
-                x = [x[0] * g, x[1] * g];
+                x = [x[0] * lowpass_gain, x[1] * lowpass_gain];
             }
             for band in &mut self.eq {
                 for ch in 0..2 { x[ch] = band.0[ch].process(x[ch]); }
@@ -647,10 +680,8 @@ impl Plugin for MasteringReality {
                     }
                     self.mb_stats[band].push(0.5 * (b[0] + b[1]));
                     let det = b[0].abs().max(b[1].abs());
-                    let g = self.mb_comp[band].gain(
-                        self.sr, det, mb[band].0, mb[band].1,
-                        MB_ATTACK[band], MB_RELEASE[band]);
-                    let g = g * 10f32.powf(mb_makeup[band] / 20.0);
+                    let g = self.mb_comp[band].gain_with(det, &mb_coeffs[band]);
+                    let g = g * mb_makeup_lin[band];
                     sum[0] += b[0] * g;
                     sum[1] += b[1] * g;
                 }
@@ -658,20 +689,20 @@ impl Plugin for MasteringReality {
             }
             if p.bus_on.value() {
                 let det = x[0].abs().max(x[1].abs());
-                let g = self.bus_comp.gain(
-                    self.sr, det, p.bus_thr.value(), p.bus_ratio.value(),
-                    p.bus_attack.value(), p.bus_release.value());
-                let g = g * 10f32.powf(p.bus_makeup.value() / 20.0);
+                let g = self.bus_comp.gain_with(det, &bus_coeffs);
+                let g = g * bus_makeup_lin;
                 x[0] *= g; x[1] *= g;
             }
-            let drive = p.clip_drive.value();
-            x = [soft_clip(x[0], drive), soft_clip(x[1], drive)];
+            if let Some((drive, denom)) = clip {
+                x = [soft_clip_prepared(x[0], drive, denom),
+                     soft_clip_prepared(x[1], drive, denom)];
+            }
             x = [x[0] * out_gain, x[1] * out_gain];
-            x = self.limiter.process(self.sr, x, p.ceiling.value());
+            x = self.limiter.process_prepared(x, ceiling, limiter_rel);
             self.loudness.process(x);
             self.corr_acc[0] += (x[0] as f64) * (x[1] as f64);
-            self.corr_acc[1] += (x[0] as f64).powi(2);
-            self.corr_acc[2] += (x[1] as f64).powi(2);
+            self.corr_acc[1] += (x[0] as f64) * (x[0] as f64);
+            self.corr_acc[2] += (x[1] as f64) * (x[1] as f64);
             if p.mono_check.value() {
                 let m = 0.5 * (x[0] + x[1]);
                 x = [m, m];
@@ -683,10 +714,8 @@ impl Plugin for MasteringReality {
             // streaming-encode approximation — 16 kHz lowpass +
             // coarse quantization. Clearly a preview, not a codec.
             if p.codec_on.value() && !self.offline {
-                let a = 1.0 - (-2.0 * std::f32::consts::PI
-                    * 16000.0 / self.sr).exp();
                 for ch in 0..2 {
-                    self.codec_lp[ch] += a * (x[ch] - self.codec_lp[ch]);
+                    self.codec_lp[ch] += codec_a * (x[ch] - self.codec_lp[ch]);
                     let q = 2048.0;
                     x[ch] = (self.codec_lp[ch] * q).round() / q;
                 }
@@ -708,7 +737,7 @@ impl Plugin for MasteringReality {
             s.integrated = self.loudness.integrated;
             s.recent_lufs = self.loudness.recent_lufs;
             s.true_peak = self.loudness.true_peak_db;
-            s.limiter_gr = self.limiter.gr_db;
+            s.limiter_gr = self.limiter.gr_db();
             s.bus_gr = self.bus_comp.gr_db;
             for i in 0..4 { s.mb_gr[i] = self.mb_comp[i].gr_db; }
             for i in 0..4 {
@@ -717,8 +746,10 @@ impl Plugin for MasteringReality {
             }
             s.live_spectrum = self.spectrum.live_bins;
             s.live_modes = self.spectrum.live_modes;
-            s.input_peak_db = self.input_peak_db;
-            s.live_input_peak_db = self.live_peak_db.max(-70.0);
+            s.input_peak_db =
+                (20.0 * (self.input_peak_lin + 1e-9).log10()).max(-70.0);
+            s.live_input_peak_db =
+                (20.0 * (self.live_peak_lin + 1e-9).log10()).max(-70.0);
             s.live_input_rms_db =
                 (10.0 * (self.live_rms_sq + 1e-12).log10()) as f32;
             let denom = (self.corr_acc[1] * self.corr_acc[2]).sqrt();

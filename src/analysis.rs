@@ -1,7 +1,7 @@
 //! Spectral analysis for reference curve matching + auto suggestions,
 //! and reference file decoding (MP3/WAV/FLAC via symphonia).
 
-use rustfft::{num_complex::Complex, FftPlanner};
+use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use std::sync::Arc;
 
 pub const EQ_BANDS: usize = 8;
@@ -29,7 +29,20 @@ pub struct Spectrum {
     pub live_modes: [[f32; 64]; 5],
     buffer_r: Vec<f32>,
     pub frames: u64,
-    planner: FftPlanner<f32>,
+    /// Selected analyzer mode (0 Off, 1 L+R sum, 2 L/R, 3 S/M).
+    /// Only the selected traces get an FFT: the sum/mid trace
+    /// rides the band-analysis FFT, so Off/sum cost 1 FFT per
+    /// analyze, S/M 2, L/R 3 (was always 6).
+    pub analyzer_mode: i32,
+    fft: Arc<dyn Fft<f32>>,
+    /// Reused FFT scratch (analyze used to allocate a fresh
+    /// 8192-complex buffer per FFT, plus 5 channel Vecs).
+    scratch: Vec<Complex<f32>>,
+    /// Bin -> live-trace index table (-1 = outside 40 Hz-16 kHz),
+    /// rebuilt only when the sample rate changes; replaces a
+    /// per-bin ln() on every analyze.
+    bin_idx: Vec<i16>,
+    bin_idx_sr: f32,
     window: Vec<f32>,
 }
 
@@ -43,7 +56,11 @@ impl Spectrum {
             pos: 0, filled: 0, since_fft: 0,
             band_db: [0.0; EQ_BANDS], band_energy: [0.0; EQ_BANDS],
             live_bins: [-70.0; 64], live_modes: [[-70.0; 64]; 5], frames: 0,
-            planner: FftPlanner::new(), window,
+            analyzer_mode: 1,
+            fft: FftPlanner::new().plan_fft_forward(FFT_SIZE),
+            scratch: vec![Complex::new(0.0, 0.0); FFT_SIZE],
+            bin_idx: Vec::new(), bin_idx_sr: 0.0,
+            window,
         }
     }
     pub fn reset(&mut self) {
@@ -71,14 +88,19 @@ impl Spectrum {
         }
     }
     fn analyze(&mut self, sr: f32) {
-        let fft = self.planner.plan_fft_forward(FFT_SIZE);
-        let mut buf: Vec<Complex<f32>> = (0..FFT_SIZE)
-            .map(|i| {
-                let s = self.buffer[(self.pos + i) % FFT_SIZE];
-                Complex::new(s * self.window[i], 0.0)
-            })
-            .collect();
-        fft.process(&mut buf);
+        if self.bin_idx_sr != sr {
+            let bin_hz = sr / FFT_SIZE as f32;
+            self.bin_idx = (0..FFT_SIZE / 2).map(|bin| {
+                let f = bin as f32 * bin_hz;
+                if !(40.0..=16000.0).contains(&f) { return -1; }
+                let t = (f.ln() - 40f32.ln()) / (16000f32.ln() - 40f32.ln());
+                ((t * 64.0) as usize).min(63) as i16
+            }).collect();
+            self.bin_idx_sr = sr;
+        }
+        // Sum channel FFT: band curve + sum/mid traces.
+        self.fill_scratch(0);
+        self.fft.process(&mut self.scratch);
         // Band edges: geometric midpoints between centers.
         let mut edges = [0f32; EQ_BANDS + 1];
         edges[0] = 25.0;
@@ -89,7 +111,7 @@ impl Spectrum {
         let bin_hz = sr / FFT_SIZE as f32;
         let mut sums = [0f64; EQ_BANDS];
         let mut counts = [0usize; EQ_BANDS];
-        for (bin, c) in buf.iter().enumerate().take(FFT_SIZE / 2) {
+        for (bin, c) in self.scratch.iter().enumerate().take(FFT_SIZE / 2) {
             let f = bin as f32 * bin_hz;
             if f < edges[0] || f > edges[EQ_BANDS] { continue; }
             let mag2 = (c.norm_sqr()) as f64;
@@ -99,64 +121,32 @@ impl Spectrum {
                 }
             }
         }
-        // Live analyzer bins (before the silence skip so the trace
-        // falls to the floor in quiet parts).
-        {
-            let mut peak = [-70.0f32; 64];
-            for (bin, c) in buf.iter().enumerate().take(FFT_SIZE / 2) {
-                let f = bin as f32 * bin_hz;
-                if !(40.0..=16000.0).contains(&f) { continue; }
-                let t = (f.ln() - 40f32.ln()) / (16000f32.ln() - 40f32.ln());
-                let idx = ((t * 64.0) as usize).min(63);
-                let db = 20.0 * (c.norm() / FFT_SIZE as f32 * 4.0 + 1e-9).log10();
-                if db > peak[idx] { peak[idx] = db; }
-            }
-            for i in 0..64 {
-                let target = peak[i].clamp(-70.0, 6.0);
-                // Fast attack, slow release.
-                self.live_bins[i] = if target > self.live_bins[i] {
-                    self.live_bins[i] + (target - self.live_bins[i]) * 0.7
-                } else {
-                    self.live_bins[i] + (target - self.live_bins[i]) * 0.18
-                };
-            }
-        }
-        // Analyzer modes (TB-style): L+R sum / L / R / Mid / Side.
-        {
-            let chans: [Vec<f32>; 5] = std::array::from_fn(|m| {
-                (0..FFT_SIZE).map(|i| {
-                    let sum = self.buffer[(self.pos + i) % FFT_SIZE];
-                    let r = self.buffer_r[(self.pos + i) % FFT_SIZE];
-                    let l = 2.0 * sum - r;
-                    match m { 0 => sum, 1 => l, 2 => r,
-                              3 => 0.5 * (l + r), _ => 0.5 * (l - r) }
-                }).collect()
-            });
-            for (m, chan) in chans.iter().enumerate() {
-                let mut cbuf: Vec<Complex<f32>> = (0..FFT_SIZE)
-                    .map(|i| Complex::new(chan[i] * self.window[i], 0.0))
-                    .collect();
-                let fft2 = self.planner.plan_fft_forward(FFT_SIZE);
-                fft2.process(&mut cbuf);
-                let mut peak = [-70.0f32; 64];
-                for (bin, c) in cbuf.iter().enumerate().take(FFT_SIZE / 2) {
-                    let f = bin as f32 * bin_hz;
-                    if !(40.0..=16000.0).contains(&f) { continue; }
-                    let t = (f.ln() - 40f32.ln()) / (16000f32.ln() - 40f32.ln());
-                    let idx = ((t * 64.0) as usize).min(63);
-                    let db = 20.0 * (c.norm() / FFT_SIZE as f32 * 4.0 + 1e-9).log10();
-                    if db > peak[idx] { peak[idx] = db; }
-                }
-                for i in 0..64 {
-                    let target = peak[i].clamp(-70.0, 6.0);
-                    self.live_modes[m][i] = if target > self.live_modes[m][i] {
-                        self.live_modes[m][i] + (target - self.live_modes[m][i]) * 0.7
-                    } else {
-                        self.live_modes[m][i] + (target - self.live_modes[m][i]) * 0.18
-                    };
+        // Live traces (before the silence skip so the trace falls
+        // to the floor in quiet parts). Sum (mode 0) and Mid
+        // (mode 3) are the same signal as the band FFT, so both
+        // stay warm for free; only the selected extra traces
+        // (L/R, or Side) pay for their own FFT. Unselected L/R/
+        // Side traces hold their last value until reselected.
+        let peak = self.trace_peak();
+        self.smooth_trace(0, &peak);
+        self.smooth_trace(3, &peak);
+        self.live_bins = self.live_modes[0];
+        match self.analyzer_mode {
+            2 => {
+                for m in [1usize, 2] {
+                    self.fill_scratch(m);
+                    self.fft.process(&mut self.scratch);
+                    let peak = self.trace_peak();
+                    self.smooth_trace(m, &peak);
                 }
             }
-            self.live_bins = self.live_modes[0];
+            3 => {
+                self.fill_scratch(4);
+                self.fft.process(&mut self.scratch);
+                let peak = self.trace_peak();
+                self.smooth_trace(4, &peak);
+            }
+            _ => {}
         }
         // Skip near-silent frames so intros/silence don't skew the curve.
         let total: f64 = sums.iter().sum();
@@ -169,6 +159,56 @@ impl Spectrum {
             }
         }
         self.frames += 1;
+    }
+    /// Window one analyzer channel into the FFT scratch.
+    /// Channels: 0 sum (= 3 mid), 1 L, 2 R, 4 Side.
+    fn fill_scratch(&mut self, mode: usize) {
+        for i in 0..FFT_SIZE {
+            let sum = self.buffer[(self.pos + i) % FFT_SIZE];
+            let v = match mode {
+                0 | 3 => sum,
+                2 => self.buffer_r[(self.pos + i) % FFT_SIZE],
+                _ => {
+                    let r = self.buffer_r[(self.pos + i) % FFT_SIZE];
+                    let l = 2.0 * sum - r;
+                    if mode == 1 { l } else { 0.5 * (l - r) }
+                }
+            };
+            self.scratch[i] = Complex::new(v * self.window[i], 0.0);
+        }
+    }
+    /// 64-bin peak trace (dB) from the FFT scratch. Peaks are
+    /// picked by magnitude and converted to dB once per bin
+    /// (was a log10 per FFT bin); same peak values.
+    fn trace_peak(&self) -> [f32; 64] {
+        let mut best = [Complex::new(0.0f32, 0.0); 64];
+        let mut best_sqr = [0f32; 64];
+        for (bin, c) in self.scratch.iter().enumerate().take(FFT_SIZE / 2) {
+            let idx = self.bin_idx[bin];
+            if idx < 0 { continue; }
+            let sqr = c.norm_sqr();
+            if sqr > best_sqr[idx as usize] {
+                best_sqr[idx as usize] = sqr;
+                best[idx as usize] = *c;
+            }
+        }
+        let mut peak = [-70.0f32; 64];
+        for i in 0..64 {
+            let db = 20.0 * (best[i].norm() / FFT_SIZE as f32 * 4.0 + 1e-9).log10();
+            if db > peak[i] { peak[i] = db; }
+        }
+        peak
+    }
+    fn smooth_trace(&mut self, mode: usize, peak: &[f32; 64]) {
+        for i in 0..64 {
+            let target = peak[i].clamp(-70.0, 6.0);
+            // Fast attack, slow release.
+            self.live_modes[mode][i] = if target > self.live_modes[mode][i] {
+                self.live_modes[mode][i] + (target - self.live_modes[mode][i]) * 0.7
+            } else {
+                self.live_modes[mode][i] + (target - self.live_modes[mode][i]) * 0.18
+            };
+        }
     }
     /// Curve normalized to zero mean across bands (shape only).
     /// The old 1 kHz-only normalization meant any midrange level
@@ -416,14 +456,19 @@ mod eq_tests {
 pub struct BandStats {
     pub peak_db: f32,
     pub rms_db: f32,
+    peak_lin: f32,
     sum_sq: f64,
     count: u64,
 }
 impl BandStats {
     pub fn push(&mut self, x: f32) {
         let a = x.abs();
-        let db = 20.0 * (a + 1e-9).log10();
-        if db > self.peak_db || self.count == 0 { self.peak_db = db; }
+        // Linear-domain peak: dB conversion only on a new max
+        // (was a log10 per sample); same peak_db value.
+        if a > self.peak_lin || self.count == 0 {
+            self.peak_lin = a;
+            self.peak_db = 20.0 * (a + 1e-9).log10();
+        }
         self.sum_sq += (x as f64) * (x as f64);
         self.count += 1;
         if self.count % 4096 == 0 {
@@ -535,5 +580,53 @@ mod learn_progress_tests {
         assert!(learn_progress(20.0, 20.0, 0, true) < 1.0);
         assert_eq!(learn_progress(20.0, 20.0, 3, true), 1.0);
         assert_eq!(learn_progress(60.0, 20.0, 3, false), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod analyzer_mode_tests {
+    use super::Spectrum;
+
+    fn feed(mode: i32) -> Spectrum {
+        let mut spec = Spectrum::new();
+        spec.analyzer_mode = mode;
+        // Stereo signal with real side content, ~0.5 s.
+        for i in 0..24000 {
+            let t = i as f32 / 48000.0;
+            let l = 0.5 * (2.0 * std::f32::consts::PI * 440.0 * t).sin();
+            let r = 0.3 * (2.0 * std::f32::consts::PI * 1320.0 * t).sin();
+            spec.push_stereo(l, r, 48000.0);
+        }
+        spec
+    }
+
+    #[test]
+    fn only_selected_traces_update_band_curve_always_does() {
+        let off = feed(0);
+        let sum = feed(1);
+        let lr = feed(2);
+        let sm = feed(3);
+        // Band curve identical whatever the analyzer mode.
+        for spec in [&off, &sum, &lr, &sm] {
+            assert_eq!(spec.band_db, sum.band_db);
+            assert!(spec.frames > 0);
+            // Sum/mid traces ride the band FFT: always warm.
+            assert!(spec.live_modes[0].iter().any(|v| *v > -60.0));
+            assert_eq!(spec.live_modes[3], spec.live_modes[0]);
+            assert_eq!(spec.live_bins, spec.live_modes[0]);
+        }
+        // Unselected L/R/Side stay at the floor...
+        for spec in [&off, &sum] {
+            assert!(spec.live_modes[1].iter().all(|v| *v == -70.0));
+            assert!(spec.live_modes[2].iter().all(|v| *v == -70.0));
+            assert!(spec.live_modes[4].iter().all(|v| *v == -70.0));
+        }
+        // ...selected ones update, the other pair does not.
+        assert!(lr.live_modes[1].iter().any(|v| *v > -60.0));
+        assert!(lr.live_modes[2].iter().any(|v| *v > -60.0));
+        assert!(lr.live_modes[4].iter().all(|v| *v == -70.0));
+        assert!(sm.live_modes[4].iter().any(|v| *v > -60.0));
+        assert!(sm.live_modes[1].iter().all(|v| *v == -70.0));
+        assert!(sm.live_modes[2].iter().all(|v| *v == -70.0));
     }
 }
