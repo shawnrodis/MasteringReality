@@ -403,6 +403,49 @@ pub struct MasteringReality {
     last_block: usize,
     dyn_smooth: [f32; EQ_BANDS],
     codec_lp: [f32; 2],
+    /// Last A/B reference playback state read from Shared
+    /// (samples + loudness-match gain). The audio thread only
+    /// ever try_locks Shared; on contention it replays this
+    /// cached state for that block instead of blocking.
+    ref_cache: Option<(Arc<Vec<[f32; 2]>>, f32)>,
+}
+
+/// A/B reference state for one audio block, RT-safe: try_lock
+/// only, never blocks the audio thread on the UI and never
+/// panics on a poisoned lock. Contended behaviour is defined:
+/// the last successfully read reference (samples + gain) keeps
+/// playing for that block; if none was ever read (or A/B was
+/// off, which clears the cache), the block plays the processed
+/// chain instead. The next uncontended block refreshes the
+/// cache, so a newly loaded/removed reference or a gain change
+/// lands within a block of the UI letting go.
+fn ab_playback(
+    shared: &Mutex<Shared>,
+    on: bool,
+    cache: &mut Option<(Arc<Vec<[f32; 2]>>, f32)>,
+) -> Option<(Arc<Vec<[f32; 2]>>, f32)> {
+    if !on {
+        *cache = None;
+        return None;
+    }
+    match shared.try_lock() {
+        Ok(s) => match &s.reference {
+            Some(r) => {
+                let gain_db = s.integrated - r.integrated_lufs;
+                let state = (
+                    r.samples.clone(),
+                    10f32.powf(gain_db.clamp(-24.0, 24.0) / 20.0),
+                );
+                *cache = Some(state.clone());
+                Some(state)
+            }
+            None => {
+                *cache = None;
+                None
+            }
+        },
+        Err(_) => cache.clone(),
+    }
 }
 
 impl Default for MasteringReality {
@@ -433,6 +476,7 @@ impl Default for MasteringReality {
             last_block: 0,
             dyn_smooth: [0.0; EQ_BANDS],
             codec_lp: [0.0; 2],
+            ref_cache: None,
         }
     }
 }
@@ -593,17 +637,12 @@ impl Plugin for MasteringReality {
                 b.notch(self.sr, p.room_freq.value(), p.room_q.value(), p.room_gain.value());
             }
         }
-        // A/B reference playback state.
-        let (ref_samples, ref_gain) = if p.ab_ref.value() {
-            let s = self.shared.lock().unwrap();
-            match &s.reference {
-                Some(r) => {
-                    let gain_db = s.integrated - r.integrated_lufs;
-                    (Some(r.samples.clone()), 10f32.powf(gain_db.clamp(-24.0, 24.0) / 20.0))
-                }
-                None => (None, 1.0),
-            }
-        } else { (None, 1.0) };
+        // A/B reference playback state: try_lock only (see
+        // ab_playback) — a contended block replays the cached
+        // reference or falls back to the processed chain, it
+        // never blocks the audio thread on the UI.
+        let ref_play = ab_playback(
+            &self.shared, p.ab_ref.value(), &mut self.ref_cache);
 
         let out_gain = 10f32.powf(p.output_gain.value() / 20.0);
         let mb = p.mb_params();
@@ -720,7 +759,7 @@ impl Plugin for MasteringReality {
                     x[ch] = (self.codec_lp[ch] * q).round() / q;
                 }
             }
-            if let Some(samples) = &ref_samples {
+            if let Some((samples, ref_gain)) = &ref_play {
                 if !samples.is_empty() {
                     let r = samples[self.ref_pos % samples.len()];
                     self.ref_pos += 1;
@@ -792,7 +831,55 @@ nih_export_vst3!(MasteringReality);
 
 #[cfg(test)]
 mod dyn_tests {
-    use super::dynamic_eq_offset;
+    use super::{ab_playback, dynamic_eq_offset, ReferenceInfo, Shared};
+    use std::sync::{Arc, Mutex};
+
+    fn shared_with_reference() -> Mutex<Shared> {
+        Mutex::new(Shared {
+            integrated: -14.0,
+            reference: Some(Arc::new(ReferenceInfo {
+                name: "ref".into(),
+                curve: [0.0; super::EQ_BANDS],
+                integrated_lufs: -20.0,
+                band_dynamics: [(0.0, 0.0); 4],
+                true_peak_db: -1.0,
+                samples: Arc::new(vec![[0.5, -0.5]]),
+                sample_rate: 48000.0,
+            })),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn ab_playback_never_blocks_on_contention() {
+        let shared = shared_with_reference();
+        let mut cache = None;
+        // Uncontended: reference + loudness-match gain (+6 dB).
+        let (samples, gain) = ab_playback(&shared, true, &mut cache).unwrap();
+        assert_eq!(samples[0], [0.5, -0.5]);
+        assert!((gain - 10f32.powf(6.0 / 20.0)).abs() < 1e-6);
+        // Contended (UI holds the lock): the cached state plays
+        // instead of blocking — this call returning at all is
+        // the proof; the old blocking lock would hang here.
+        let _ui = shared.lock().unwrap();
+        let (samples, gain2) = ab_playback(&shared, true, &mut cache).unwrap();
+        assert_eq!(samples[0], [0.5, -0.5]);
+        assert_eq!(gain2, gain);
+        // A/B off clears the cache even while contended, so a
+        // later contended re-enable falls back to the processed
+        // chain (None) rather than replaying a stale reference.
+        assert!(ab_playback(&shared, false, &mut cache).is_none());
+        assert!(ab_playback(&shared, true, &mut cache).is_none());
+    }
+
+    #[test]
+    fn ab_playback_no_reference_is_processed_chain() {
+        let shared = Mutex::new(Shared::default());
+        let mut cache = None;
+        assert!(ab_playback(&shared, true, &mut cache).is_none());
+        let _ui = shared.lock().unwrap();
+        assert!(ab_playback(&shared, true, &mut cache).is_none());
+    }
     #[test]
     fn dynamic_eq_behaviour() {
         assert_eq!(dynamic_eq_offset(-30.0, -24.0, -6.0), 0.0); // below thr

@@ -116,8 +116,9 @@ those quiet moments, an update installs as soon as it is found.
 During a fullscreen game the download and verification still
 happen silently in the background — no focus steal, no prompt —
 and only the restart waits for a safe moment.
-A verified rollback copy of the current version is kept before installing:
-if a new version crashes on its first launch, the next launch
+A verified rollback copy of the current build is kept before installing
+(same-version patches included):
+if a new build crashes on its first launch, the next launch
 rolls back automatically and logs it, and a failed download or
 verification simply leaves the current version running. The App
 section always shows a status line with the version, last check
@@ -131,6 +132,15 @@ both. If your DAW has the plugin loaded during an update, the standalone updates
 
 Current release is **v0.2.4**, which made that standalone update
 fully automatic (opening + periodic, staged while audio plays).
+Patched 2026-12-24: A/B reference playback no longer blocks
+the audio thread on the UI lock — a contended block keeps
+playing the last reference state instead of waiting — and
+same-version patches now keep a rollback copy too: the
+installed standalone and VST3 are backed up before the patch
+installs, so a patch that crashes on first launch rolls back
+to the previous build automatically (the VST3 restore still
+waits for your DAW to close if it has the plugin loaded).
+Same v0.2.4, rebuilt in place.
 Patched 2026-12-24: update timing simplified — an update
 installs and restarts as soon as it is found, deferring only
 while audio plays or another app is fullscreen.

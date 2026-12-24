@@ -22,8 +22,9 @@
 //! download/verify still runs silently in the background
 //! (no focus steal, no prompt); only the restart/install
 //! exit defers to a safe moment. A
-//! verified rollback copy of the current version is kept
-//! before installing: if the new version crashes on its
+//! verified rollback copy of the current build is kept
+//! before installing (same-version patches included): if
+//! the new build crashes on its
 //! first launch, the next launch rolls back and logs it. A
 //! failed download/verify installs nothing, so the current
 //! version simply keeps running. Before any install exit the editor
@@ -991,15 +992,25 @@ fn open_url(url: &str) -> Result<(), String> {
         "could not open the browser ({e}); download it manually: {url}"))
 }
 
-// Rollback: before an update installs, the current version's
-// verified installer is kept in the state dir and a
+// Rollback: before an update installs, a rollback copy of
+// the current build is kept in the state dir and a
 // first-launch marker is written. The reopened app clears
 // the marker once its editor is up. If it crashes before
-// that, the next launch rolls back to the kept installer
-// (standalone + VST3 together), logs it, and leaves a note.
-// A failed download/verify never installs anything, so the
-// current version simply keeps running: that is the
-// verify-failure rollback.
+// that, the next launch rolls back (standalone + VST3
+// together), logs it, and leaves a note. A failed
+// download/verify never installs anything, so the current
+// version simply keeps running: that is the verify-failure
+// rollback.
+//
+// A version upgrade keeps the current version's verified
+// installer (still downloadable from its own release). A
+// same-version patch cannot: the patch replaced that
+// release's asset, so re-downloading "the current version"
+// would fetch the patched build itself. Same-version
+// patches therefore keep copies of the installed standalone
+// exe and VST3 file, restored by an elevated helper (the
+// VST3 is staged for the pending-swap waiter when a DAW
+// has it loaded, never swapped under the DAW).
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FirstLaunchMarker {
@@ -1013,17 +1024,31 @@ pub struct FirstLaunchMarker {
     /// rollback can suppress auto-reinstalling that exact
     /// asset. Empty in markers written by older builds.
     pub target_fingerprint: String,
+    /// "installer" (version upgrade; rollback_installer is
+    /// the kept installer) or "files" (same-version patch;
+    /// rollback_installer is the backup directory holding
+    /// copies of the installed standalone + VST3).
+    /// "installer" in markers written by older builds.
+    pub rollback_kind: String,
+    /// Files kind only: where the backed-up standalone exe
+    /// goes back to.
+    pub rollback_standalone_dest: String,
+    /// Files kind only: where the backed-up VST3 goes back
+    /// to (empty when no VST3 was installed to back up).
+    pub rollback_vst3_dest: String,
 }
 
 pub fn write_first_launch_marker_in(dir: &Path,
                                     marker: &FirstLaunchMarker)
     -> Result<(), String> {
     write_state(dir, FIRST_LAUNCH_FILE, &format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         marker.target_version, marker.attempts,
         marker.rollback_version, marker.rollback_fingerprint,
         marker.rollback_installer, marker.rollback_url,
-        marker.target_fingerprint))
+        marker.target_fingerprint, marker.rollback_kind,
+        marker.rollback_standalone_dest,
+        marker.rollback_vst3_dest))
 }
 
 pub fn read_first_launch_marker_in(dir: &Path)
@@ -1043,12 +1068,32 @@ pub fn read_first_launch_marker_in(dir: &Path)
         rollback_url: lines[5].trim().to_string(),
         target_fingerprint: lines.get(6)
             .map(|l| l.trim().to_string()).unwrap_or_default(),
+        rollback_kind: lines.get(7)
+            .map(|l| l.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .unwrap_or_else(|| "installer".to_string()),
+        rollback_standalone_dest: lines.get(8)
+            .map(|l| l.trim().to_string()).unwrap_or_default(),
+        rollback_vst3_dest: lines.get(9)
+            .map(|l| l.trim().to_string()).unwrap_or_default(),
     })
 }
 
-pub fn clear_first_launch_marker() {
-    let _ = std::fs::remove_file(state_dir().join(FIRST_LAUNCH_FILE));
+fn clear_marker_file(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(FIRST_LAUNCH_FILE));
 }
+
+/// The editor is up: this launch survived, so the guard
+/// stands down and the same-version file backup (if any)
+/// has done its job. The guard itself uses clear_marker_file
+/// so it never deletes the backup it is about to restore.
+pub fn clear_first_launch_marker() {
+    let dir = state_dir();
+    clear_marker_file(&dir);
+    let _ = std::fs::remove_dir_all(dir.join(ROLLBACK_FILES_DIR));
+}
+
+const ROLLBACK_FILES_DIR: &str = "rollback-files";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuardDecision {
@@ -1063,28 +1108,140 @@ pub enum GuardDecision {
     Rollback,
 }
 
+/// Decide the guard from the marker, the running version,
+/// and the recorded installed fingerprint. A same-version
+/// patch keeps the version number, so version alone cannot
+/// tell "patched build landed" from "install never landed,
+/// old build relaunched": the install helper records the
+/// target fingerprint on success, so only that proves the
+/// patch landed. Without it the marker clears (the install
+/// failure/backoff path owns that case) instead of counting
+/// the old build's launch as the patch's first launch.
 pub fn guard_decision(marker: &FirstLaunchMarker,
-                      current: &str) -> GuardDecision {
+                      current: &str,
+                      installed_fingerprint: Option<&str>)
+    -> GuardDecision {
     if marker.target_version != current {
-        GuardDecision::ClearAndContinue
-    } else if marker.attempts == 0 {
+        return GuardDecision::ClearAndContinue;
+    }
+    if marker.rollback_version == marker.target_version {
+        let landed = !marker.target_fingerprint.is_empty()
+            && installed_fingerprint
+                == Some(marker.target_fingerprint.as_str());
+        if !landed {
+            return GuardDecision::ClearAndContinue;
+        }
+    }
+    if marker.attempts == 0 {
         GuardDecision::CountAttempt
     } else {
         GuardDecision::Rollback
     }
 }
 
-/// Download + verify the current version's installer into the
-/// state dir as the rollback copy. Best effort: failure is
-/// logged and the update proceeds without a rollback copy.
-fn prepare_rollback(current: &str, target: &ReleaseInfo) {
-    if target.version == current {
-        return;
+/// Where the installed VST3 file lives: the folder chosen
+/// at install time (registry), else the standard Common
+/// Files VST3 folder.
+fn installed_vst3_path() -> PathBuf {
+    let dir = registry_value("VST3Dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let pf = std::env::var("ProgramFiles")
+                .unwrap_or_else(|_| r"C:\Program Files".into());
+            PathBuf::from(pf).join("Common Files").join("VST3")
+        });
+    dir.join("MasteringReality.vst3")
+        .join("Contents").join("x86_64-win")
+        .join("MasteringReality.vst3")
+}
+
+fn copy_verified_pe(src: &Path, dest: &Path)
+    -> Result<(), String> {
+    let bytes = std::fs::read(src).map_err(|e| format!(
+        "could not read {}: {e}", src.display()))?;
+    if bytes.len() < 2 || &bytes[0..2] != b"MZ" {
+        return Err(format!(
+            "{} does not look like a Windows binary",
+            src.display()));
     }
+    std::fs::write(dest, &bytes).map_err(|e| format!(
+        "could not write {}: {e}", dest.display()))?;
+    let kept = std::fs::metadata(dest)
+        .map_err(|e| e.to_string())?.len();
+    if kept != bytes.len() as u64 {
+        return Err(format!(
+            "rollback copy of {} is incomplete",
+            src.display()));
+    }
+    Ok(())
+}
+
+/// Same-version rollback copy: the installed standalone exe
+/// and VST3 file, copied into state_dir/rollback-files and
+/// verified (PE magic, exact size). The VST3 is optional —
+/// a standalone-only install backs up just the exe — but
+/// the standalone must copy cleanly or there is no guard.
+pub fn backup_current_files_in(dir: &Path,
+                               standalone_src: &Path,
+                               vst3_src: Option<&Path>)
+    -> Result<PathBuf, String> {
+    let backup = dir.join(ROLLBACK_FILES_DIR);
+    let _ = std::fs::remove_dir_all(&backup);
+    std::fs::create_dir_all(&backup)
+        .map_err(|e| e.to_string())?;
+    copy_verified_pe(
+        standalone_src, &backup.join("MasteringReality.exe"))?;
+    if let Some(vst3) = vst3_src {
+        copy_verified_pe(
+            vst3, &backup.join("MasteringReality.vst3"))?;
+    }
+    Ok(backup)
+}
+
+/// Keep a rollback copy of the current build and arm the
+/// first-launch guard. Best effort: failure is logged and
+/// the update proceeds without a rollback copy.
+fn prepare_rollback(current: &str, target: &ReleaseInfo) {
     let result = (|| -> Result<FirstLaunchMarker, String> {
+        let dir = state_dir();
+        if target.version == current {
+            // Same-version patch: the release asset is the
+            // patched build, so keep the installed files.
+            let standalone = relaunch_path();
+            let vst3 = installed_vst3_path();
+            let vst3_src = if vst3.is_file() {
+                Some(vst3.as_path())
+            } else {
+                None
+            };
+            let backup = backup_current_files_in(
+                &dir, &standalone, vst3_src)?;
+            return Ok(FirstLaunchMarker {
+                target_version: target.version.clone(),
+                attempts: 0,
+                rollback_version: current.to_string(),
+                // Baseline to restore after a rollback, so
+                // patch detection compares against the build
+                // actually restored.
+                rollback_fingerprint:
+                    read_trimmed(&dir.join(INSTALLED_FILE))
+                        .unwrap_or_default(),
+                rollback_installer:
+                    backup.to_string_lossy().to_string(),
+                rollback_url: target.html_url.clone(),
+                target_fingerprint: target.fingerprint(),
+                rollback_kind: "files".into(),
+                rollback_standalone_dest:
+                    standalone.to_string_lossy().to_string(),
+                rollback_vst3_dest: if vst3_src.is_some() {
+                    vst3.to_string_lossy().to_string()
+                } else {
+                    String::new()
+                },
+            });
+        }
         let old = fetch_release_tag(current)?;
         let downloaded = download_installer(&old)?;
-        let dir = state_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let kept = dir.join(format!(
             "rollback-{}", old.installer_name));
@@ -1098,6 +1255,9 @@ fn prepare_rollback(current: &str, target: &ReleaseInfo) {
             rollback_installer: kept.to_string_lossy().to_string(),
             rollback_url: old.html_url.clone(),
             target_fingerprint: target.fingerprint(),
+            rollback_kind: "installer".into(),
+            rollback_standalone_dest: String::new(),
+            rollback_vst3_dest: String::new(),
         })
     })();
     match result {
@@ -1115,6 +1275,213 @@ fn prepare_rollback(current: &str, target: &ReleaseInfo) {
     }
 }
 
+/// Same-version files rollback, as (outer, inner) PowerShell.
+/// The outer script (non-elevated) waits for this process to
+/// exit, runs the inner script elevated (one UAC prompt, like
+/// the installer), records the restored fingerprint only on
+/// success, and relaunches. The inner script copies the
+/// backed-up standalone over the patched one and restores
+/// the VST3 — staged through the pending-swap waiter when a
+/// DAW has it loaded, never swapped under the DAW. The
+/// rolled-back suppression record is deliberately left in
+/// place so the crashed patch is not auto-installed again.
+pub fn files_rollback_scripts(
+    marker: &FirstLaunchMarker,
+    dir: &Path,
+    swap_script: &Path,
+    inner_script: &Path,
+    pid: u32,
+) -> (String, String) {
+    let backup = PathBuf::from(&marker.rollback_installer);
+    let standalone_dest =
+        PathBuf::from(&marker.rollback_standalone_dest);
+    let install_dir = standalone_dest.parent()
+        .map(|p| p.to_path_buf()).unwrap_or_default();
+    let pending_dir = install_dir.join("pending-vst3");
+    let inner = r#"$ErrorActionPreference = 'Stop'
+$backupExe = __BACKUP_EXE__
+$standaloneDest = __STANDALONE_DEST__
+$backupVst3 = __BACKUP_VST3__
+$vst3Dest = __VST3_DEST__
+$pendingDir = __PENDING_DIR__
+$swapScript = __SWAP_SCRIPT__
+try {
+  Copy-Item -LiteralPath $backupExe -Destination $standaloneDest -Force
+  if ($vst3Dest -ne '') {
+    $locked = $false
+    if (Test-Path -LiteralPath $vst3Dest) {
+      try {
+        $stream = [IO.File]::Open($vst3Dest, 'Open', 'ReadWrite', 'None')
+        $stream.Close()
+      } catch { $locked = $true }
+    }
+    if ($locked) {
+      # DAW has the plugin loaded: stage the restored VST3
+      # and let the pending-swap waiter finish once it closes.
+      New-Item -ItemType Directory -Force -Path $pendingDir | Out-Null
+      Copy-Item -LiteralPath $backupVst3 -Destination (Join-Path $pendingDir 'MasteringReality.vst3') -Force
+      Copy-Item -LiteralPath $swapScript -Destination (Join-Path $pendingDir 'pending-vst3-swap.ps1') -Force
+      New-Item -Path 'HKLM:\Software\MasteringReality' -Force | Out-Null
+      Set-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Value $vst3Dest
+      Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $pendingDir 'pending-vst3-swap.ps1')
+    } else {
+      $vst3Dir = Split-Path -Parent $vst3Dest
+      New-Item -ItemType Directory -Force -Path $vst3Dir | Out-Null
+      Copy-Item -LiteralPath $backupVst3 -Destination $vst3Dest -Force
+      Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue
+    }
+  }
+  exit 0
+} catch {
+  exit 1
+}
+"#
+    .replace("__BACKUP_EXE__",
+             &ps_quote(&backup.join("MasteringReality.exe")
+                 .to_string_lossy()))
+    .replace("__STANDALONE_DEST__",
+             &ps_quote(&standalone_dest.to_string_lossy()))
+    .replace("__BACKUP_VST3__",
+             &ps_quote(&backup.join("MasteringReality.vst3")
+                 .to_string_lossy()))
+    .replace("__VST3_DEST__",
+             &ps_quote(&marker.rollback_vst3_dest))
+    .replace("__PENDING_DIR__",
+             &ps_quote(&pending_dir.to_string_lossy()))
+    .replace("__SWAP_SCRIPT__",
+             &ps_quote(&swap_script.to_string_lossy()));
+    let outer = r#"$ErrorActionPreference = 'Stop'
+$inner = __INNER__
+$stateDir = __STATE_DIR__
+$relaunch = __RELAUNCH__
+$restoredFingerprint = __RESTORED_FP__
+$releaseUrl = __RELEASE_URL__
+$backupDir = __BACKUP_DIR__
+$appPid = __PID__
+$closed = $false
+$restored = $false
+try {
+  $deadline = (Get-Date).AddSeconds(120)
+  while ((Get-Process -Id $appPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 250 }
+  if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw 'Mastering Reality did not close, so the rollback was not restored.' }
+  $closed = $true
+  $proc = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$inner
+  if ($proc.ExitCode -ne 0) { throw 'The rollback copy could not be restored.' }
+  $restored = $true
+  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+  if ($restoredFingerprint -ne '') {
+    Set-Content -LiteralPath (Join-Path $stateDir 'installed-fingerprint.txt') -Value $restoredFingerprint -NoNewline -Encoding ASCII
+  } else {
+    Remove-Item -LiteralPath (Join-Path $stateDir 'installed-fingerprint.txt') -Force -ErrorAction SilentlyContinue
+  }
+  Remove-Item -LiteralPath (Join-Path $stateDir 'pending-fingerprint.txt') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $stateDir 'staged-update.txt') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+} catch {
+  try {
+    New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+    $note = 'The patched build crashed on its first launch and the rollback did not finish: ' + $_.Exception.Message + ' Use Reinstall / patch or Manual to download it yourself: ' + $releaseUrl
+    Set-Content -LiteralPath (Join-Path $stateDir 'update-failure.txt') -Value $note -Encoding ASCII
+  } catch { }
+}
+try {
+  if ($closed -and (Test-Path -LiteralPath $relaunch)) { Start-Process -FilePath $relaunch }
+} catch { }
+"#
+    .replace("__INNER__",
+             &ps_quote(&inner_script.to_string_lossy()))
+    .replace("__STATE_DIR__", &ps_quote(&dir.to_string_lossy()))
+    .replace("__RELAUNCH__",
+             &ps_quote(&standalone_dest.to_string_lossy()))
+    .replace("__RESTORED_FP__",
+             &ps_quote(&marker.rollback_fingerprint))
+    .replace("__RELEASE_URL__", &ps_quote(&marker.rollback_url))
+    .replace("__BACKUP_DIR__",
+             &ps_quote(&backup.to_string_lossy()))
+    .replace("__PID__", &pid.to_string());
+    (outer, inner)
+}
+
+/// Launch the same-version files rollback. Returns true when
+/// the helper was spawned and the caller must exit. The
+/// backup is re-verified (present, PE magic) before anything
+/// runs; a missing/corrupt standalone backup means no
+/// rollback — the caller keeps running and logs it.
+fn launch_files_rollback(marker: &FirstLaunchMarker,
+                         dir: &Path) -> bool {
+    require_standalone().is_ok() && {
+        let backup = PathBuf::from(&marker.rollback_installer);
+        let exe = backup.join("MasteringReality.exe");
+        let verified = std::fs::read(&exe)
+            .map(|b| b.len() > 100_000 && &b[0..2] == b"MZ")
+            .unwrap_or(false);
+        if !verified {
+            crate::diag::error(format!(
+                "update: rollback copy missing or invalid at {}; staying on the patched build, use Manual: {}",
+                exe.display(), marker.rollback_url));
+            return false;
+        }
+        if !marker.rollback_vst3_dest.is_empty()
+            && !backup.join("MasteringReality.vst3").is_file()
+        {
+            crate::diag::error(
+                "update: rollback VST3 copy missing; restoring the standalone only".into());
+        }
+        #[cfg(not(windows))]
+        {
+            crate::diag::error(
+                "update: files rollback is Windows-only".into());
+            false
+        }
+        #[cfg(windows)]
+        {
+            let install_dir =
+                PathBuf::from(&marker.rollback_standalone_dest)
+                    .parent().map(|p| p.to_path_buf())
+                    .unwrap_or_default();
+            let pending = install_dir.join("pending-vst3")
+                .join("MasteringReality.vst3");
+            let log = install_dir.join("pending-vst3")
+                .join("pending-vst3.log");
+            let swap_script = std::env::temp_dir()
+                .join("MasteringReality-rollback-vst3-swap.ps1");
+            let inner_script = std::env::temp_dir()
+                .join("MasteringReality-rollback-inner.ps1");
+            let outer_script = std::env::temp_dir()
+                .join("MasteringReality-rollback.ps1");
+            let (outer, inner) = files_rollback_scripts(
+                marker, dir, &swap_script, &inner_script,
+                std::process::id());
+            let swap = pending_swap_script(
+                &pending,
+                Path::new(&marker.rollback_vst3_dest),
+                &log);
+            let launched = std::fs::write(&swap_script, swap)
+                .and_then(|()| std::fs::write(&inner_script, inner))
+                .and_then(|()| std::fs::write(&outer_script, outer))
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-ExecutionPolicy",
+                               "Bypass", "-WindowStyle", "Hidden",
+                               "-File"])
+                        .arg(&outer_script)
+                        .spawn()
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                });
+            match launched {
+                Ok(()) => true,
+                Err(e) => {
+                    crate::diag::error(format!(
+                        "update: rollback helper failed to start ({e}); staying on the patched build"));
+                    false
+                }
+            }
+        }
+    }
+}
+
 /// Standalone entry guard, run before the editor/audio start.
 /// Returns true when a rollback install was launched and the
 /// caller must exit so the helper can swap and relaunch.
@@ -1126,9 +1493,10 @@ pub fn first_launch_guard(current: &str) -> bool {
     let Some(marker) = read_first_launch_marker_in(&dir) else {
         return false;
     };
-    match guard_decision(&marker, current) {
+    let installed = read_trimmed(&dir.join(INSTALLED_FILE));
+    match guard_decision(&marker, current, installed.as_deref()) {
         GuardDecision::ClearAndContinue => {
-            clear_first_launch_marker();
+            clear_marker_file(&dir);
             false
         }
         GuardDecision::CountAttempt => {
@@ -1144,7 +1512,7 @@ pub fn first_launch_guard(current: &str) -> bool {
             crate::diag::error(format!(
                 "update: v{current} crashed on first launch; rolling back to v{}",
                 marker.rollback_version));
-            clear_first_launch_marker();
+            clear_marker_file(&dir);
             // Never auto-install the exact build that just
             // crashed again (that would loop install -> crash
             // -> rollback forever). A re-patched asset has a
@@ -1156,10 +1524,19 @@ pub fn first_launch_guard(current: &str) -> bool {
                 marker.target_fingerprint.clone()
             };
             let _ = write_state(&dir, ROLLED_BACK_FILE, &suppress);
-            let note = format!(
-                "Version {current} crashed on its first launch, so it was rolled back to version {}. The diagnostics log has the details.",
-                marker.rollback_version);
+            let note = if marker.rollback_version == current {
+                format!(
+                    "The patched build of version {current} crashed on its first launch, so the previous build was restored. The diagnostics log has the details.")
+            } else {
+                format!(
+                    "Version {current} crashed on its first launch, so it was rolled back to version {}. The diagnostics log has the details.",
+                    marker.rollback_version)
+            };
             let _ = write_state(&dir, FAILURE_FILE, &note);
+            if marker.rollback_kind == "files" {
+                crate::diag::flush_force();
+                return launch_files_rollback(&marker, &dir);
+            }
             // Re-verify the kept installer against its
             // recorded fingerprint before running it.
             let fp: Vec<&str> =
@@ -2038,23 +2415,120 @@ mod updater_tests {
                 "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.3".into(),
             target_fingerprint:
                 "MasteringReality-Setup-0.2.4.exe|200|t|sha256:bbb".into(),
+            rollback_kind: "installer".into(),
+            rollback_standalone_dest: String::new(),
+            rollback_vst3_dest: String::new(),
         };
         // Install never landed (still old version): clear.
-        assert_eq!(guard_decision(&marker, "0.2.3"),
+        assert_eq!(guard_decision(&marker, "0.2.3", None),
                    GuardDecision::ClearAndContinue);
         // First launch of the new version: count it.
-        assert_eq!(guard_decision(&marker, "0.2.4"),
+        assert_eq!(guard_decision(&marker, "0.2.4", None),
                    GuardDecision::CountAttempt);
         // Second launch without the editor clearing: rollback.
         let mut crashed = marker.clone();
         crashed.attempts = 1;
-        assert_eq!(guard_decision(&crashed, "0.2.4"),
+        assert_eq!(guard_decision(&crashed, "0.2.4", None),
                    GuardDecision::Rollback);
         // Marker round-trips through the state dir.
         let dir = temp_state_dir();
         write_first_launch_marker_in(&dir, &marker).unwrap();
         assert_eq!(read_first_launch_marker_in(&dir), Some(marker));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_version_patch_guard_and_files_backup() {
+        let target_fp =
+            "MasteringReality-Setup-0.2.4.exe|201|t2|sha256:ccc";
+        let old_fp =
+            "MasteringReality-Setup-0.2.4.exe|200|t1|sha256:bbb";
+        let marker = FirstLaunchMarker {
+            target_version: "0.2.4".into(),
+            attempts: 0,
+            rollback_version: "0.2.4".into(),
+            rollback_fingerprint: old_fp.into(),
+            rollback_installer: r"C:\state\rollback-files".into(),
+            rollback_url:
+                "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.4".into(),
+            target_fingerprint: target_fp.into(),
+            rollback_kind: "files".into(),
+            rollback_standalone_dest:
+                r"C:\Program Files\Mastering Reality\MasteringReality.exe".into(),
+            rollback_vst3_dest:
+                r"C:\Program Files\Common Files\VST3\MasteringReality.vst3\Contents\x86_64-win\MasteringReality.vst3".into(),
+        };
+        // Patch never landed (installed fingerprint is still
+        // the old build's): clear, do not count the old
+        // build's launch as the patch's first launch.
+        assert_eq!(
+            guard_decision(&marker, "0.2.4", Some(old_fp)),
+            GuardDecision::ClearAndContinue);
+        assert_eq!(guard_decision(&marker, "0.2.4", None),
+                   GuardDecision::ClearAndContinue);
+        // Patch landed (helper recorded its fingerprint):
+        // first launch counts, second without proof rolls back.
+        assert_eq!(
+            guard_decision(&marker, "0.2.4", Some(target_fp)),
+            GuardDecision::CountAttempt);
+        let mut crashed = marker.clone();
+        crashed.attempts = 1;
+        assert_eq!(
+            guard_decision(&crashed, "0.2.4", Some(target_fp)),
+            GuardDecision::Rollback);
+        // Marker round-trips, files fields included.
+        let dir = temp_state_dir();
+        write_first_launch_marker_in(&dir, &marker).unwrap();
+        assert_eq!(read_first_launch_marker_in(&dir),
+                   Some(marker.clone()));
+        // A marker from an older build (7 lines) still parses
+        // as an installer rollback.
+        write_state(&dir, FIRST_LAUNCH_FILE,
+            "0.2.4\n0\n0.2.3\nfp-old\nC:\\state\\rollback.exe\nhttps://example.invalid\nfp-new")
+            .unwrap();
+        let old = read_first_launch_marker_in(&dir).unwrap();
+        assert_eq!(old.rollback_kind, "installer");
+        assert_eq!(old.target_fingerprint, "fp-new");
+        // Files backup copies and verifies both binaries.
+        let src = temp_state_dir();
+        std::fs::create_dir_all(&src).unwrap();
+        let exe = src.join("MasteringReality.exe");
+        let vst3 = src.join("MasteringReality.vst3");
+        std::fs::write(&exe, b"MZ-standalone").unwrap();
+        std::fs::write(&vst3, b"MZ-vst3").unwrap();
+        let backup = backup_current_files_in(
+            &dir, &exe, Some(&vst3)).unwrap();
+        assert_eq!(
+            std::fs::read(backup.join("MasteringReality.exe"))
+                .unwrap(),
+            b"MZ-standalone");
+        assert_eq!(
+            std::fs::read(backup.join("MasteringReality.vst3"))
+                .unwrap(),
+            b"MZ-vst3");
+        // A non-binary standalone refuses the backup (the
+        // update then proceeds without a guard, logged).
+        std::fs::write(&exe, b"not a binary").unwrap();
+        assert!(backup_current_files_in(&dir, &exe, None)
+            .is_err());
+        // Rollback scripts: elevated restore, VST3 staged
+        // when locked, suppression record kept.
+        let (outer, inner) = files_rollback_scripts(
+            &marker, &dir,
+            Path::new(r"C:\Temp\swap.ps1"),
+            Path::new(r"C:\Temp\inner.ps1"), 4242);
+        assert!(outer.contains("-Verb RunAs"));
+        assert!(outer.contains("Get-Process -Id $appPid"));
+        assert!(outer.contains("installed-fingerprint.txt"));
+        assert!(!outer.contains("rolled-back-fingerprint"));
+        assert!(!inner.contains("rolled-back-fingerprint"));
+        assert!(inner.contains("Copy-Item -LiteralPath $backupExe"));
+        assert!(inner.contains("PendingVST3"));
+        assert!(inner.contains("pending-vst3-swap.ps1"));
+        assert!(!outer.contains("__"));
+        assert!(!inner.contains("__"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&src);
     }
 
     #[test]
