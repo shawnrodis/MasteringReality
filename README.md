@@ -109,8 +109,8 @@ default, no button press: it checks on every opening and every
 downloads, verifies, installs, and reopens itself with your knob
 settings restored. If audio is playing when an update is found, it
 is staged instead and installs at the next idle moment — audio
-quiet for a minute, nothing fullscreen, and outside the Tue-Sat
-12:30-21:00 ET shift — or on the next opening; it never cuts a
+quiet for a minute, nothing fullscreen — or on the next
+opening; it never cuts a
 session off mid-playback. There is no rollout delay: outside
 those quiet moments, an update installs as soon as it is found.
 During a fullscreen game the download and verification still
@@ -131,6 +131,11 @@ both. If your DAW has the plugin loaded during an update, the standalone updates
 
 Current release is **v0.2.4**, which made that standalone update
 fully automatic (opening + periodic, staged while audio plays).
+Patched 2026-12-24: updates no longer wait out work hours —
+that deferral is removed entirely; an update installs and
+restarts as soon as it is found, deferring only while audio
+plays or another app is fullscreen. No schedule or calendar
+has any impact on the app.
 Patched 2026-12-24: lighter on the audio thread, same sound —
 the spectrum analyzer only runs FFTs for the mode you selected
 (Off/sum 1 FFT instead of 6, S/M 2, L/R 3; unselected traces
@@ -141,9 +146,8 @@ coefficients) is computed once per block. The VST3 still never
 updates itself; the standalone update path is unchanged.
 Patched 2026-12-24: removed the one-hour staged-rollout wait
 (server machines no longer go first) — updates install as soon
-as they are found, still deferring only while audio plays,
-another app is fullscreen, or during the Tue-Sat 12:30-21:00 ET
-shift. The VST3 swap-when-DAW-closed behaviour is unchanged.
+as they are found. The VST3 swap-when-DAW-closed behaviour
+is unchanged.
 Patched again 2026-12-24 after an auto-install audit: a build
 that crashes on first launch and rolls back is not
 auto-installed again (a patched build still is; Reinstall /

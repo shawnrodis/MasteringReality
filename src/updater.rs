@@ -15,9 +15,9 @@
 //! is staged instead of killing the session mid-playback. It
 //! installs once the audio has been quiet for a full minute,
 //! or on the next opening, whichever comes first. The same
-//! deferral applies while another app is fullscreen and
-//! during Shawn's Tue-Sat 12:30-21:00 ET shift (manual
-//! Update now bypasses every deferral). There is no rollout
+//! deferral applies while another app is fullscreen (manual
+//! Update now bypasses every deferral). No schedule/calendar
+//! deferral of any kind. There is no rollout
 //! delay: outside those quiet moments an update installs as
 //! soon as it is found. During a fullscreen game the
 //! download/verify still runs silently in the background
@@ -862,17 +862,6 @@ pub fn format_eastern_hm(unix: i64) -> String {
     format!("{h:02}:{m:02} ET")
 }
 
-/// Quiet-restart window: Shawn's TriMedx shift, Tue-Sat
-/// 12:30-21:00 ET. An automatic restart defers to the next
-/// idle moment outside it; manual Update now bypasses.
-pub fn in_shift_window(unix: i64) -> bool {
-    let (weekday, hour, minute) = eastern_parts(unix);
-    // Tue=2 .. Sat=6
-    (2..=6).contains(&weekday)
-        && (hour * 60 + minute) >= 12 * 60 + 30
-        && (hour * 60 + minute) < 21 * 60
-}
-
 /// A foreground window covering the whole screen (a game or
 /// DAW in fullscreen) defers the automatic restart so the
 /// UAC prompt never steals focus mid-session.
@@ -943,19 +932,17 @@ pub fn fullscreen_other_app() -> bool {
 pub struct DeferReasons {
     pub audio: bool,
     pub fullscreen: bool,
-    pub shift: bool,
 }
 
 impl DeferReasons {
     pub fn any(&self) -> bool {
-        self.audio || self.fullscreen || self.shift
+        self.audio || self.fullscreen
     }
 
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
         if self.audio { parts.push("audio is playing"); }
         if self.fullscreen { parts.push("another app is fullscreen"); }
-        if self.shift { parts.push("it is during your shift (Tue-Sat 12:30-21:00 ET)"); }
         parts.join(", ")
     }
 }
@@ -1986,8 +1973,6 @@ mod updater_tests {
                                ..Default::default() }.any());
         assert!(DeferReasons { fullscreen: true,
                                ..Default::default() }.any());
-        assert!(DeferReasons { shift: true,
-                               ..Default::default() }.any());
     }
 
     #[test]
@@ -2020,20 +2005,8 @@ mod updater_tests {
     }
 
     #[test]
-    fn shift_window_eastern_with_dst() {
-        // Thu 2026-12-24 13:00 EST = 18:00 UTC: in shift.
-        assert!(in_shift_window(unix_utc(2026, 12, 24, 18, 0)));
-        // Thu 12:29 EST: before shift. 21:00 EST: shift over.
-        assert!(!in_shift_window(unix_utc(2026, 12, 24, 17, 29)));
-        assert!(in_shift_window(unix_utc(2026, 12, 24, 17, 30)));
-        assert!(!in_shift_window(unix_utc(2026, 12, 25, 2, 0)));
-        // Mon 2026-12-21 13:00 EST and Sun 2026-12-27: off.
-        assert!(!in_shift_window(unix_utc(2026, 12, 21, 18, 0)));
-        assert!(!in_shift_window(unix_utc(2026, 12, 27, 18, 0)));
-        // Sat 2026-12-26 20:59 EST: in shift.
-        assert!(in_shift_window(unix_utc(2026, 12, 27, 1, 59)));
-        // Summer EDT: Wed 2026-07-01 13:00 EDT = 17:00 UTC.
-        assert!(in_shift_window(unix_utc(2026, 7, 1, 17, 0)));
+    fn eastern_clock_with_dst() {
+        // Status-line clock only; no schedule affects updates.
         assert_eq!(eastern_offset_hours(unix_utc(2026, 7, 1, 17, 0)), -4);
         assert_eq!(eastern_offset_hours(unix_utc(2026, 12, 24, 18, 0)), -5);
         assert_eq!(format_eastern_hm(unix_utc(2026, 12, 24, 18, 5)),
@@ -2088,11 +2061,10 @@ mod updater_tests {
     #[test]
     fn defer_reasons_and_fullscreen_rect() {
         assert!(!DeferReasons::default().any());
-        let d = DeferReasons { audio: true, shift: true,
-                               ..Default::default() };
+        let d = DeferReasons { audio: true, fullscreen: true };
         assert!(d.any());
         assert!(d.describe().contains("audio is playing"));
-        assert!(d.describe().contains("shift"));
+        assert!(d.describe().contains("fullscreen"));
         assert!(covers_screen((0, 0, 2560, 1440), (2560, 1440)));
         assert!(covers_screen((-8, -8, 2568, 1448), (2560, 1440)));
         assert!(!covers_screen((100, 100, 2000, 1200), (2560, 1440)));
