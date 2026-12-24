@@ -136,6 +136,15 @@ Patched 2026-12-24: removed the one-hour staged-rollout wait
 as they are found, still deferring only while audio plays,
 another app is fullscreen, or during the Tue-Sat 12:30-21:00 ET
 shift. The VST3 swap-when-DAW-closed behaviour is unchanged.
+Patched again 2026-12-24 after an auto-install audit: a build
+that crashes on first launch and rolls back is not
+auto-installed again (a patched build still is; Reinstall /
+patch forces it), declining the Windows permission prompt
+pauses automatic install of that build for a day (Update now
+bypasses), and the pending-VST3 backstop no longer mistakes
+the Common Files folder permissions for a DAW lock or spawns a
+duplicate permission prompt while the installer's own waiter
+is finishing the swap.
 It also idles lighter: the editor redraws at 4 frames/s instead
 of 30 when silent, and the audio thread no longer allocates a
 fresh multiband filter bank every 512 samples or blocks on UI

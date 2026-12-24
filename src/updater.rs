@@ -65,7 +65,13 @@
 //! A pending fingerprint is written before an install
 //! starts and promoted on the next opening if the install was
 //! done manually; the silent helper records the fingerprint
-//! itself, but only after the installer succeeds.
+//! itself, but only after the installer succeeds. Two guards
+//! keep automatic install from nagging or looping: a build
+//! that crashed on first launch and was rolled back is never
+//! auto-installed again (that exact asset only; a re-patched
+//! asset or a newer version still installs, and Reinstall /
+//! patch forces it), and a declined/failed install backs
+//! that exact asset off for a day (Update now bypasses).
 
 use std::path::{Path, PathBuf};
 
@@ -77,6 +83,8 @@ const STAGED_FILE: &str = "staged-update.txt";
 const SNAPSHOT_FILE: &str = "update-state-snapshot.json";
 const LAST_SEEN_FILE: &str = "last-seen-version.txt";
 const FIRST_LAUNCH_FILE: &str = "pending-first-launch.txt";
+const ROLLED_BACK_FILE: &str = "rolled-back-fingerprint.txt";
+const BACKOFF_FILE: &str = "update-backoff.txt";
 
 /// Periodic check cadence while the standalone stays open.
 /// One small GitHub API request per interval from a sleeping
@@ -643,11 +651,15 @@ try {
   Remove-Item -LiteralPath (Join-Path $stateDir 'pending-fingerprint.txt') -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath (Join-Path $stateDir 'staged-update.txt') -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath (Join-Path $stateDir 'update-failure.txt') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $stateDir 'update-backoff.txt') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $stateDir 'rolled-back-fingerprint.txt') -Force -ErrorAction SilentlyContinue
 } catch {
   try {
     New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
     $note = 'Automatic update did not finish: ' + $_.Exception.Message + ' Close your DAW (the VST3 may be in use), then use Reinstall / patch or Manual to download it yourself: ' + $releaseUrl
     Set-Content -LiteralPath (Join-Path $stateDir 'update-failure.txt') -Value $note -Encoding ASCII
+    $until = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 86400
+    Set-Content -LiteralPath (Join-Path $stateDir 'update-backoff.txt') -Value @($fingerprint, $until) -Encoding ASCII
   } catch { }
 }
 try {
@@ -1011,16 +1023,21 @@ pub struct FirstLaunchMarker {
     pub rollback_fingerprint: String,
     pub rollback_installer: String,
     pub rollback_url: String,
+    /// Fingerprint of the build being installed, so a
+    /// rollback can suppress auto-reinstalling that exact
+    /// asset. Empty in markers written by older builds.
+    pub target_fingerprint: String,
 }
 
 pub fn write_first_launch_marker_in(dir: &Path,
                                     marker: &FirstLaunchMarker)
     -> Result<(), String> {
     write_state(dir, FIRST_LAUNCH_FILE, &format!(
-        "{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
         marker.target_version, marker.attempts,
         marker.rollback_version, marker.rollback_fingerprint,
-        marker.rollback_installer, marker.rollback_url))
+        marker.rollback_installer, marker.rollback_url,
+        marker.target_fingerprint))
 }
 
 pub fn read_first_launch_marker_in(dir: &Path)
@@ -1038,6 +1055,8 @@ pub fn read_first_launch_marker_in(dir: &Path)
         rollback_fingerprint: lines[3].trim().to_string(),
         rollback_installer: lines[4].trim().to_string(),
         rollback_url: lines[5].trim().to_string(),
+        target_fingerprint: lines.get(6)
+            .map(|l| l.trim().to_string()).unwrap_or_default(),
     })
 }
 
@@ -1092,6 +1111,7 @@ fn prepare_rollback(current: &str, target: &ReleaseInfo) {
             rollback_fingerprint: old.fingerprint(),
             rollback_installer: kept.to_string_lossy().to_string(),
             rollback_url: old.html_url.clone(),
+            target_fingerprint: target.fingerprint(),
         })
     })();
     match result {
@@ -1139,6 +1159,17 @@ pub fn first_launch_guard(current: &str) -> bool {
                 "update: v{current} crashed on first launch; rolling back to v{}",
                 marker.rollback_version));
             clear_first_launch_marker();
+            // Never auto-install the exact build that just
+            // crashed again (that would loop install -> crash
+            // -> rollback forever). A re-patched asset has a
+            // different fingerprint and installs normally;
+            // Reinstall / patch forces this one.
+            let suppress = if marker.target_fingerprint.is_empty() {
+                format!("version:{}", marker.target_version)
+            } else {
+                marker.target_fingerprint.clone()
+            };
+            let _ = write_state(&dir, ROLLED_BACK_FILE, &suppress);
             let note = format!(
                 "Version {current} crashed on its first launch, so it was rolled back to version {}. The diagnostics log has the details.",
                 marker.rollback_version);
@@ -1180,6 +1211,44 @@ pub fn first_launch_guard(current: &str) -> bool {
 }
 
 
+/// Why automatic install of this exact asset is held, if
+/// it is: it crashed on first launch and was rolled back
+/// (held until the asset changes), or the last install
+/// attempt was declined/failed within a day. Manual
+/// Update now / Reinstall / patch bypass this; a different
+/// asset is never held by an older asset's record.
+pub fn auto_install_blocked_in(dir: &Path, info: &ReleaseInfo,
+                               now: i64) -> Option<String> {
+    if let Some(suppressed) =
+        read_trimmed(&dir.join(ROLLED_BACK_FILE))
+    {
+        if suppressed == info.fingerprint()
+            || suppressed == format!("version:{}", info.version)
+        {
+            return Some(format!(
+                "v{} crashed on its first launch and was rolled back, so that exact build will not auto-install again. A patched build will, and Reinstall / patch forces this one.",
+                info.version));
+        }
+    }
+    if let Some(text) = read_trimmed(&dir.join(BACKOFF_FILE)) {
+        let mut lines = text.lines();
+        let fp = lines.next().unwrap_or("").trim();
+        let until: i64 = lines.next()
+            .and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+        if fp == info.fingerprint() && now < until {
+            return Some(format!(
+                "the last install attempt for v{} was declined or failed, so automatic install is paused for a day. Update now installs it right away.",
+                info.version));
+        }
+    }
+    None
+}
+
+pub fn auto_install_blocked(info: &ReleaseInfo)
+    -> Option<String> {
+    auto_install_blocked_in(&state_dir(), info, unix_now())
+}
+
 // ---- Pending VST3 swap (DAW has the plugin loaded) ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1188,20 +1257,39 @@ pub enum PendingSwapAction {
     None,
     /// Staged but the DAW still has the VST3 loaded: wait.
     WaitForDawClose,
+    /// Staged recently: the installer's own elevated waiter
+    /// is presumably still polling, so the standalone must
+    /// not spawn a second elevated swap (a duplicate UAC
+    /// prompt) on top of it.
+    WaitForInstallerWaiter,
     /// Staged and the target file is unlocked: swap now.
     SwapNow,
 }
 
 pub fn pending_swap_action(pending_exists: bool,
-                           target_locked: bool)
+                           target_locked: bool,
+                           waiter_may_be_running: bool)
     -> PendingSwapAction {
     if !pending_exists {
         PendingSwapAction::None
     } else if target_locked {
         PendingSwapAction::WaitForDawClose
+    } else if waiter_may_be_running {
+        PendingSwapAction::WaitForInstallerWaiter
     } else {
         PendingSwapAction::SwapNow
     }
+}
+
+/// Only a sharing/lock violation means a DAW has the VST3
+/// loaded. Access denied (5) is just the Common Files ACL
+/// refusing this non-elevated process — treating that as
+/// "locked" would make the standalone backstop wait
+/// forever after a reboot killed the installer's waiter,
+/// when the elevated swap it launches would succeed.
+pub fn lock_error_is_locked(raw_os_error: Option<i32>) -> bool {
+    // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION.
+    matches!(raw_os_error, Some(32) | Some(33))
 }
 
 /// A loaded VST3 DLL is locked against writing on Windows;
@@ -1210,7 +1298,10 @@ pub fn file_locked(path: &Path) -> bool {
     if !path.exists() {
         return false;
     }
-    std::fs::OpenOptions::new().write(true).open(path).is_err()
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(_) => false,
+        Err(e) => lock_error_is_locked(e.raw_os_error()),
+    }
 }
 
 fn registry_value(name: &str) -> Option<String> {
@@ -1298,13 +1389,41 @@ pub fn complete_pending_vst3_swap() -> Option<String> {
         return None;
     }
     let (pending, target) = pending_vst3_swap()?;
-    match pending_swap_action(true, file_locked(&target)) {
+    // The installer's elevated waiter polls for up to 7
+    // days; for the first minutes after staging it is
+    // presumably alive, and spawning our own elevated swap
+    // would only duplicate its UAC prompt. After that (or
+    // after a reboot killed it) this backstop takes over.
+    let waiter_may_be_running = std::fs::metadata(&pending)
+        .and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age < std::time::Duration::from_secs(600))
+        .unwrap_or(false);
+    match pending_swap_action(true, file_locked(&target),
+                              waiter_may_be_running) {
         PendingSwapAction::WaitForDawClose => {
             crate::diag::log_line(
                 "pending VST3 swap: DAW still has the plugin loaded; waiting for it to close".into());
             Some("VST3 update pending (close your DAW)".into())
         }
+        PendingSwapAction::WaitForInstallerWaiter => {
+            Some("VST3 update pending (finishing automatically)".into())
+        }
         PendingSwapAction::SwapNow => {
+            // One elevated launch per half hour per process:
+            // a declined UAC prompt must not reappear every
+            // minute. The next opening retries sooner.
+            static LAST_LAUNCH: std::sync::atomic::AtomicI64 =
+                std::sync::atomic::AtomicI64::new(0);
+            let now = unix_now();
+            let last = LAST_LAUNCH.load(
+                std::sync::atomic::Ordering::Relaxed);
+            if now - last < 1800 {
+                return Some(
+                    "VST3 update pending (will retry)".into());
+            }
+            LAST_LAUNCH.store(now,
+                std::sync::atomic::Ordering::Relaxed);
             let log = pending.parent()
                 .map(|d| d.join("pending-vst3.log"))
                 .unwrap_or_else(|| PathBuf::from("pending-vst3.log"));
@@ -1835,6 +1954,11 @@ mod updater_tests {
         assert!(script.contains("$appPid = 4242"));
         assert!(script.contains("installed-fingerprint.txt"));
         assert!(script.contains("update-failure.txt"));
+        // Failure backs the exact asset off for a day;
+        // success clears both auto-install guards.
+        assert!(script.contains("update-backoff.txt"));
+        assert!(script.contains("rolled-back-fingerprint.txt"));
+        assert!(script.contains("ToUnixTimeSeconds() + 86400"));
         assert!(script.contains("Start-Process -FilePath $relaunch"));
         // Apostrophes in paths are PowerShell-escaped by doubling.
         assert!(script.contains(r"O''Brien"));
@@ -1940,6 +2064,8 @@ mod updater_tests {
             rollback_installer: r"C:\state\rollback.exe".into(),
             rollback_url:
                 "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.3".into(),
+            target_fingerprint:
+                "MasteringReality-Setup-0.2.4.exe|200|t|sha256:bbb".into(),
         };
         // Install never landed (still old version): clear.
         assert_eq!(guard_decision(&marker, "0.2.3"),
@@ -1974,14 +2100,25 @@ mod updater_tests {
 
     #[test]
     fn pending_vst3_swap_waits_for_daw_close() {
-        assert_eq!(pending_swap_action(false, false),
+        assert_eq!(pending_swap_action(false, false, false),
                    PendingSwapAction::None);
-        assert_eq!(pending_swap_action(false, true),
+        assert_eq!(pending_swap_action(false, true, false),
                    PendingSwapAction::None);
-        assert_eq!(pending_swap_action(true, true),
+        assert_eq!(pending_swap_action(true, true, false),
                    PendingSwapAction::WaitForDawClose);
-        assert_eq!(pending_swap_action(true, false),
+        assert_eq!(pending_swap_action(true, true, true),
+                   PendingSwapAction::WaitForDawClose);
+        // Freshly staged: the installer's waiter owns it.
+        assert_eq!(pending_swap_action(true, false, true),
+                   PendingSwapAction::WaitForInstallerWaiter);
+        assert_eq!(pending_swap_action(true, false, false),
                    PendingSwapAction::SwapNow);
+        // Sharing/lock violations mean a DAW has it loaded;
+        // access denied is only the folder ACL.
+        assert!(lock_error_is_locked(Some(32)));
+        assert!(lock_error_is_locked(Some(33)));
+        assert!(!lock_error_is_locked(Some(5)));
+        assert!(!lock_error_is_locked(None));
         // Lock probe: missing file is not locked; a plain
         // writable file is not locked.
         let dir = temp_state_dir();
@@ -1999,6 +2136,46 @@ mod updater_tests {
         assert!(script.contains("PendingVST3"));
         assert!(script.contains("Pending VST3 swap completed."));
         assert!(!script.contains("__PENDING__"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_install_blocked_by_rollback_and_backoff() {
+        let dir = temp_state_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = info("0.2.4", 200, "t2", "sha256:bbb");
+        let patched = info("0.2.4", 201, "t3", "sha256:ccc");
+        let newer = info("0.2.5", 300, "t4", "sha256:ddd");
+        assert_eq!(auto_install_blocked_in(&dir, &bad, 1000),
+                   None);
+        // Rolled-back exact asset: held; a re-patch or a
+        // newer version is not.
+        write_state(&dir, ROLLED_BACK_FILE,
+                    &bad.fingerprint()).unwrap();
+        assert!(auto_install_blocked_in(&dir, &bad, 1000)
+            .unwrap().contains("rolled back"));
+        assert_eq!(auto_install_blocked_in(&dir, &patched, 1000),
+                   None);
+        assert_eq!(auto_install_blocked_in(&dir, &newer, 1000),
+                   None);
+        // Version-only record (marker from an older build).
+        write_state(&dir, ROLLED_BACK_FILE, "version:0.2.4")
+            .unwrap();
+        assert!(auto_install_blocked_in(&dir, &patched, 1000)
+            .is_some());
+        assert_eq!(auto_install_blocked_in(&dir, &newer, 1000),
+                   None);
+        let _ = std::fs::remove_file(dir.join(ROLLED_BACK_FILE));
+        // Declined/failed install: held for a day, then free.
+        write_state(&dir, BACKOFF_FILE,
+                    &format!("{}\n{}", bad.fingerprint(), 2000))
+            .unwrap();
+        assert!(auto_install_blocked_in(&dir, &bad, 1999)
+            .unwrap().contains("paused for a day"));
+        assert_eq!(auto_install_blocked_in(&dir, &bad, 2000),
+                   None);
+        assert_eq!(auto_install_blocked_in(&dir, &patched, 1999),
+                   None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
