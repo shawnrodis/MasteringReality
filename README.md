@@ -128,6 +128,10 @@ both. If your DAW has the plugin loaded during an update, the standalone updates
 
 Current release is **v0.2.4**, which made that standalone update
 fully automatic (opening + periodic, staged while audio plays).
+It also idles lighter: the editor redraws at 4 frames/s instead
+of 30 when silent, and the audio thread no longer allocates a
+fresh multiband filter bank every 512 samples or blocks on UI
+locks.
 v0.2.3 added the standalone auto-update; its last patch
 (2026-12-21) was the backgroundless Windows icon.
 
