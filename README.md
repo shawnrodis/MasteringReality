@@ -139,10 +139,14 @@ is not supported: Logic only loads AU plug-ins, and this
 is VST3. It should work in VST3 hosts like Ableton Live,
 REAPER, Cubase, FL Studio, Studio One, and Bitwig.
 
-Mac install: download `MasteringReality-macOS-v0.2.5.zip`,
-drag **Mastering Reality.app** into Applications, and put
-**MasteringReality.vst3** in
-`~/Library/Audio/Plug-Ins/VST3/`. The build is unsigned,
+Mac install: download `MasteringReality-macOS-v0.2.5.dmg`,
+open it, drag **Mastering Reality.app** onto the
+Applications shortcut in the DMG window, and copy
+**MasteringReality.vst3** into
+`~/Library/Audio/Plug-Ins/VST3/` by hand (Finder: Go > Go
+to Folder, paste that path — plug-ins have no standard
+drag target, and the VST3 does not go in Applications).
+The build is unsigned,
 so macOS blocks it the first time — right-click the app
 and choose Open, or run
 `xattr -dr com.apple.quarantine "/Applications/Mastering Reality.app"`
@@ -150,8 +154,19 @@ and the same for the VST3 in Terminal. Open the standalone
 once, allow microphone access if asked, then rescan
 plug-ins in your DAW. After that, updates work like
 Windows: open the standalone and it updates itself and
-the VST3. The zip also has a README-Mac.txt with these
-steps.
+the VST3, downloading and mounting the DMG itself. The DMG
+also has a README-Mac.txt with these steps.
+
+Patched 2026-12-24: the Mac download is a proper DMG now
+instead of a zip — same app and VST3 inside, with an
+Applications shortcut to drag onto and the VST3 path
+spelled out in README-Mac.txt. Automatic updates on Mac
+download, verify, and mount that same DMG; there is no
+separate zip. If you installed the earlier zip build of
+v0.2.5, install this DMG once by hand — that build only
+knows how to look for a zip — and updates are automatic
+from then on. Windows installer unchanged. Same v0.2.5,
+Mac asset replaced in place.
 
 v0.2.4 made that standalone update
 fully automatic (opening + periodic, staged while audio plays).

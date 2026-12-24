@@ -35,7 +35,7 @@ jobs:
             -output dist/MasteringReality-standalone-bin
           lipo -info dist/MasteringReality-vst3-bin
           lipo -info dist/MasteringReality-standalone-bin
-      - name: Bundle app + VST3, ad-hoc sign, zip
+      - name: Bundle app + VST3, ad-hoc sign, DMG
         shell: bash
         run: |
           set -euo pipefail
@@ -68,6 +68,10 @@ jobs:
           iconutil -c icns "$ICONSET" \
             -o "$APP/Contents/Resources/AppIcon.icns"
           cp installer/macos/README-Mac.txt "$STAGE/README-Mac.txt"
+          # Drag-to-Applications affordance in the DMG window.
+          # The VST3 has no standard drag target, so its
+          # install path is spelled out in README-Mac.txt.
+          ln -s /Applications "$STAGE/Applications"
           # Unsigned build: ad-hoc signature only, Gatekeeper
           # instructions are in README-Mac.txt.
           codesign --force --deep --sign - "$APP"
@@ -75,12 +79,29 @@ jobs:
           codesign --verify --deep --strict "$APP"
           codesign --verify --deep --strict "$VST3"
           plutil -lint "$APP/Contents/Info.plist" "$VST3/Contents/Info.plist"
-          ZIP="MasteringReality-macOS-v${VERSION}.zip"
-          ditto -c -k --sequesterRsrc "$STAGE" "dist/$ZIP"
-          unzip -l "dist/$ZIP"
-          shasum -a 256 "dist/$ZIP"
+          DMG="MasteringReality-macOS-v${VERSION}.dmg"
+          hdiutil create -volname "Mastering Reality" \
+            -srcfolder "$STAGE" -ov -format ULMO "dist/$DMG"
+          hdiutil verify "dist/$DMG"
+          MNT="dist/mnt"
+          mkdir -p "$MNT"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "dist/$DMG"
+          ls -la "$MNT"
+          test -L "$MNT/Applications"
+          test "$(readlink "$MNT/Applications")" = "/Applications"
+          test -x "$MNT/Mastering Reality.app/Contents/MacOS/MasteringReality"
+          test -d "$MNT/MasteringReality.vst3/Contents/MacOS"
+          test -f "$MNT/README-Mac.txt"
+          codesign --verify --deep --strict "$MNT/Mastering Reality.app"
+          codesign --verify --deep --strict "$MNT/MasteringReality.vst3"
+          plutil -lint "$MNT/Mastering Reality.app/Contents/Info.plist" \
+            "$MNT/MasteringReality.vst3/Contents/Info.plist"
+          lipo -info "$MNT/Mastering Reality.app/Contents/MacOS/MasteringReality"
+          lipo -info "$MNT/MasteringReality.vst3/Contents/MacOS/MasteringReality"
+          hdiutil detach "$MNT"
+          shasum -a 256 "dist/$DMG"
       - uses: actions/upload-artifact@v4
         with:
           name: mastering-reality-macos
-          path: dist/MasteringReality-macOS-v*.zip
+          path: dist/MasteringReality-macOS-v*.dmg
           if-no-files-found: error

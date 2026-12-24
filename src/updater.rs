@@ -173,11 +173,11 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 }
 
 /// The release asset this platform installs from: the NSIS
-/// installer on Windows, the app+VST3 zip on macOS (beta).
+/// installer on Windows, the app+VST3 DMG on macOS (beta).
 pub fn expected_asset_name(version: &str) -> String {
     #[cfg(target_os = "macos")]
     {
-        format!("MasteringReality-macOS-v{version}.zip")
+        format!("MasteringReality-macOS-v{version}.dmg")
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -192,7 +192,7 @@ fn asset_name_matches(name: &str, expected: &str) -> bool {
     #[cfg(target_os = "macos")]
     {
         name.starts_with("MasteringReality-macOS-v")
-            && name.ends_with(".zip")
+            && name.ends_with(".dmg")
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -596,8 +596,10 @@ pub fn required_sha256(info: &ReleaseInfo) -> Result<String, String> {
 pub fn verify_installer_bytes(info: &ReleaseInfo,
                               bytes: &[u8]) -> Result<(), String> {
     let expected = required_sha256(info)?;
-    let magic_ok = if info.installer_name.ends_with(".zip") {
-        bytes.len() >= 4 && &bytes[0..4] == b"PK\x03\x04"
+    let magic_ok = if info.installer_name.ends_with(".dmg") {
+        // A DMG ends with a 512-byte "koly" trailer block.
+        bytes.len() >= 512
+            && &bytes[bytes.len() - 512..bytes.len() - 508] == b"koly"
     } else {
         bytes.len() >= 2 && &bytes[0..2] == b"MZ"
     };
@@ -796,8 +798,8 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// macOS install helper (beta): wait for the standalone to
-/// exit, unzip the verified download, strip quarantine,
-/// ad-hoc sign, swap the app bundle and the VST3 bundle
+/// exit, mount the verified DMG download, copy the bundles
+/// out, detach, strip quarantine, ad-hoc sign, swap the app bundle and the VST3 bundle
 /// (rename-based, so a DAW that has the old VST3 loaded
 /// keeps its loaded image and picks the new one up on
 /// rescan/restart — the file is never overwritten under
@@ -805,7 +807,7 @@ fn sh_quote(s: &str) -> String {
 /// failure leaves a note + a day's backoff and relaunches
 /// the old app.
 pub fn mac_install_script(
-    zip: &Path,
+    dmg: &Path,
     app_dest: &Path,
     vst3_dest: &Path,
     dir: &Path,
@@ -814,14 +816,22 @@ pub fn mac_install_script(
     release_url: &str,
 ) -> String {
     const TEMPLATE: &str = r#"#!/bin/sh
-ZIP=__ZIP__
+DMG=__DMG__
 APP_DEST=__APP_DEST__
 VST3_DEST=__VST3_DEST__
 STATE=__STATE__
 FP=__FP__
 URL=__URL__
 PID=__PID__
-STAGING="$(dirname "$ZIP")/mastering-reality-update-$$"
+STAGING="$(dirname "$DMG")/mastering-reality-update-$$"
+MNT="$STAGING/mnt"
+MOUNTED=0
+detach() {
+  if [ "$MOUNTED" = 1 ]; then
+    hdiutil detach "$MNT" -quiet 2>/dev/null || hdiutil detach "$MNT" -force -quiet 2>/dev/null
+    MOUNTED=0
+  fi
+}
 mkdir -p "$STATE"
 exec >>"$STATE/update-helper.log" 2>&1
 echo "helper: waiting for pid $PID"
@@ -835,18 +845,23 @@ fail() {
   echo "helper: $1"
   printf 'Automatic update did not finish: %s Download it manually: %s' "$1" "$URL" > "$STATE/update-failure.txt"
   printf '%s\n%s' "$FP" "$(( $(date +%s) + 86400 ))" > "$STATE/update-backoff.txt"
+  detach
   rm -rf "$STAGING"
   if [ ! -d "$APP_DEST" ] && [ -d "$APP_DEST.old" ]; then mv "$APP_DEST.old" "$APP_DEST"; fi
   if [ -d "$APP_DEST" ]; then open "$APP_DEST"; fi
   exit 1
 }
 rm -rf "$STAGING"
-mkdir -p "$STAGING" || fail "could not create the staging folder."
-unzip -q "$ZIP" -d "$STAGING" || fail "the download could not be unzipped."
+mkdir -p "$MNT" || fail "could not create the staging folder."
+hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG" >/dev/null || fail "the download could not be mounted."
+MOUNTED=1
+[ -x "$MNT/Mastering Reality.app/Contents/MacOS/MasteringReality" ] || fail "the download is missing the app."
+[ -d "$MNT/MasteringReality.vst3/Contents/MacOS" ] || fail "the download is missing the VST3."
+ditto "$MNT/Mastering Reality.app" "$STAGING/Mastering Reality.app" || fail "the app could not be copied out of the download."
+ditto "$MNT/MasteringReality.vst3" "$STAGING/MasteringReality.vst3" || fail "the VST3 could not be copied out of the download."
+detach
 APP_SRC="$STAGING/Mastering Reality.app"
 VST3_SRC="$STAGING/MasteringReality.vst3"
-[ -x "$APP_SRC/Contents/MacOS/MasteringReality" ] || fail "the download is missing the app."
-[ -d "$VST3_SRC/Contents/MacOS" ] || fail "the download is missing the VST3."
 xattr -dr com.apple.quarantine "$APP_SRC" "$VST3_SRC" 2>/dev/null
 codesign --force --deep --sign - "$APP_SRC" 2>/dev/null
 codesign --force --deep --sign - "$VST3_SRC" 2>/dev/null
@@ -864,13 +879,13 @@ mkdir -p "$(dirname "$VST3_DEST")" || fail "the VST3 folder could not be created
 swap "$VST3_SRC" "$VST3_DEST" || fail "the VST3 could not be replaced."
 printf '%s' "$FP" > "$STATE/installed-fingerprint.txt"
 rm -f "$STATE/pending-fingerprint.txt" "$STATE/staged-update.txt" "$STATE/update-backoff.txt" "$STATE/rolled-back-fingerprint.txt" "$STATE/update-failure.txt"
-rm -rf "$STAGING" "$ZIP"
+rm -rf "$STAGING" "$DMG"
 echo "helper: update installed and relaunched"
 open "$APP_DEST"
 exit 0
 "#;
     TEMPLATE
-        .replace("__ZIP__", &sh_quote(&zip.to_string_lossy()))
+        .replace("__DMG__", &sh_quote(&dmg.to_string_lossy()))
         .replace("__APP_DEST__", &sh_quote(&app_dest.to_string_lossy()))
         .replace("__VST3_DEST__", &sh_quote(&vst3_dest.to_string_lossy()))
         .replace("__STATE__", &sh_quote(&dir.to_string_lossy()))
@@ -2775,9 +2790,10 @@ mod updater_tests {
     #[test]
     fn verify_installer_checks_size_magic_and_digest() {
         let mut bytes = vec![0u8; 100_001];
-        // Platform asset magic: MZ installer / PK zip.
-        if expected_asset_name("0.2.3").ends_with(".zip") {
-            bytes[0..4].copy_from_slice(b"PK\x03\x04");
+        // Platform asset magic: MZ installer / DMG koly trailer.
+        if expected_asset_name("0.2.3").ends_with(".dmg") {
+            let n = bytes.len();
+            bytes[n - 512..n - 508].copy_from_slice(b"koly");
         } else {
             bytes[0] = b'M';
             bytes[1] = b'Z';
@@ -3038,19 +3054,22 @@ mod updater_tests {
     #[test]
     fn mac_install_and_rollback_scripts() {
         let install = mac_install_script(
-            Path::new("/tmp/MasteringReality-macOS-v0.2.5.zip"),
+            Path::new("/tmp/MasteringReality-macOS-v0.2.5.dmg"),
             Path::new("/Applications/Mastering Reality.app"),
             Path::new("/Users/x/Library/Audio/Plug-Ins/VST3/MasteringReality.vst3"),
             Path::new("/Users/x/Library/Application Support/MasteringReality"),
-            "MasteringReality-macOS-v0.2.5.zip|100|t|sha256:aaa",
+            "MasteringReality-macOS-v0.2.5.dmg|100|t|sha256:aaa",
             4242,
             "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.5");
-        assert!(install.contains("unzip -q"));
+        assert!(install.contains("hdiutil attach -nobrowse -readonly"));
+        assert!(install.contains("hdiutil detach"));
+        assert!(install.contains("ditto"));
+        assert!(!install.contains("unzip"));
         assert!(install.contains("xattr -dr com.apple.quarantine"));
         assert!(install.contains("codesign --force --deep --sign -"));
         assert!(install.contains("installed-fingerprint.txt"));
         assert!(install.contains("update-backoff.txt"));
-        assert!(!install.contains("__ZIP__"));
+        assert!(!install.contains("__DMG__"));
         assert!(!install.contains("\\$"));
         let marker = FirstLaunchMarker {
             target_version: "0.2.5".into(),
