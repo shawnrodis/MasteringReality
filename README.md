@@ -96,10 +96,9 @@ pick another path) and the standalone installs alongside it. It's an
 unsigned personal project, so Windows SmartScreen may warn on first
 run. Choose "More info," then "Run anyway."
 
-Windows only for now. Supporting Mac properly means VST3 and AU
-builds plus paid Apple signing and notarization, which is a lot of
-upkeep for a free hobby plugin. The code is Rust + nih-plug, so Mac
-ports are welcome if you want to take one on.
+On a Mac, use the beta build under Updates below (v0.2.5). No AU
+version, so Logic can't load it, and it's unsigned — I haven't paid
+for Apple signing and notarization for a free hobby plugin.
 
 ## Updates
 
@@ -209,7 +208,7 @@ at about 1 MB.
 
 ## Requirements
 
-- Windows, with a VST3 host for the plugin (the standalone needs no DAW)
+- Windows, or a Mac for the beta build. A VST3 host for the plugin (the standalone needs no DAW)
 - Optional, for the Advisor: [Ollama](https://ollama.com) and a local
   chat model
 
