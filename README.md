@@ -131,11 +131,9 @@ both. If your DAW has the plugin loaded during an update, the standalone updates
 
 Current release is **v0.2.4**, which made that standalone update
 fully automatic (opening + periodic, staged while audio plays).
-Patched 2026-12-24: updates no longer wait out work hours —
-that deferral is removed entirely; an update installs and
-restarts as soon as it is found, deferring only while audio
-plays or another app is fullscreen. No schedule or calendar
-has any impact on the app.
+Patched 2026-12-24: update timing simplified — an update
+installs and restarts as soon as it is found, deferring only
+while audio plays or another app is fullscreen.
 Patched 2026-12-24: lighter on the audio thread, same sound —
 the spectrum analyzer only runs FFTs for the mode you selected
 (Off/sum 1 FFT instead of 6, S/M 2, L/R 3; unselected traces

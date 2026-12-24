@@ -16,8 +16,7 @@
 //! installs once the audio has been quiet for a full minute,
 //! or on the next opening, whichever comes first. The same
 //! deferral applies while another app is fullscreen (manual
-//! Update now bypasses every deferral). No schedule/calendar
-//! deferral of any kind. There is no rollout
+//! Update now bypasses every deferral). There is no rollout
 //! delay: outside those quiet moments an update installs as
 //! soon as it is found. During a fullscreen game the
 //! download/verify still runs silently in the background
@@ -793,7 +792,7 @@ pub fn install_staged(info: &ReleaseInfo, installer: &Path)
 }
 
 
-// ---- Quiet restart, changelog, rollback ----
+// ---- Deferred restart, changelog, rollback ----
 
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -2006,7 +2005,7 @@ mod updater_tests {
 
     #[test]
     fn eastern_clock_with_dst() {
-        // Status-line clock only; no schedule affects updates.
+        // Status-line clock only.
         assert_eq!(eastern_offset_hours(unix_utc(2026, 7, 1, 17, 0)), -4);
         assert_eq!(eastern_offset_hours(unix_utc(2026, 12, 24, 18, 0)), -5);
         assert_eq!(format_eastern_hm(unix_utc(2026, 12, 24, 18, 5)),
