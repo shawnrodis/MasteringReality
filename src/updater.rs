@@ -1178,7 +1178,7 @@ pub fn fullscreen_other_app() -> bool {
 /// via FFI; any failure reads as not fullscreen.
 #[cfg(target_os = "macos")]
 pub fn fullscreen_other_app() -> bool {
-    use std::ffi::{c_char, c_double, c_int, c_long, c_void};
+    use std::ffi::{c_char, c_double, c_long, c_void};
     type CFRef = *const c_void;
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -1528,16 +1528,18 @@ fn installed_vst3_path() -> PathBuf {
         return mac_vst3_dest();
     }
     #[cfg(not(target_os = "macos"))]
-    let dir = registry_value("VST3Dir")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let pf = std::env::var("ProgramFiles")
-                .unwrap_or_else(|_| r"C:\Program Files".into());
-            PathBuf::from(pf).join("Common Files").join("VST3")
-        });
-    dir.join("MasteringReality.vst3")
-        .join("Contents").join("x86_64-win")
-        .join("MasteringReality.vst3")
+    {
+        let dir = registry_value("VST3Dir")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let pf = std::env::var("ProgramFiles")
+                    .unwrap_or_else(|_| r"C:\Program Files".into());
+                PathBuf::from(pf).join("Common Files").join("VST3")
+            });
+        dir.join("MasteringReality.vst3")
+            .join("Contents").join("x86_64-win")
+            .join("MasteringReality.vst3")
+    }
 }
 
 fn copy_verified_pe(src: &Path, dest: &Path)
