@@ -1739,7 +1739,7 @@ fn rescue_space_key(ctx: &egui::Context) -> bool {
         #[cfg(target_os = "windows")]
         let down = {
             extern "system" { fn GetAsyncKeyState(vk: i32) -> i16; }
-            unsafe { GetAsyncKeyState(0x20) } < 0
+            (unsafe { GetAsyncKeyState(0x20) }) < 0
         };
         #[cfg(target_os = "macos")]
         let down = {
@@ -1748,7 +1748,7 @@ fn rescue_space_key(ctx: &egui::Context) -> bool {
                 fn CGEventSourceKeyState(state: i32, key: u16) -> u8;
             }
             // kCGEventSourceStateCombinedSessionState = 0.
-            unsafe { CGEventSourceKeyState(0, 0x31) } != 0
+            (unsafe { CGEventSourceKeyState(0, 0x31) }) != 0
         };
         let down_id = egui::Id::new("mr_space_was_down");
         let was_down = ctx.data(|d| d.get_temp::<bool>(down_id))
