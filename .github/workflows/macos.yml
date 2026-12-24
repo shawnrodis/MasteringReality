@@ -1,0 +1,86 @@
+name: Build macOS (beta)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    # Intel pool, same as the other apps: the Apple Silicon
+    # hosted pool has been capacity-constrained. The build is
+    # universal (arm64 + x86_64 via lipo) either way.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Layout tests (headless, multiple window sizes)
+        run: cargo test --lib
+      - name: Build plugin + standalone (universal)
+        run: |
+          cargo build --release --lib --target aarch64-apple-darwin
+          cargo build --release --bin mastering_reality_standalone --target aarch64-apple-darwin
+          cargo build --release --lib --target x86_64-apple-darwin
+          cargo build --release --bin mastering_reality_standalone --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create \
+            target/aarch64-apple-darwin/release/libmastering_reality.dylib \
+            target/x86_64-apple-darwin/release/libmastering_reality.dylib \
+            -output dist/MasteringReality-vst3-bin
+          lipo -create \
+            target/aarch64-apple-darwin/release/mastering_reality_standalone \
+            target/x86_64-apple-darwin/release/mastering_reality_standalone \
+            -output dist/MasteringReality-standalone-bin
+          lipo -info dist/MasteringReality-vst3-bin
+          lipo -info dist/MasteringReality-standalone-bin
+      - name: Bundle app + VST3, ad-hoc sign, zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version $VERSION"
+          STAGE="dist/stage"
+          APP="$STAGE/Mastering Reality.app"
+          VST3="$STAGE/MasteringReality.vst3"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" \
+                   "$VST3/Contents/MacOS"
+          cp dist/MasteringReality-standalone-bin "$APP/Contents/MacOS/MasteringReality"
+          cp dist/MasteringReality-vst3-bin "$VST3/Contents/MacOS/MasteringReality"
+          chmod +x "$APP/Contents/MacOS/MasteringReality" \
+                   "$VST3/Contents/MacOS/MasteringReality"
+          sed "s/__VERSION__/$VERSION/g" installer/macos/App-Info.plist \
+            > "$APP/Contents/Info.plist"
+          sed "s/__VERSION__/$VERSION/g" installer/macos/VST3-Info.plist \
+            > "$VST3/Contents/Info.plist"
+          printf 'APPL????' > "$APP/Contents/PkgInfo"
+          printf 'BNDL????' > "$VST3/Contents/PkgInfo"
+          # App icon from the 1024px readme icon.
+          ICONSET=dist/AppIcon.iconset
+          mkdir -p "$ICONSET"
+          for size in 16 32 128 256 512; do
+            sips -z $size $size assets/icon-readme.png \
+              --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+            sips -z $((size*2)) $((size*2)) assets/icon-readme.png \
+              --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$ICONSET" \
+            -o "$APP/Contents/Resources/AppIcon.icns"
+          cp installer/macos/README-Mac.txt "$STAGE/README-Mac.txt"
+          # Unsigned build: ad-hoc signature only, Gatekeeper
+          # instructions are in README-Mac.txt.
+          codesign --force --deep --sign - "$APP"
+          codesign --force --deep --sign - "$VST3"
+          codesign --verify --deep --strict "$APP"
+          codesign --verify --deep --strict "$VST3"
+          plutil -lint "$APP/Contents/Info.plist" "$VST3/Contents/Info.plist"
+          ZIP="MasteringReality-macOS-v${VERSION}.zip"
+          ditto -c -k --sequesterRsrc "$STAGE" "dist/$ZIP"
+          unzip -l "dist/$ZIP"
+          shasum -a 256 "dist/$ZIP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mastering-reality-macos
+          path: dist/MasteringReality-macOS-v*.zip
+          if-no-files-found: error

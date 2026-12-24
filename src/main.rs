@@ -65,6 +65,12 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         let dir = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| {
+                    std::path::PathBuf::from(h)
+                        .join("Library/Application Support")
+                })
+            })
             .unwrap_or_else(std::env::temp_dir)
             .join("MasteringReality");
         let _ = std::fs::create_dir_all(&dir);
@@ -80,6 +86,7 @@ fn main() {
     // which panics nih-plug's CPAL backend when it exceeds the configured
     // 512-sample period. Default to 2048 unless the user set a period.
     let mut args: Vec<String> = std::env::args().collect();
+    #[cfg(windows)]
     if !args.iter().any(|a| a == "-p" || a == "--period-size" || a.starts_with("--period-size=")) {
         args.push("--period-size".into());
         args.push("2048".into());

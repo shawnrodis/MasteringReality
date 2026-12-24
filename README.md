@@ -3,7 +3,7 @@
 # Mastering Reality
 
 A free mastering plugin for Windows, as a VST3 for your DAW and as a
-standalone app. It's named for my band, Reality Shift.
+standalone app. There is a Mac build too now — beta, see below. It's named for my band, Reality Shift.
 
 I built this because I wanted a free mastering tool that could do the
 whole job in one window, and I put a lot of my own audio production
@@ -130,7 +130,31 @@ checks and never updates itself, but updating through the
 standalone also updates the VST3, since one installer carries
 both. If your DAW has the plugin loaded during an update, the standalone updates first and the VST3 file is never swapped under the DAW: it is staged, logged, and swapped in automatically once the DAW closes, no button press.
 
-Current release is **v0.2.4**, which made that standalone update
+Current release is **v0.2.5**: the Mac build. Same app,
+same features — analyzer, loudness, A/B, presets, the
+Ollama advisor, automatic updates through the standalone —
+as a universal (Apple Silicon + Intel) standalone app and
+VST3. I own a Mac but I mix on Windows, so the Mac build
+is beta and less field-tested than the Windows one. Logic
+is not supported: Logic only loads AU plug-ins, and this
+is VST3. It should work in VST3 hosts like Ableton Live,
+REAPER, Cubase, FL Studio, Studio One, and Bitwig.
+
+Mac install: download `MasteringReality-macOS-v0.2.5.zip`,
+drag **Mastering Reality.app** into Applications, and put
+**MasteringReality.vst3** in
+`~/Library/Audio/Plug-Ins/VST3/`. The build is unsigned,
+so macOS blocks it the first time — right-click the app
+and choose Open, or run
+`xattr -dr com.apple.quarantine "/Applications/Mastering Reality.app"`
+and the same for the VST3 in Terminal. Open the standalone
+once, allow microphone access if asked, then rescan
+plug-ins in your DAW. After that, updates work like
+Windows: open the standalone and it updates itself and
+the VST3. The zip also has a README-Mac.txt with these
+steps.
+
+v0.2.4 made that standalone update
 fully automatic (opening + periodic, staged while audio plays).
 Patched 2026-12-24: A/B reference playback no longer blocks
 the audio thread on the UI lock — a contended block keeps

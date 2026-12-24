@@ -172,11 +172,40 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-/// Parse a GitHub "latest release" JSON payload. The installer
-/// asset must be the expected `MasteringReality-Setup-<version>.exe`
-/// (or the single MasteringReality-Setup-*.exe asset) served from
-/// this repo's release downloads; anything else is refused rather
-/// than downloaded and run.
+/// The release asset this platform installs from: the NSIS
+/// installer on Windows, the app+VST3 zip on macOS (beta).
+pub fn expected_asset_name(version: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        format!("MasteringReality-macOS-v{version}.zip")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        format!("MasteringReality-Setup-{version}.exe")
+    }
+}
+
+fn asset_name_matches(name: &str, expected: &str) -> bool {
+    if name == expected {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        name.starts_with("MasteringReality-macOS-v")
+            && name.ends_with(".zip")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        name.starts_with("MasteringReality-Setup-")
+            && name.ends_with(".exe")
+    }
+}
+
+/// Parse a GitHub "latest release" JSON payload. The asset
+/// must be the expected one for this platform (or the single
+/// asset of that kind) served from this repo's release
+/// downloads; anything else is refused rather than
+/// downloaded and run.
 pub fn parse_release(json: &serde_json::Value) -> Result<ReleaseInfo, String> {
     let tag = json["tag_name"].as_str()
         .ok_or("latest release has no tag")?.trim();
@@ -186,12 +215,11 @@ pub fn parse_release(json: &serde_json::Value) -> Result<ReleaseInfo, String> {
     }
     let assets = json["assets"].as_array()
         .ok_or("latest release has no assets")?;
-    let expected = format!("MasteringReality-Setup-{version}.exe");
+    let expected = expected_asset_name(&version);
     let candidates: Vec<&serde_json::Value> = assets.iter().filter(|a| {
-        a["name"].as_str().map(|n| {
-            n == expected
-                || (n.starts_with("MasteringReality-Setup-") && n.ends_with(".exe"))
-        }).unwrap_or(false)
+        a["name"].as_str()
+            .map(|n| asset_name_matches(n, &expected))
+            .unwrap_or(false)
     }).collect();
     let asset = match candidates.iter()
         .find(|a| a["name"].as_str() == Some(expected.as_str())) {
@@ -319,6 +347,15 @@ pub fn state_dir() -> PathBuf {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                return PathBuf::from(home)
+                    .join("Library/Application Support/MasteringReality");
+            }
+        }
+    }
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.is_empty() {
             return PathBuf::from(xdg).join("mastering-reality");
@@ -441,7 +478,7 @@ pub fn apply_check_in(dir: &Path, current: &str,
     // against this version's asset would offer a phantom patch
     // on every opening. Discard it so the check below
     // re-baselines on the current version's asset.
-    let expected_name = format!("MasteringReality-Setup-{current}.exe");
+    let expected_name = expected_asset_name(current);
     let baseline = read_trimmed(&dir.join(INSTALLED_FILE))
         .filter(|fp| fp.split('|').next() == Some(expected_name.as_str()));
     let kind = decide(current, &info, baseline.as_deref());
@@ -559,7 +596,12 @@ pub fn required_sha256(info: &ReleaseInfo) -> Result<String, String> {
 pub fn verify_installer_bytes(info: &ReleaseInfo,
                               bytes: &[u8]) -> Result<(), String> {
     let expected = required_sha256(info)?;
-    if bytes.len() < 100_000 || &bytes[0..2] != b"MZ" {
+    let magic_ok = if info.installer_name.ends_with(".zip") {
+        bytes.len() >= 4 && &bytes[0..4] == b"PK\x03\x04"
+    } else {
+        bytes.len() >= 2 && &bytes[0..2] == b"MZ"
+    };
+    if bytes.len() < 100_000 || !magic_ok {
         return Err("downloaded installer looks invalid".into());
     }
     if info.size > 0 && bytes.len() as u64 != info.size {
@@ -721,6 +763,196 @@ pub fn relaunch_path() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("MasteringReality.exe"))
 }
 
+/// This app's bundle on macOS (…/Mastering Reality.app),
+/// derived from the running executable inside it. None for
+/// a bare dev binary — auto-update then falls back to Manual.
+pub fn app_bundle_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    // <app>.app / Contents / MacOS / <exe>
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    if macos.file_name()?.to_str()? != "MacOS"
+        || contents.file_name()?.to_str()? != "Contents"
+        || !app.file_name()?.to_str()?.ends_with(".app")
+    {
+        return None;
+    }
+    Some(app.to_path_buf())
+}
+
+/// Where the Mac VST3 lives: the per-user plug-in folder
+/// every VST3 host scans (Ableton, REAPER, Cubase, FL
+/// Studio, Studio One, Bitwig, …). Logic is not a VST3
+/// host — it needs AU, which this build does not ship.
+pub fn mac_vst3_dest() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    PathBuf::from(home)
+        .join("Library/Audio/Plug-Ins/VST3/MasteringReality.vst3")
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// macOS install helper (beta): wait for the standalone to
+/// exit, unzip the verified download, strip quarantine,
+/// ad-hoc sign, swap the app bundle and the VST3 bundle
+/// (rename-based, so a DAW that has the old VST3 loaded
+/// keeps its loaded image and picks the new one up on
+/// rescan/restart — the file is never overwritten under
+/// it), record the installed fingerprint, relaunch. Any
+/// failure leaves a note + a day's backoff and relaunches
+/// the old app.
+pub fn mac_install_script(
+    zip: &Path,
+    app_dest: &Path,
+    vst3_dest: &Path,
+    dir: &Path,
+    fingerprint: &str,
+    pid: u32,
+    release_url: &str,
+) -> String {
+    const TEMPLATE: &str = r#"#!/bin/sh
+ZIP=__ZIP__
+APP_DEST=__APP_DEST__
+VST3_DEST=__VST3_DEST__
+STATE=__STATE__
+FP=__FP__
+URL=__URL__
+PID=__PID__
+STAGING="$(dirname "$ZIP")/mastering-reality-update-$$"
+mkdir -p "$STATE"
+exec >>"$STATE/update-helper.log" 2>&1
+echo "helper: waiting for pid $PID"
+i=0
+while kill -0 "$PID" 2>/dev/null; do
+  i=$((i+1))
+  if [ "$i" -gt 1200 ]; then echo "helper: app did not quit in 120s"; exit 1; fi
+  sleep 0.1
+done
+fail() {
+  echo "helper: $1"
+  printf 'Automatic update did not finish: %s Download it manually: %s' "$1" "$URL" > "$STATE/update-failure.txt"
+  printf '%s\n%s' "$FP" "$(( $(date +%s) + 86400 ))" > "$STATE/update-backoff.txt"
+  rm -rf "$STAGING"
+  if [ ! -d "$APP_DEST" ] && [ -d "$APP_DEST.old" ]; then mv "$APP_DEST.old" "$APP_DEST"; fi
+  if [ -d "$APP_DEST" ]; then open "$APP_DEST"; fi
+  exit 1
+}
+rm -rf "$STAGING"
+mkdir -p "$STAGING" || fail "could not create the staging folder."
+unzip -q "$ZIP" -d "$STAGING" || fail "the download could not be unzipped."
+APP_SRC="$STAGING/Mastering Reality.app"
+VST3_SRC="$STAGING/MasteringReality.vst3"
+[ -x "$APP_SRC/Contents/MacOS/MasteringReality" ] || fail "the download is missing the app."
+[ -d "$VST3_SRC/Contents/MacOS" ] || fail "the download is missing the VST3."
+xattr -dr com.apple.quarantine "$APP_SRC" "$VST3_SRC" 2>/dev/null
+codesign --force --deep --sign - "$APP_SRC" 2>/dev/null
+codesign --force --deep --sign - "$VST3_SRC" 2>/dev/null
+swap() {
+  rm -rf "$2.old"
+  if [ -e "$2" ]; then mv "$2" "$2.old" || return 1; fi
+  if ! mv "$1" "$2"; then
+    if [ -e "$2.old" ]; then mv "$2.old" "$2"; fi
+    return 1
+  fi
+  rm -rf "$2.old"
+}
+swap "$APP_SRC" "$APP_DEST" || fail "the app could not be replaced (check it is in a folder you can write to, like Applications)."
+mkdir -p "$(dirname "$VST3_DEST")" || fail "the VST3 folder could not be created."
+swap "$VST3_SRC" "$VST3_DEST" || fail "the VST3 could not be replaced."
+printf '%s' "$FP" > "$STATE/installed-fingerprint.txt"
+rm -f "$STATE/pending-fingerprint.txt" "$STATE/staged-update.txt" "$STATE/update-backoff.txt" "$STATE/rolled-back-fingerprint.txt" "$STATE/update-failure.txt"
+rm -rf "$STAGING" "$ZIP"
+echo "helper: update installed and relaunched"
+open "$APP_DEST"
+exit 0
+"#;
+    TEMPLATE
+        .replace("__ZIP__", &sh_quote(&zip.to_string_lossy()))
+        .replace("__APP_DEST__", &sh_quote(&app_dest.to_string_lossy()))
+        .replace("__VST3_DEST__", &sh_quote(&vst3_dest.to_string_lossy()))
+        .replace("__STATE__", &sh_quote(&dir.to_string_lossy()))
+        .replace("__FP__", &sh_quote(fingerprint))
+        .replace("__URL__", &sh_quote(release_url))
+        .replace("__PID__", &pid.to_string())
+}
+
+/// macOS crash-on-first-launch rollback helper: restore the
+/// backed-up app + VST3 bundles (rename-based, same as the
+/// install swap), record the restored fingerprint, relaunch.
+/// The rolled-back suppression record stays in place.
+pub fn mac_rollback_script(
+    marker: &FirstLaunchMarker,
+    dir: &Path,
+    pid: u32,
+) -> String {
+    const TEMPLATE: &str = r#"#!/bin/sh
+BACKUP=__BACKUP__
+APP_DEST=__APP_DEST__
+VST3_DEST=__VST3_DEST__
+STATE=__STATE__
+RESTORED_FP=__RESTORED_FP__
+URL=__URL__
+PID=__PID__
+mkdir -p "$STATE"
+exec >>"$STATE/update-helper.log" 2>&1
+echo "rollback: waiting for pid $PID"
+i=0
+while kill -0 "$PID" 2>/dev/null; do
+  i=$((i+1))
+  if [ "$i" -gt 1200 ]; then echo "rollback: app did not quit in 120s"; exit 1; fi
+  sleep 0.1
+done
+fail() {
+  echo "rollback: $1"
+  printf 'The new build crashed on its first launch and the rollback did not finish: %s Download it manually: %s' "$1" "$URL" > "$STATE/update-failure.txt"
+  if [ ! -d "$APP_DEST" ] && [ -d "$APP_DEST.old" ]; then mv "$APP_DEST.old" "$APP_DEST"; fi
+  if [ -d "$APP_DEST" ]; then open "$APP_DEST"; fi
+  exit 1
+}
+swap() {
+  rm -rf "$2.old"
+  if [ -e "$2" ]; then mv "$2" "$2.old" || return 1; fi
+  if ! mv "$1" "$2"; then
+    if [ -e "$2.old" ]; then mv "$2.old" "$2"; fi
+    return 1
+  fi
+  rm -rf "$2.old"
+}
+[ -x "$BACKUP/Mastering Reality.app/Contents/MacOS/MasteringReality" ] || fail "the rollback copy is missing."
+swap "$BACKUP/Mastering Reality.app" "$APP_DEST" || fail "the app could not be restored."
+if [ -d "$BACKUP/MasteringReality.vst3" ]; then
+  mkdir -p "$(dirname "$VST3_DEST")"
+  swap "$BACKUP/MasteringReality.vst3" "$VST3_DEST" || fail "the VST3 could not be restored."
+else
+  rm -rf "$VST3_DEST"
+fi
+xattr -dr com.apple.quarantine "$APP_DEST" "$VST3_DEST" 2>/dev/null
+codesign --force --deep --sign - "$APP_DEST" 2>/dev/null
+if [ -d "$VST3_DEST" ]; then codesign --force --deep --sign - "$VST3_DEST" 2>/dev/null; fi
+if [ -n "$RESTORED_FP" ]; then
+  printf '%s' "$RESTORED_FP" > "$STATE/installed-fingerprint.txt"
+else
+  rm -f "$STATE/installed-fingerprint.txt"
+fi
+rm -f "$STATE/pending-fingerprint.txt" "$STATE/staged-update.txt"
+rm -rf "$BACKUP"
+echo "rollback: old build restored and relaunched"
+open "$APP_DEST"
+exit 0
+"#;
+    TEMPLATE
+        .replace("__BACKUP__", &sh_quote(&marker.rollback_installer))
+        .replace("__APP_DEST__", &sh_quote(&marker.rollback_standalone_dest))
+        .replace("__VST3_DEST__", &sh_quote(&marker.rollback_vst3_dest))
+        .replace("__STATE__", &sh_quote(&dir.to_string_lossy()))
+        .replace("__RESTORED_FP__", &sh_quote(&marker.rollback_fingerprint))
+        .replace("__URL__", &sh_quote(&marker.rollback_url))
+        .replace("__PID__", &pid.to_string())
+}
+
 /// Hand a downloaded+verified installer to the silent helper.
 /// The caller exits the process right after this returns Ok;
 /// the helper waits for that exit, installs silently/elevated
@@ -729,11 +961,31 @@ pub fn relaunch_path() -> PathBuf {
 fn install_downloaded(info: &ReleaseInfo, installer: &Path)
     -> Result<(), String> {
     require_standalone()?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let dir = state_dir();
+        let app_dest = app_bundle_path().ok_or_else(|| format!(
+            "Automatic install needs the app bundle. \
+             Download it manually: {}", info.html_url))?;
+        record_pending_in(&dir, info)?;
+        let script = mac_install_script(
+            installer, &app_dest, &mac_vst3_dest(), &dir,
+            &info.fingerprint(), std::process::id(),
+            &info.html_url);
+        let script_path = std::env::temp_dir()
+            .join(format!("MasteringReality-update-{}.sh", info.version));
+        std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
+        std::process::Command::new("/bin/sh")
+            .arg(&script_path)
+            .spawn()
+            .map_err(|e| format!("could not start the update helper: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = installer;
         Err(format!(
-            "Automatic install is Windows-only. \
+            "Automatic install is not available on this platform. \
              Download it manually: {}", info.html_url))
     }
     #[cfg(windows)]
@@ -765,13 +1017,13 @@ pub fn install_update(info: &ReleaseInfo) -> Result<(), String> {
     // Keep a verified rollback copy of this version and arm
     // the first-launch guard before anything is swapped.
     prepare_rollback(env!("CARGO_PKG_VERSION"), info);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         return Err(format!(
-            "Automatic install is Windows-only. \
+            "Automatic install is not available on this platform. \
              Download it manually: {}", info.html_url));
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(staged) = staged_installer(info) {
         return install_staged(info, &staged);
     }
@@ -920,7 +1172,135 @@ pub fn fullscreen_other_app() -> bool {
     }
 }
 
-#[cfg(not(windows))]
+/// macOS: another app's normal-layer window covering the
+/// main display (fullscreen game/DAW) defers the automatic
+/// restart, same rule as Windows. CoreGraphics window list
+/// via FFI; any failure reads as not fullscreen.
+#[cfg(target_os = "macos")]
+pub fn fullscreen_other_app() -> bool {
+    use std::ffi::{c_char, c_double, c_int, c_long, c_void};
+    type CFRef = *const c_void;
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CGPoint { x: c_double, y: c_double }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CGSize { width: c_double, height: c_double }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CGRect { origin: CGPoint, size: CGSize }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+        fn CGWindowListCopyWindowInfo(
+            option: u32, relative_to: u32) -> CFRef;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFArrayGetCount(array: CFRef) -> c_long;
+        fn CFArrayGetValueAtIndex(array: CFRef, i: c_long) -> CFRef;
+        fn CFDictionaryGetValue(dict: CFRef, key: CFRef) -> CFRef;
+        fn CFNumberGetValue(
+            number: CFRef, the_type: c_long, value: *mut c_void) -> u8;
+        fn CFStringCreateWithCString(
+            alloc: CFRef, cstr: *const c_char, encoding: u32) -> CFRef;
+        fn CFRelease(cf: CFRef);
+    }
+    // kCGWindowListOptionOnScreenOnly | ExcludeDesktopElements
+    const OPTIONS: u32 = (1 << 0) | (1 << 4);
+    const K_CF_NUMBER_DOUBLE: c_long = 13;
+    const K_CF_NUMBER_INT: c_long = 9;
+    const UTF8: u32 = 0x0800_0100;
+    unsafe {
+        let screen = CGDisplayBounds(CGMainDisplayID());
+        let list = CGWindowListCopyWindowInfo(OPTIONS, 0);
+        if list.is_null() {
+            return false;
+        }
+        let key = |name: &str| -> CFRef {
+            let c = std::ffi::CString::new(name).unwrap();
+            CFStringCreateWithCString(
+                std::ptr::null(), c.as_ptr(), UTF8)
+        };
+        let (k_bounds, k_pid, k_layer) = (
+            key("kCGWindowBounds"),
+            key("kCGWindowOwnerPID"),
+            key("kCGWindowLayer"),
+        );
+        let (k_x, k_y, k_w, k_h) = (
+            key("X"), key("Y"), key("Width"), key("Height"));
+        let num = |dict: CFRef, k: CFRef| -> Option<f64> {
+            let v = CFDictionaryGetValue(dict, k);
+            if v.is_null() {
+                return None;
+            }
+            let mut out: c_double = 0.0;
+            if CFNumberGetValue(
+                v, K_CF_NUMBER_DOUBLE,
+                &mut out as *mut c_double as *mut c_void) == 0
+            {
+                return None;
+            }
+            Some(out)
+        };
+        let int = |dict: CFRef, k: CFRef| -> Option<i64> {
+            let v = CFDictionaryGetValue(dict, k);
+            if v.is_null() {
+                return None;
+            }
+            let mut out: i64 = 0;
+            if CFNumberGetValue(
+                v, K_CF_NUMBER_INT,
+                &mut out as *mut i64 as *mut c_void) == 0
+            {
+                return None;
+            }
+            Some(out)
+        };
+        let mut found = false;
+        let count = CFArrayGetCount(list);
+        for i in 0..count {
+            let win = CFArrayGetValueAtIndex(list, i);
+            if win.is_null()
+                || int(win, k_layer) != Some(0)
+                || int(win, k_pid)
+                    == Some(std::process::id() as i64)
+            {
+                continue;
+            }
+            let bounds = CFDictionaryGetValue(win, k_bounds);
+            if bounds.is_null() {
+                continue;
+            }
+            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                num(bounds, k_x), num(bounds, k_y),
+                num(bounds, k_w), num(bounds, k_h),
+            ) {
+                // Window rect vs main display, in points.
+                if x <= screen.origin.x + 1.0
+                    && y <= screen.origin.y + 1.0
+                    && x + w >= screen.origin.x
+                        + screen.size.width - 1.0
+                    && y + h >= screen.origin.y
+                        + screen.size.height - 1.0
+                {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        for k in [k_bounds, k_pid, k_layer, k_x, k_y, k_w, k_h] {
+            if !k.is_null() {
+                CFRelease(k);
+            }
+        }
+        CFRelease(list);
+        found
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn fullscreen_other_app() -> bool {
     false
 }
@@ -1143,6 +1523,11 @@ pub fn guard_decision(marker: &FirstLaunchMarker,
 /// at install time (registry), else the standard Common
 /// Files VST3 folder.
 fn installed_vst3_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        return mac_vst3_dest();
+    }
+    #[cfg(not(target_os = "macos"))]
     let dir = registry_value("VST3Dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -1198,12 +1583,81 @@ pub fn backup_current_files_in(dir: &Path,
     Ok(backup)
 }
 
+fn copy_dir_all(src: &Path, dest: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let to = dest.join(entry.file_name());
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// macOS rollback copy: the installed app bundle and VST3
+/// bundle, copied into state_dir/rollback-files. Used for
+/// every Mac update (version upgrade or same-version
+/// patch), so the guard never depends on re-downloading an
+/// asset a patch may have replaced.
+pub fn backup_current_bundles_in(dir: &Path,
+                                 app_src: &Path,
+                                 vst3_src: Option<&Path>)
+    -> Result<PathBuf, String> {
+    let backup = dir.join(ROLLBACK_FILES_DIR);
+    let _ = std::fs::remove_dir_all(&backup);
+    std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
+    copy_dir_all(app_src, &backup.join("Mastering Reality.app"))?;
+    if !backup.join("Mastering Reality.app/Contents/MacOS/MasteringReality")
+        .is_file()
+    {
+        return Err("rollback copy of the app is incomplete".into());
+    }
+    if let Some(vst3) = vst3_src {
+        copy_dir_all(vst3, &backup.join("MasteringReality.vst3"))?;
+    }
+    Ok(backup)
+}
+
 /// Keep a rollback copy of the current build and arm the
 /// first-launch guard. Best effort: failure is logged and
 /// the update proceeds without a rollback copy.
 fn prepare_rollback(current: &str, target: &ReleaseInfo) {
     let result = (|| -> Result<FirstLaunchMarker, String> {
         let dir = state_dir();
+        #[cfg(target_os = "macos")]
+        {
+            let app = app_bundle_path()
+                .ok_or("not running from an app bundle")?;
+            let vst3 = mac_vst3_dest();
+            let vst3_src = if vst3.is_dir() {
+                Some(vst3.as_path())
+            } else {
+                None
+            };
+            let backup = backup_current_bundles_in(
+                &dir, &app, vst3_src)?;
+            return Ok(FirstLaunchMarker {
+                target_version: target.version.clone(),
+                attempts: 0,
+                rollback_version: current.to_string(),
+                rollback_fingerprint:
+                    read_trimmed(&dir.join(INSTALLED_FILE))
+                        .unwrap_or_default(),
+                rollback_installer:
+                    backup.to_string_lossy().to_string(),
+                rollback_url: target.html_url.clone(),
+                target_fingerprint: target.fingerprint(),
+                rollback_kind: "files".into(),
+                rollback_standalone_dest:
+                    app.to_string_lossy().to_string(),
+                rollback_vst3_dest:
+                    vst3.to_string_lossy().to_string(),
+            });
+        }
         if target.version == current {
             // Same-version patch: the release asset is the
             // patched build, so keep the installed files.
@@ -1409,8 +1863,44 @@ try {
 /// rollback — the caller keeps running and logs it.
 fn launch_files_rollback(marker: &FirstLaunchMarker,
                          dir: &Path) -> bool {
-    require_standalone().is_ok() && {
-        let backup = PathBuf::from(&marker.rollback_installer);
+    if require_standalone().is_err() {
+        return false;
+    }
+    let backup = PathBuf::from(&marker.rollback_installer);
+    #[cfg(target_os = "macos")]
+    {
+        let exe = backup
+            .join("Mastering Reality.app/Contents/MacOS/MasteringReality");
+        if !exe.is_file() {
+            crate::diag::error(format!(
+                "update: rollback copy missing at {}; staying on the new build, use Manual: {}",
+                exe.display(), marker.rollback_url));
+            return false;
+        }
+        let script = mac_rollback_script(
+            marker, dir, std::process::id());
+        let script_path = std::env::temp_dir()
+            .join("MasteringReality-rollback.sh");
+        let launched = std::fs::write(&script_path, script)
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                std::process::Command::new("/bin/sh")
+                    .arg(&script_path)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            });
+        return match launched {
+            Ok(()) => true,
+            Err(e) => {
+                crate::diag::error(format!(
+                    "update: rollback helper failed to start ({e}); staying on the new build"));
+                false
+            }
+        };
+    }
+    #[cfg(windows)]
+    {
         let exe = backup.join("MasteringReality.exe");
         let verified = std::fs::read(&exe)
             .map(|b| b.len() > 100_000 && &b[0..2] == b"MZ")
@@ -1427,58 +1917,56 @@ fn launch_files_rollback(marker: &FirstLaunchMarker,
             crate::diag::error(
                 "update: rollback VST3 copy missing; restoring the standalone only".into());
         }
-        #[cfg(not(windows))]
-        {
-            crate::diag::error(
-                "update: files rollback is Windows-only".into());
-            false
-        }
-        #[cfg(windows)]
-        {
-            let install_dir =
-                PathBuf::from(&marker.rollback_standalone_dest)
-                    .parent().map(|p| p.to_path_buf())
-                    .unwrap_or_default();
-            let pending = install_dir.join("pending-vst3")
-                .join("MasteringReality.vst3");
-            let log = install_dir.join("pending-vst3")
-                .join("pending-vst3.log");
-            let swap_script = std::env::temp_dir()
-                .join("MasteringReality-rollback-vst3-swap.ps1");
-            let inner_script = std::env::temp_dir()
-                .join("MasteringReality-rollback-inner.ps1");
-            let outer_script = std::env::temp_dir()
-                .join("MasteringReality-rollback.ps1");
-            let (outer, inner) = files_rollback_scripts(
-                marker, dir, &swap_script, &inner_script,
-                std::process::id());
-            let swap = pending_swap_script(
-                &pending,
-                Path::new(&marker.rollback_vst3_dest),
-                &log);
-            let launched = std::fs::write(&swap_script, swap)
-                .and_then(|()| std::fs::write(&inner_script, inner))
-                .and_then(|()| std::fs::write(&outer_script, outer))
-                .map_err(|e| e.to_string())
-                .and_then(|()| {
-                    std::process::Command::new("powershell")
-                        .args(["-NoProfile", "-ExecutionPolicy",
-                               "Bypass", "-WindowStyle", "Hidden",
-                               "-File"])
-                        .arg(&outer_script)
-                        .spawn()
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                });
-            match launched {
-                Ok(()) => true,
-                Err(e) => {
-                    crate::diag::error(format!(
-                        "update: rollback helper failed to start ({e}); staying on the patched build"));
-                    false
-                }
+        let install_dir =
+            PathBuf::from(&marker.rollback_standalone_dest)
+                .parent().map(|p| p.to_path_buf())
+                .unwrap_or_default();
+        let pending = install_dir.join("pending-vst3")
+            .join("MasteringReality.vst3");
+        let log = install_dir.join("pending-vst3")
+            .join("pending-vst3.log");
+        let swap_script = std::env::temp_dir()
+            .join("MasteringReality-rollback-vst3-swap.ps1");
+        let inner_script = std::env::temp_dir()
+            .join("MasteringReality-rollback-inner.ps1");
+        let outer_script = std::env::temp_dir()
+            .join("MasteringReality-rollback.ps1");
+        let (outer, inner) = files_rollback_scripts(
+            marker, dir, &swap_script, &inner_script,
+            std::process::id());
+        let swap = pending_swap_script(
+            &pending,
+            Path::new(&marker.rollback_vst3_dest),
+            &log);
+        let launched = std::fs::write(&swap_script, swap)
+            .and_then(|()| std::fs::write(&inner_script, inner))
+            .and_then(|()| std::fs::write(&outer_script, outer))
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                std::process::Command::new("powershell")
+                    .args(["-NoProfile", "-ExecutionPolicy",
+                           "Bypass", "-WindowStyle", "Hidden",
+                           "-File"])
+                    .arg(&outer_script)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            });
+        return match launched {
+            Ok(()) => true,
+            Err(e) => {
+                crate::diag::error(format!(
+                    "update: rollback helper failed to start ({e}); staying on the patched build"));
+                false
             }
-        }
+        };
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = backup;
+        crate::diag::error(
+            "update: files rollback is not available on this platform".into());
+        false
     }
 }
 
@@ -1749,6 +2237,12 @@ Write-Log 'Pending VST3 swap waiter timed out; the standalone will retry.'
 /// short status for the diagnostics line when pending.
 pub fn complete_pending_vst3_swap() -> Option<String> {
     if !is_standalone() {
+        return None;
+    }
+    // Windows-only mechanism: on macOS the bundle swap is
+    // rename-based and completes during the install itself.
+    #[cfg(not(windows))]
+    {
         return None;
     }
     let (pending, target) = pending_vst3_swap()?;
@@ -2089,9 +2583,10 @@ mod updater_tests {
         -> ReleaseInfo {
         ReleaseInfo {
             version: version.into(),
-            installer_name: format!("MasteringReality-Setup-{version}.exe"),
+            installer_name: expected_asset_name(version),
             installer_url: format!(
-                "https://github.com/{REPO}/releases/download/v{version}/MasteringReality-Setup-{version}.exe"),
+                "https://github.com/{REPO}/releases/download/v{version}/{}",
+                expected_asset_name(version)),
             html_url: format!(
                 "https://github.com/{REPO}/releases/tag/v{version}"),
             size,
@@ -2121,6 +2616,7 @@ mod updater_tests {
 
     #[test]
     fn parse_release_picks_installer_and_fingerprint() {
+        let asset = expected_asset_name("0.2.3");
         let json = serde_json::json!({
             "tag_name": "v0.2.3",
             "assets": [
@@ -2128,30 +2624,31 @@ mod updater_tests {
                  "updated_at": "2026-12-17T00:00:00Z", "digest": "",
                  "browser_download_url":
                      "https://github.com/shawnrodis/MasteringReality/releases/download/v0.2.3/notes.txt"},
-                {"name": "MasteringReality-Setup-0.2.3.exe",
+                {"name": asset,
                  "size": 6661171,
                  "updated_at": "2026-12-17T14:04:37Z",
                  "digest": "sha256:abc123",
                  "browser_download_url":
-                     "https://github.com/shawnrodis/MasteringReality/releases/download/v0.2.3/MasteringReality-Setup-0.2.3.exe"}
+                     format!("https://github.com/shawnrodis/MasteringReality/releases/download/v0.2.3/{asset}")}
             ]
         });
         let got = parse_release(&json).unwrap();
         assert_eq!(got.version, "0.2.3");
         assert_eq!(got.fingerprint(),
-            "MasteringReality-Setup-0.2.3.exe|6661171|2026-12-17T14:04:37Z|sha256:abc123");
+            format!("{asset}|6661171|2026-12-17T14:04:37Z|sha256:abc123"));
         assert_eq!(got.html_url,
             "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.3");
     }
 
     #[test]
     fn parse_release_refuses_foreign_or_missing_installer() {
+        let asset = expected_asset_name("9.9.9");
         let foreign = serde_json::json!({
             "tag_name": "v9.9.9",
-            "assets": [{"name": "MasteringReality-Setup-9.9.9.exe",
+            "assets": [{"name": asset,
                         "size": 1, "updated_at": "x", "digest": "",
                         "browser_download_url":
-                            "https://example.com/MasteringReality-Setup-9.9.9.exe"}]
+                            format!("https://example.com/{asset}")}]
         });
         assert!(parse_release(&foreign).is_err());
         let none = serde_json::json!({"tag_name": "v0.2.3", "assets": []});
@@ -2527,6 +3024,68 @@ mod updater_tests {
         assert!(inner.contains("pending-vst3-swap.ps1"));
         assert!(!outer.contains("__"));
         assert!(!inner.contains("__"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&src);
+    }
+
+    #[test]
+    fn mac_install_and_rollback_scripts() {
+        let install = mac_install_script(
+            Path::new("/tmp/MasteringReality-macOS-v0.2.5.zip"),
+            Path::new("/Applications/Mastering Reality.app"),
+            Path::new("/Users/x/Library/Audio/Plug-Ins/VST3/MasteringReality.vst3"),
+            Path::new("/Users/x/Library/Application Support/MasteringReality"),
+            "MasteringReality-macOS-v0.2.5.zip|100|t|sha256:aaa",
+            4242,
+            "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.5");
+        assert!(install.contains("unzip -q"));
+        assert!(install.contains("xattr -dr com.apple.quarantine"));
+        assert!(install.contains("codesign --force --deep --sign -"));
+        assert!(install.contains("installed-fingerprint.txt"));
+        assert!(install.contains("update-backoff.txt"));
+        assert!(!install.contains("__ZIP__"));
+        assert!(!install.contains("\\$"));
+        let marker = FirstLaunchMarker {
+            target_version: "0.2.5".into(),
+            attempts: 1,
+            rollback_version: "0.2.5".into(),
+            rollback_fingerprint: "old-fp".into(),
+            rollback_installer: "/state/rollback-files".into(),
+            rollback_url: "https://example.invalid".into(),
+            target_fingerprint: "new-fp".into(),
+            rollback_kind: "files".into(),
+            rollback_standalone_dest:
+                "/Applications/Mastering Reality.app".into(),
+            rollback_vst3_dest:
+                "/Users/x/Library/Audio/Plug-Ins/VST3/MasteringReality.vst3".into(),
+        };
+        let rollback = mac_rollback_script(
+            &marker, Path::new("/state"), 4242);
+        assert!(rollback.contains("Mastering Reality.app"));
+        assert!(rollback.contains("installed-fingerprint.txt"));
+        assert!(!rollback.contains("rolled-back-fingerprint"));
+        assert!(!rollback.contains("__BACKUP__"));
+        // Bundle backup copies app + VST3 trees.
+        let dir = temp_state_dir();
+        let src = temp_state_dir();
+        let app = src.join("Mastering Reality.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(
+            app.join("Contents/MacOS/MasteringReality"), b"bin")
+            .unwrap();
+        let vst3 = src.join("MasteringReality.vst3");
+        std::fs::create_dir_all(vst3.join("Contents/MacOS")).unwrap();
+        std::fs::write(
+            vst3.join("Contents/MacOS/MasteringReality"), b"vst")
+            .unwrap();
+        let backup = backup_current_bundles_in(
+            &dir, &app, Some(&vst3)).unwrap();
+        assert!(backup
+            .join("Mastering Reality.app/Contents/MacOS/MasteringReality")
+            .is_file());
+        assert!(backup
+            .join("MasteringReality.vst3/Contents/MacOS/MasteringReality")
+            .is_file());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&src);
     }
