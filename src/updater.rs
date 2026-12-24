@@ -15,10 +15,11 @@
 //! is staged instead of killing the session mid-playback. It
 //! installs once the audio has been quiet for a full minute,
 //! or on the next opening, whichever comes first. The same
-//! deferral applies while another app is fullscreen, during
-//! Shawn's Tue-Sat 12:30-21:00 ET shift, and for the staged
-//! rollout hour on non-server machines (a server installs
-//! first; manual Update now bypasses every deferral). A
+//! deferral applies while another app is fullscreen and
+//! during Shawn's Tue-Sat 12:30-21:00 ET shift (manual
+//! Update now bypasses every deferral). There is no rollout
+//! delay: outside those quiet moments an update installs as
+//! soon as it is found. A
 //! verified rollback copy of the current version is kept
 //! before installing: if the new version crashes on its
 //! first launch, the next launch rolls back and logs it. A
@@ -71,17 +72,8 @@ const PENDING_FILE: &str = "pending-fingerprint.txt";
 const FAILURE_FILE: &str = "update-failure.txt";
 const STAGED_FILE: &str = "staged-update.txt";
 const SNAPSHOT_FILE: &str = "update-state-snapshot.json";
-const FIRST_SEEN_FILE: &str = "rollout-first-seen.txt";
 const LAST_SEEN_FILE: &str = "last-seen-version.txt";
 const FIRST_LAUNCH_FILE: &str = "pending-first-launch.txt";
-
-/// Staged rollout: a server machine installs as soon as an
-/// update is found; every other machine waits this long after
-/// first seeing the release, so a bad build is caught on the
-/// server before the main machine takes it. Manual Update now
-/// bypasses the wait.
-pub const ROLLOUT_DELAY: std::time::Duration =
-    std::time::Duration::from_secs(60 * 60);
 
 /// Periodic check cadence while the standalone stays open.
 /// One small GitHub API request per interval from a sleeping
@@ -786,7 +778,7 @@ pub fn install_staged(info: &ReleaseInfo, installer: &Path)
 }
 
 
-// ---- Quiet restart, staged rollout, changelog, rollback ----
+// ---- Quiet restart, changelog, rollback ----
 
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -937,12 +929,11 @@ pub struct DeferReasons {
     pub audio: bool,
     pub fullscreen: bool,
     pub shift: bool,
-    pub rollout: bool,
 }
 
 impl DeferReasons {
     pub fn any(&self) -> bool {
-        self.audio || self.fullscreen || self.shift || self.rollout
+        self.audio || self.fullscreen || self.shift
     }
 
     pub fn describe(&self) -> String {
@@ -950,52 +941,8 @@ impl DeferReasons {
         if self.audio { parts.push("audio is playing"); }
         if self.fullscreen { parts.push("another app is fullscreen"); }
         if self.shift { parts.push("it is during your shift (Tue-Sat 12:30-21:00 ET)"); }
-        if self.rollout { parts.push("the staged rollout hour has not passed yet"); }
         parts.join(", ")
     }
-}
-
-/// Server machines take an update first; the main machine
-/// waits ROLLOUT_DELAY after first seeing it.
-pub fn is_server_host(hostname: &str) -> bool {
-    hostname.to_ascii_uppercase().contains("SERVER")
-}
-
-pub fn hostname() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_default()
-}
-
-pub fn rollout_due(first_seen_unix: i64, now_unix: i64,
-                   server: bool) -> bool {
-    server || now_unix - first_seen_unix
-        >= ROLLOUT_DELAY.as_secs() as i64
-}
-
-/// Record (or read back) when this release was first seen on
-/// this machine, for the staged-rollout wait. A different
-/// release resets the clock.
-pub fn rollout_first_seen_in(dir: &Path, info: &ReleaseInfo,
-                             now_unix: i64) -> i64 {
-    // Newline separator: the fingerprint itself contains '|'.
-    if let Ok(text) = std::fs::read_to_string(dir.join(FIRST_SEEN_FILE)) {
-        let mut lines = text.lines();
-        if lines.next().map(str::trim)
-            == Some(info.fingerprint().as_str()) {
-            if let Some(seen) = lines.next()
-                .and_then(|s| s.trim().parse::<i64>().ok()) {
-                return seen;
-            }
-        }
-    }
-    let _ = write_state(dir, FIRST_SEEN_FILE,
-                        &format!("{}\n{}", info.fingerprint(), now_unix));
-    now_unix
-}
-
-pub fn rollout_first_seen(info: &ReleaseInfo) -> i64 {
-    rollout_first_seen_in(&state_dir(), info, unix_now())
 }
 
 /// Changelog note after an update: Some(previous version)
@@ -1905,8 +1852,14 @@ mod updater_tests {
         assert!(!audio_active(-60.0, -60.0));
         assert!(audio_active(-12.0, -70.0));
         assert!(audio_active(-70.0, -14.0));
+        // No deferral = install as soon as found (no rollout
+        // delay); each quiet reason alone still defers.
         assert!(!DeferReasons::default().any());
         assert!(DeferReasons { audio: true,
+                               ..Default::default() }.any());
+        assert!(DeferReasons { fullscreen: true,
+                               ..Default::default() }.any());
+        assert!(DeferReasons { shift: true,
                                ..Default::default() }.any());
     }
 
@@ -1958,26 +1911,6 @@ mod updater_tests {
         assert_eq!(eastern_offset_hours(unix_utc(2026, 12, 24, 18, 0)), -5);
         assert_eq!(format_eastern_hm(unix_utc(2026, 12, 24, 18, 5)),
                    "13:05 ET");
-    }
-
-    #[test]
-    fn rollout_server_first_then_hour() {
-        assert!(is_server_host("SERVER-SHAWNR"));
-        assert!(is_server_host("server-pc"));
-        assert!(!is_server_host("DESKTOP-SHAWNR"));
-        let seen = 1_000_000;
-        assert!(rollout_due(seen, seen, true));
-        assert!(!rollout_due(seen, seen + 3599, false));
-        assert!(rollout_due(seen, seen + 3600, false));
-        // First-seen persists per release, resets on a new one.
-        let dir = temp_state_dir();
-        let rel = info("0.2.4", 100, "t1", "sha256:aaa");
-        assert_eq!(rollout_first_seen_in(&dir, &rel, seen), seen);
-        assert_eq!(rollout_first_seen_in(&dir, &rel, seen + 10), seen);
-        let patched = info("0.2.4", 101, "t2", "sha256:bbb");
-        assert_eq!(rollout_first_seen_in(&dir, &patched, seen + 20),
-                   seen + 20);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

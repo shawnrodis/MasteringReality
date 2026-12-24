@@ -1081,7 +1081,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
     ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The Interstellar Auto switch (Reference Match) learns all of it; the individual Auto suggest buttons learn just their section. Everything auto learns during playthrough and locks when settled — no one-shot guesses, no continuous riding. Touching multiband/glue knobs during Interstellar Auto learning switches it off for manual control."),
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
-    ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Updates are automatic by default, no button press: the standalone checks on every opening and every 6 hours while it stays open, including same-version patches, then downloads, verifies, installs silently (one Windows permission prompt), and reopens itself with your knob settings restored. If audio is playing when an update is found, it is staged instead and installs at the next idle moment — audio quiet for a minute, nothing fullscreen, outside your Tue-Sat 12:30-21:00 ET shift, and past a one-hour staged-rollout wait on this machine (a server machine installs first) — or on the next opening; it never cuts a session off mid-playback. A verified rollback copy of the current version is kept before installing: if a new version crashes on its first launch, the next launch rolls back automatically and logs it, and a failed download or verification simply leaves the current version running. The App section always shows a status line with the version, last check time, and result, and after an update a dismissible note offers the changelog. The manual buttons stay: Check for updates checks now, Update now installs a staged update immediately, Dismiss hides the offer (the automatic install still happens when quiet or on next opening), Manual opens the release page, and Reinstall / patch forces the latest build (never downgrades). Updates live in the standalone only — the VST3 never updates itself, but updating through the standalone also updates the VST3. If your DAW has the plugin loaded during an update, the standalone updates first and the VST3 file is never swapped under the DAW: it is staged and swapped in automatically once the DAW closes, no button press. To update at all, open the standalone app."),
+    ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Updates are automatic by default, no button press: the standalone checks on every opening and every 6 hours while it stays open, including same-version patches, then downloads, verifies, installs silently (one Windows permission prompt), and reopens itself with your knob settings restored. If audio is playing when an update is found, it is staged instead and installs at the next idle moment — audio quiet for a minute, nothing fullscreen, outside your Tue-Sat 12:30-21:00 ET shift — or on the next opening; it never cuts a session off mid-playback. A verified rollback copy of the current version is kept before installing: if a new version crashes on its first launch, the next launch rolls back automatically and logs it, and a failed download or verification simply leaves the current version running. The App section always shows a status line with the version, last check time, and result, and after an update a dismissible note offers the changelog. The manual buttons stay: Check for updates checks now, Update now installs a staged update immediately, Dismiss hides the offer (the automatic install still happens when quiet or on next opening), Manual opens the release page, and Reinstall / patch forces the latest build (never downgrades). Updates live in the standalone only — the VST3 never updates itself, but updating through the standalone also updates the VST3. If your DAW has the plugin loaded during an update, the standalone updates first and the VST3 file is never swapped under the DAW: it is staged and swapped in automatically once the DAW closes, no button press. To update at all, open the standalone app."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (127.0.0.1:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick from your installed models in the Model picker (remembered between sessions; a saved model that isn't installed is switched to one that is), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it proposes a settings list under its answer — nothing changes until you press Apply advisor suggestions (guardrail-clamped, Undo snapshot taken first); answers take as long as your local model takes. Typing: click the question box first. Spaces are rescued even when the DAW grabs the spacebar for transport; if other keystrokes still go missing, enable the DAW's send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper keyboard-focus option). Same applies to the preset-name and node value fields."),
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
@@ -1378,15 +1378,12 @@ fn record_check(shared: &Arc<Mutex<Shared>>, result: &str) -> String {
     format!("v{VERSION} \u{b7} checked {when} \u{b7} {result}")
 }
 
-fn defer_reasons(shared: &Arc<Mutex<Shared>>,
-                 first_seen: i64, server: bool)
+fn defer_reasons(shared: &Arc<Mutex<Shared>>)
     -> updater::DeferReasons {
     updater::DeferReasons {
         audio: audio_is_active(shared),
         fullscreen: updater::fullscreen_other_app(),
         shift: updater::in_shift_window(updater::unix_now()),
-        rollout: !updater::rollout_due(
-            first_seen, updater::unix_now(), server),
     }
 }
 
@@ -1441,17 +1438,13 @@ fn install_and_exit(shared: &Arc<Mutex<Shared>>,
 /// nothing defers it; otherwise stage the verified installer
 /// and install at the next idle moment — audio quiet for a
 /// full minute, no fullscreen app, outside the Tue-Sat
-/// 12:30-21:00 ET shift, and past the staged-rollout hour
-/// on non-server machines — or on the next opening. Update
+/// 12:30-21:00 ET shift — or on the next opening. No
+/// rollout delay. Update
 /// now stays available and bypasses every deferral.
 fn auto_apply_update(shared: &Arc<Mutex<Shared>>,
                      params: &Arc<MasteringParams>,
                      info: updater::ReleaseInfo) {
-    // Cached for the whole staged wait: no per-poll file
-    // read or hostname lookup.
-    let first_seen = updater::rollout_first_seen(&info);
-    let server = updater::is_server_host(&updater::hostname());
-    let reasons = defer_reasons(shared, first_seen, server);
+    let reasons = defer_reasons(shared);
     if !reasons.any() {
         install_and_exit(shared, params, &info, "automatic");
         return;
@@ -1492,7 +1485,7 @@ fn auto_apply_update(shared: &Arc<Mutex<Shared>>,
         if since.elapsed() < updater::STAGED_QUIET {
             continue;
         }
-        let reasons = defer_reasons(shared, first_seen, server);
+        let reasons = defer_reasons(shared);
         if reasons.any() {
             continue;
         }

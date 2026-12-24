@@ -109,11 +109,11 @@ default, no button press: it checks on every opening and every
 downloads, verifies, installs, and reopens itself with your knob
 settings restored. If audio is playing when an update is found, it
 is staged instead and installs at the next idle moment — audio
-quiet for a minute, nothing fullscreen, outside the Tue-Sat
-12:30-21:00 ET shift, and past a one-hour staged-rollout wait on
-this machine (a server machine installs first) — or on the next
-opening; it never cuts a session off mid-playback. A verified
-rollback copy of the current version is kept before installing:
+quiet for a minute, nothing fullscreen, and outside the Tue-Sat
+12:30-21:00 ET shift — or on the next opening; it never cuts a
+session off mid-playback. There is no rollout delay: outside
+those quiet moments, an update installs as soon as it is found.
+A verified rollback copy of the current version is kept before installing:
 if a new version crashes on its first launch, the next launch
 rolls back automatically and logs it, and a failed download or
 verification simply leaves the current version running. The App
@@ -128,6 +128,11 @@ both. If your DAW has the plugin loaded during an update, the standalone updates
 
 Current release is **v0.2.4**, which made that standalone update
 fully automatic (opening + periodic, staged while audio plays).
+Patched 2026-12-24: removed the one-hour staged-rollout wait
+(server machines no longer go first) — updates install as soon
+as they are found, still deferring only while audio plays,
+another app is fullscreen, or during the Tue-Sat 12:30-21:00 ET
+shift. The VST3 swap-when-DAW-closed behaviour is unchanged.
 It also idles lighter: the editor redraws at 4 frames/s instead
 of 30 when silent, and the audio thread no longer allocates a
 fresh multiband filter bank every 512 samples or blocks on UI
