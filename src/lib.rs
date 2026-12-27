@@ -401,6 +401,13 @@ pub struct MasteringReality {
     /// reported through the diagnostics ring (no IO/locking/
     /// allocation on the audio thread).
     last_block: usize,
+    /// 30 s diagnostics summary counters (audio thread only
+    /// counts; one ring push per window, never per block).
+    diag_frames: u64,
+    diag_ceiling_frames: u64,
+    diag_clip_frames: u64,
+    diag_over_frames: u64,
+    diag_nonfinite_frames: u64,
     dyn_smooth: [f32; EQ_BANDS],
     codec_lp: [f32; 2],
     /// Last A/B reference playback state read from Shared
@@ -474,6 +481,8 @@ impl Default for MasteringReality {
             input_rms_acc: 0.0, input_rms_n: 0,
             coeff_counter: 0, mb_sr: 0.0,
             last_block: 0,
+            diag_frames: 0, diag_ceiling_frames: 0, diag_clip_frames: 0,
+            diag_over_frames: 0, diag_nonfinite_frames: 0,
             dyn_smooth: [0.0; EQ_BANDS],
             codec_lp: [0.0; 2],
             ref_cache: None,
@@ -541,6 +550,30 @@ impl MasteringReality {
     }
 }
 
+impl MasteringReality {
+    /// Push nonzero counters to the diagnostics ring and reset
+    /// the window. Ring pushes only: safe on the audio thread.
+    fn flush_diag_summary(&mut self) {
+        if self.diag_ceiling_frames > 0 {
+            diag::audio_event(diag::AUDIO_SUMMARY_CEILING,
+                self.diag_ceiling_frames, self.diag_frames);
+        }
+        if self.diag_clip_frames > 0 {
+            diag::audio_event(diag::AUDIO_SUMMARY_CLIP,
+                self.diag_clip_frames, self.diag_frames);
+        }
+        if self.diag_over_frames > 0 || self.diag_nonfinite_frames > 0 {
+            diag::audio_event(diag::AUDIO_SUMMARY_INPUT,
+                self.diag_over_frames, self.diag_nonfinite_frames);
+        }
+        self.diag_frames = 0;
+        self.diag_ceiling_frames = 0;
+        self.diag_clip_frames = 0;
+        self.diag_over_frames = 0;
+        self.diag_nonfinite_frames = 0;
+    }
+}
+
 impl Plugin for MasteringReality {
     const NAME: &'static str = "Mastering Reality";
     const VENDOR: &'static str = "Shawn Rodis";
@@ -579,10 +612,16 @@ impl Plugin for MasteringReality {
         self.spectrum.reset();
         self.update_coeffs();
         context.set_latency_samples(self.limiter.latency() as u32);
+        diag::log_line(format!(
+            "host initialize: latency {} samples, offline={}",
+            self.limiter.latency(), self.offline));
         true
     }
     fn reset(&mut self) {
         // Ring push only: reset may run on the audio thread.
+        // Flush the summary window first so a render/bounce
+        // ending in reset still reports its counts.
+        self.flush_diag_summary();
         diag::audio_event(diag::AUDIO_RESET, 0, 0);
         self.hpf.reset();
         self.lowpass.iter_mut().for_each(|s| s.reset());
@@ -684,6 +723,12 @@ impl Plugin for MasteringReality {
             let mut x = [*frame.get_mut(0).unwrap(), *frame.get_mut(1).unwrap()];
             // Input assessment: raw peak/RMS before trim/chain.
             {
+                self.diag_frames += 1;
+                if !x[0].is_finite() || !x[1].is_finite() {
+                    self.diag_nonfinite_frames += 1;
+                } else if x[0].abs() > 1.0 || x[1].abs() > 1.0 {
+                    self.diag_over_frames += 1;
+                }
                 let pk = x[0].abs().max(x[1].abs());
                 if pk > self.input_peak_lin { self.input_peak_lin = pk; }
                 // Live indicator: peak decays ~12 dB/s, RMS ~250 ms EMA.
@@ -733,10 +778,19 @@ impl Plugin for MasteringReality {
                 x[0] *= g; x[1] *= g;
             }
             if let Some((drive, denom)) = clip {
+                let pre = x[0].abs().max(x[1].abs());
                 x = [soft_clip_prepared(x[0], drive, denom),
                      soft_clip_prepared(x[1], drive, denom)];
+                let post = x[0].abs().max(x[1].abs());
+                // >0.1 dB peak reduction = clipper audibly working.
+                if pre > 0.0 && post < pre * 0.9886 {
+                    self.diag_clip_frames += 1;
+                }
             }
             x = [x[0] * out_gain, x[1] * out_gain];
+            if x[0].abs() > ceiling || x[1].abs() > ceiling {
+                self.diag_ceiling_frames += 1;
+            }
             x = self.limiter.process_prepared(x, ceiling, limiter_rel);
             self.loudness.process(x);
             self.corr_acc[0] += (x[0] as f64) * (x[1] as f64);
@@ -768,6 +822,10 @@ impl Plugin for MasteringReality {
             }
             *frame.get_mut(0).unwrap() = x[0];
             *frame.get_mut(1).unwrap() = x[1];
+        }
+        // 30 s of audio per summary window.
+        if self.diag_frames >= (self.sr.max(1.0) * 30.0) as u64 {
+            self.flush_diag_summary();
         }
         // Publish meters.
         if let Ok(mut s) = self.shared.try_lock() {

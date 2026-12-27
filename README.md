@@ -215,11 +215,15 @@ Older releases and patch notes are on the
 
 If something misbehaves, open the **Manual** panel and press
 **Copy log**: a diagnostics log (on by default, toggle in the same
-panel, in the standalone and the VST3) records startup, host
-sample rate/block size, preset/reference loads, auto learn/lock,
-Advisor and update events, and errors — no audio. It lives in
+panel, in the standalone and the VST3) records startup/build,
+host sample rate/block size, preset/reference loads, auto
+learn/lock timings, Advisor and update events, ceiling/clip
+summaries, and errors — no audio. It lives in
 `Documents/Mastering Reality/mastering-reality.log` and rotates
-at about 1 MB.
+at about 1 MB. If it crashes, a timestamped
+`MasteringReality-crash-….log` report (version/build, host,
+panic, backtrace, recent log) is written to your Downloads
+folder — send that file when reporting the crash.
 
 ## Requirements
 

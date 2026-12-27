@@ -62,26 +62,10 @@ fn set_window_icon() {
 
 fn main() {
     std::env::set_var("MASTERING_REALITY_STANDALONE", "1");
-    std::panic::set_hook(Box::new(|info| {
-        let dir = std::env::var_os("LOCALAPPDATA")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| {
-                    std::path::PathBuf::from(h)
-                        .join("Library/Application Support")
-                })
-            })
-            .unwrap_or_else(std::env::temp_dir)
-            .join("MasteringReality");
-        let _ = std::fs::create_dir_all(&dir);
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
-            .open(dir.join("standalone.log")) {
-            let _ = writeln!(f, "panic: {info}");
-        }
-        mastering_reality::diag::error(format!("panic: {info}"));
-        mastering_reality::diag::flush_force();
-    }));
+    // Panic hook (crash report to Downloads + diagnostics
+    // log) and startup line, before audio/editor start so a
+    // first-launch crash still leaves a report.
+    mastering_reality::diag::init(mastering_reality::VERSION);
     // WASAPI shared mode delivers its device period (e.g. 1056 samples),
     // which panics nih-plug's CPAL backend when it exceeds the configured
     // 512-sample period. Default to 2048 unless the user set a period.

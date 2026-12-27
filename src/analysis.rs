@@ -259,13 +259,15 @@ pub fn load_reference(path: &std::path::Path) -> Result<ReferenceInfo, String> {
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| e.to_string())?;
     let sr = track.codec_params.sample_rate.unwrap_or(44100) as f32;
+    let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(2);
     let mut samples: Vec<[f32; 2]> = Vec::new();
+    let (mut skipped_packets, mut decode_errors, mut capped) = (0u64, 0u64, false);
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(_) => break,
         };
-        if packet.track_id() != track_id { continue; }
+        if packet.track_id() != track_id { skipped_packets += 1; continue; }
         match decoder.decode(&packet) {
             Ok(decoded) => {
                 let spec = *decoded.spec();
@@ -278,9 +280,16 @@ pub fn load_reference(path: &std::path::Path) -> Result<ReferenceInfo, String> {
                     samples.push([l, r]);
                 }
             }
-            Err(_) => continue,
+            Err(_) => { decode_errors += 1; continue; }
         }
-        if samples.len() > (sr as usize) * 60 * 15 { break; } // cap 15 min
+        if samples.len() > (sr as usize) * 60 * 15 {
+            capped = true; break; // cap 15 min
+        }
+    }
+    if skipped_packets > 0 || decode_errors > 0 || capped {
+        crate::diag::log_line(format!(
+            "reference decode: {channels} channel(s), {skipped_packets} skipped packet(s), {decode_errors} decode error(s){}",
+            if capped { ", truncated at 15 min cap" } else { "" }));
     }
     if samples.is_empty() { return Err("no audio decoded".into()); }
     let mut spec = Spectrum::new();

@@ -14,6 +14,11 @@
 //! - On by default; the toggle lives in the Manual panel and
 //!   persists in Documents/Mastering Reality, next to the user
 //!   presets. The log rotates at about 1 MB (one backup kept).
+//! - A panic (standalone or plugin) also writes a timestamped
+//!   crash report to the real Downloads folder, best-effort,
+//!   never overwriting an earlier one, and chains to whatever
+//!   panic hook was installed before ours so the host's own
+//!   handling is preserved.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -21,6 +26,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
+/// Short commit this binary was built from (build.rs).
+pub const BUILD: &str = env!("MR_BUILD");
 const LOG_FILE: &str = "mastering-reality.log";
 const PREF_FILE: &str = "diagnostics-logging.txt";
 const MAX_LINE_CHARS: usize = 600;
@@ -66,13 +73,13 @@ pub fn init(version: &str) {
     INITIALIZED.get_or_init(|| {
         let saved = std::fs::read_to_string(log_dir().join(PREF_FILE)).ok();
         ENABLED.store(parse_pref(saved.as_deref()), Ordering::Relaxed);
-        let standalone =
-            std::env::var("MASTERING_REALITY_STANDALONE").ok().as_deref() == Some("1");
+        install_panic_hook(version);
         log_line(format!(
-            "startup: Mastering Reality v{version} ({}/{}) {} logging {}",
+            "startup: Mastering Reality v{version} build {BUILD} ({}/{}) {} host {} logging {}",
             std::env::consts::OS,
             std::env::consts::ARCH,
-            if standalone { "standalone" } else { "plugin (VST3/CLAP)" },
+            format_label(),
+            host_exe_name(),
             if enabled() { "on" } else { "off" },
         ));
         flush_force();
@@ -172,6 +179,12 @@ pub fn format_timestamp(secs: i64) -> String {
 
 pub const AUDIO_BLOCK_SIZE: u64 = 1;
 pub const AUDIO_RESET: u64 = 2;
+/// 30 s audio summaries (counters, never per-block): a =
+/// affected frames, b = frames in the window.
+pub const AUDIO_SUMMARY_CEILING: u64 = 3;
+pub const AUDIO_SUMMARY_CLIP: u64 = 4;
+/// a = input frames over 0 dBFS, b = non-finite input frames.
+pub const AUDIO_SUMMARY_INPUT: u64 = 5;
 
 const RING_CAP: usize = 256;
 static RING_HEAD: AtomicU64 = AtomicU64::new(0);
@@ -192,6 +205,10 @@ pub fn audio_event(code: u64, a: u64, b: u64) {
     RING_A[slot].store(a, Ordering::Relaxed);
     RING_B[slot].store(b, Ordering::Relaxed);
     RING_SEQ[slot].store(idx + 1, Ordering::Release);
+}
+
+fn pct(a: u64, b: u64) -> f64 {
+    if b == 0 { 0.0 } else { a as f64 * 100.0 / b as f64 }
 }
 
 fn drain_audio_ring(out: &mut Vec<String>) {
@@ -218,6 +235,14 @@ fn drain_audio_ring(out: &mut Vec<String>) {
                             f32::from_bits(b as u32)
                         ),
                         AUDIO_RESET => "host reset".to_string(),
+                        AUDIO_SUMMARY_CEILING => format!(
+                            "audio summary: ceiling-limited {a} of {b} frames ({:.1}%) in last window",
+                            pct(a, b)),
+                        AUDIO_SUMMARY_CLIP => format!(
+                            "audio summary: soft clip reduced peak >0.1 dB on {a} of {b} frames ({:.1}%) in last window",
+                            pct(a, b)),
+                        AUDIO_SUMMARY_INPUT => format!(
+                            "audio summary: input over 0 dBFS on {a} frame(s), non-finite input on {b} frame(s) in last window"),
                         _ => format!("audio event {code} ({a}, {b})"),
                     }
                 ));
@@ -266,13 +291,27 @@ pub fn flush() {
 /// rotating first if the batch would pass the size cap.
 /// UI/worker threads only; failures are silent (logging must
 /// never break the plugin, and there is nowhere to log them).
-pub fn flush_force() {
-    if let Ok(mut last) = LAST_FLUSH.lock() {
+pub fn flush_force() { flush_inner(true); }
+
+/// Crash-path flush: try_lock only, so a panic that happened
+/// while a logging lock was held cannot deadlock the hook.
+fn flush_crash() { flush_inner(false); }
+
+fn flush_inner(blocking: bool) {
+    if blocking {
+        if let Ok(mut last) = LAST_FLUSH.lock() {
+            *last = Some(std::time::Instant::now());
+        }
+    } else if let Ok(mut last) = LAST_FLUSH.try_lock() {
         *last = Some(std::time::Instant::now());
     }
     let mut lines: Vec<String> = Vec::new();
     drain_audio_ring(&mut lines);
-    if let Ok(mut pending) = PENDING.lock() {
+    if blocking {
+        if let Ok(mut pending) = PENDING.lock() {
+            lines.append(&mut pending);
+        }
+    } else if let Ok(mut pending) = PENDING.try_lock() {
         lines.append(&mut pending);
     }
     if lines.is_empty() {
@@ -312,6 +351,152 @@ pub fn copy_text() -> String {
     flush_force();
     std::fs::read_to_string(log_path()).unwrap_or_default()
 }
+
+// ---- Crash reports (Downloads) ----
+
+static CRASH_HOOK: OnceLock<()> = OnceLock::new();
+static CRASH_WRITING: AtomicBool = AtomicBool::new(false);
+
+/// "standalone" or "plugin (VST3/CLAP)": nih-plug does not tell
+/// the shared code which wrapper the host loaded, so the
+/// format is stated as the pair rather than guessed.
+pub fn format_label() -> &'static str {
+    if std::env::var("MASTERING_REALITY_STANDALONE").ok().as_deref() == Some("1") {
+        "standalone"
+    } else {
+        "plugin (VST3/CLAP)"
+    }
+}
+
+/// Host executable file name only (never a full path).
+pub fn host_exe_name() -> String {
+    std::env::current_exe().ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// Real Downloads folder (Known Folder on Windows, so a
+/// redirected D:\\Downloads is honored; ~/Downloads on Mac).
+/// MASTERING_REALITY_DOWNLOADS_DIR overrides (tests, support).
+pub fn downloads_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("MASTERING_REALITY_DOWNLOADS_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    crate::updater::downloads_dir()
+}
+
+pub fn crash_filename(secs: i64, pid: u32, attempt: u32) -> String {
+    // "2026-12-27 01:38:23 UTC" -> 20261227-013823
+    let ts = format_timestamp(secs);
+    let stamp: String = ts.chars().filter(|c| c.is_ascii_digit()).take(14).collect();
+    let (date, time) = stamp.split_at(8.min(stamp.len()));
+    if attempt == 0 {
+        format!("MasteringReality-crash-{date}-{time}.log")
+    } else {
+        format!("MasteringReality-crash-{date}-{time}-{pid}-{attempt}.log")
+    }
+}
+
+/// Last `max_lines` lines of the log file plus any queued
+/// lines not yet flushed. try_lock only (crash path).
+fn recent_log_tail(max_lines: usize) -> String {
+    let mut lines: Vec<String> = std::fs::read_to_string(log_path())
+        .unwrap_or_default().lines().map(str::to_string).collect();
+    if let Ok(pending) = PENDING.try_lock() {
+        lines.extend(pending.iter().cloned());
+    }
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
+}
+
+pub fn crash_report_text(version: &str, panic_msg: &str, location: &str,
+                         thread: &str, backtrace: &str, tail: &str) -> String {
+    format!(
+        "Mastering Reality crash report\n\
+         time: {}\n\
+         version: v{version} build {BUILD} ({}/{})\n\
+         format: {}\n\
+         host: {}\n\
+         thread: {thread}\n\
+         diagnostics logging: {}\n\n\
+         panic: {panic_msg}\n\
+         location: {location}\n\n\
+         backtrace:\n{backtrace}\n\n\
+         recent log (last lines):\n{tail}\n",
+        timestamp_now(), std::env::consts::OS, std::env::consts::ARCH,
+        format_label(), host_exe_name(),
+        if enabled() { "on" } else { "off" })
+}
+
+/// Write `text` as a new crash file in `dir`; never overwrites
+/// (create_new, suffixing on collision). Returns the file name.
+pub fn write_crash_report(dir: &std::path::Path, text: &str)
+    -> std::io::Result<String>
+{
+    std::fs::create_dir_all(dir)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64).unwrap_or(0);
+    for attempt in 0..100u32 {
+        let name = crash_filename(secs, std::process::id(), attempt);
+        match std::fs::OpenOptions::new().write(true).create_new(true)
+            .open(dir.join(&name)) {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes())?;
+                return Ok(name);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists,
+        "crash report name collision"))
+}
+
+/// Install the crash-report panic hook once per process. The
+/// previous hook (the host's, in a plugin) is chained after
+/// our best-effort write; the hook itself never panics and a
+/// re-entrant panic while writing is ignored.
+pub fn install_panic_hook(version: &str) {
+    let version = version.to_string();
+    CRASH_HOOK.get_or_init(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !CRASH_WRITING.swap(true, Ordering::SeqCst) {
+                let _ = std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(|| {
+                        let msg = info.payload().downcast_ref::<&str>()
+                            .map(|s| s.to_string())
+                            .or_else(|| info.payload()
+                                .downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "unknown panic payload".into());
+                        let location = info.location()
+                            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                            .unwrap_or_else(|| "unknown".into());
+                        let thread = std::thread::current().name()
+                            .unwrap_or("unnamed").to_string();
+                        let bt = std::backtrace::Backtrace::force_capture();
+                        let backtrace = format!("{bt}");
+                        let tail = recent_log_tail(120);
+                        let text = crash_report_text(&version, &msg,
+                            &location, &thread, &backtrace, &tail);
+                        match write_crash_report(&downloads_dir(), &text) {
+                            Ok(name) => error(format!(
+                                "panic: {msg} ({location}); crash report saved to Downloads/{name}")),
+                            Err(e) => error(format!(
+                                "panic: {msg} ({location}); crash report to Downloads failed: {e}")),
+                        }
+                        flush_crash();
+                    }));
+                CRASH_WRITING.store(false, Ordering::SeqCst);
+            }
+            previous(info);
+        }));
+    });
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -363,6 +548,26 @@ mod tests {
                    "third line here!!\n");
         assert_eq!(std::fs::read_to_string(dir.join("mastering-reality.log.1"))
                    .unwrap(), "second line here\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_report_never_overwrites_and_names_timestamp() {
+        assert_eq!(crash_filename(1_797_698_815, 42, 0),
+                   "MasteringReality-crash-20261219-164655.log");
+        let dir = std::env::temp_dir()
+            .join(format!("mr-crash-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = write_crash_report(&dir, "first\n").unwrap();
+        let second = write_crash_report(&dir, "second\n").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(dir.join(&first)).unwrap(), "first\n");
+        assert_eq!(std::fs::read_to_string(dir.join(&second)).unwrap(), "second\n");
+        let text = crash_report_text("0.2.5", "boom", "src/x.rs:1:1",
+                                     "main", "bt", "tail-line");
+        assert!(text.contains("version: v0.2.5 build "));
+        assert!(text.contains("panic: boom"));
+        assert!(text.contains("tail-line"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

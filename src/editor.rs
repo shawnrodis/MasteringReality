@@ -1946,6 +1946,91 @@ pub fn create(
             // Drain the diagnostics ring/queue to disk (UI
             // thread only; throttled, no-op when empty).
             diag::flush();
+            // Diagnostics state changes only (no per-frame
+            // logging): wake/stall gaps, DPI scale, focus,
+            // offline-render transitions, and the effective
+            // room/codec/A-B states (toggles, automation, and
+            // preset loads all land here).
+            {
+                let now = ctx.input(|i| i.time);
+                let gap_id = egui::Id::new("mr_diag_last_frame");
+                if let Some(prev) = ctx.data(|d| d.get_temp::<f64>(gap_id)) {
+                    if now - prev > 5.0 {
+                        diag::log_line(format!(
+                            "editor frame gap {:.1}s (sleep/wake, host stall, or editor hidden)",
+                            now - prev));
+                    }
+                }
+                ctx.data_mut(|d| d.insert_temp(gap_id, now));
+                let scale = ctx.pixels_per_point();
+                let scale_id = egui::Id::new("mr_diag_scale");
+                match ctx.data(|d| d.get_temp::<f32>(scale_id)) {
+                    None => {
+                        let screen = ctx.screen_rect();
+                        diag::log_line(format!(
+                            "editor display: scale {scale:.2}, window {:.0}x{:.0}pt",
+                            screen.width(), screen.height()));
+                    }
+                    Some(prev) if (scale - prev).abs() > 0.01 => {
+                        let screen = ctx.screen_rect();
+                        diag::log_line(format!(
+                            "display scale {prev:.2} -> {scale:.2}, window {:.0}x{:.0}pt",
+                            screen.width(), screen.height()));
+                    }
+                    _ => {}
+                }
+                ctx.data_mut(|d| d.insert_temp(scale_id, scale));
+                let focused = ctx.input(|i| i.viewport().focused);
+                let focus_id = egui::Id::new("mr_diag_focused");
+                let prev_focus = ctx.data(|d| d.get_temp::<bool>(focus_id));
+                if let (Some(f), Some(pf)) = (focused, prev_focus) {
+                    if f != pf {
+                        diag::log_line(format!("editor focus {}",
+                            if f { "gained" } else { "lost" }));
+                    }
+                }
+                if let Some(f) = focused {
+                    ctx.data_mut(|d| d.insert_temp(focus_id, f));
+                }
+                let (offline_now, ref_loaded) = shared.lock()
+                    .map(|sh| (sh.offline, sh.reference.is_some()))
+                    .unwrap_or((false, false));
+                let state = (offline_now,
+                    params.room_on.value() && !offline_now,
+                    params.codec_on.value() && !offline_now,
+                    params.ab_ref.value());
+                let state_id = egui::Id::new("mr_diag_state");
+                if let Some(prev) = ctx.data(|d|
+                    d.get_temp::<(bool, bool, bool, bool)>(state_id)) {
+                    if prev.0 != state.0 {
+                        diag::log_line(if state.0 {
+                            "host mode: offline render (room corrector + codec preview bypassed, learning frozen)".into()
+                        } else {
+                            "host mode: realtime".into()
+                        });
+                    }
+                    if prev.1 != state.1 {
+                        diag::log_line(format!("room corrector {}",
+                            if state.1 { "active (monitor only)" }
+                            else if params.room_on.value() {
+                                "bypassed (offline render)" }
+                            else { "off" }));
+                    }
+                    if prev.2 != state.2 {
+                        diag::log_line(format!("codec preview {}",
+                            if state.2 { "active (monitor only)" }
+                            else if params.codec_on.value() {
+                                "bypassed (offline render)" }
+                            else { "off" }));
+                    }
+                    if prev.3 != state.3 {
+                        diag::log_line(format!("A/B reference {} (reference {})",
+                            if state.3 { "on" } else { "off" },
+                            if ref_loaded { "loaded" } else { "not loaded" }));
+                    }
+                }
+                ctx.data_mut(|d| d.insert_temp(state_id, state));
+            }
             // Restore the pre-update parameter snapshot once,
             // standalone only: an automatic install restart
             // must not lose unsaved knob settings.
@@ -2388,8 +2473,9 @@ pub fn create(
                                 setter.set_parameter(&params.auto_loudness_on, true);
                                 setter.end_set_parameter(&params.auto_loudness_on);
                                 diag::log_line(format!(
-                                    "{} locked after learning; Auto Loudness learning started",
-                                    auto_name()));
+                                    "{} locked after {:.1}s learning (integrated {:.1} LUFS, true peak {:.1} dBTP); Auto Loudness learning started",
+                                    auto_name(), now - learn_start,
+                                    integrated, true_peak));
                                 if let Ok(mut sh) = shared.lock() {
                                     sh.status = format!("{} locked — EQ + compressors fixed. Auto Loudness now learning to target.", auto_name());
                                 }
@@ -2542,11 +2628,13 @@ pub fn create(
                                 d.insert_temp(egui::Id::new(
                                     format!("mr_done_{key}")), true);
                             });
-                            diag::log_line(match key {
-                                "eq" => "Auto match locked after learning".into(),
-                                "mb" => "Multiband auto suggest locked after learning".into(),
-                                _ => "Glue auto suggest locked after learning".into(),
-                            });
+                            diag::log_line(format!(
+                                "{} locked after {:.1}s learning (integrated {:.1} LUFS, true peak {:.1} dBTP)",
+                                match key {
+                                    "eq" => "Auto match",
+                                    "mb" => "Multiband auto suggest",
+                                    _ => "Glue auto suggest",
+                                }, now - start, integrated, true_peak));
                             if let Ok(mut sh) = shared.lock() {
                                 sh.status = match key {
                                     "eq" => "Auto match locked — EQ fixed. Press again to re-learn.".into(),
@@ -2586,8 +2674,10 @@ pub fn create(
                 let loud_on_now = params.auto_loudness_on.value();
                 if loud_on_now && !loud_prev {
                     diag::log_line(format!(
-                        "Auto Loudness learning started (target {:.0} LUFS)",
-                        params.target_lufs.value()));
+                        "Auto Loudness learning started (target {:.0} LUFS, integrated {:.1}, recent {:.1})",
+                        params.target_lufs.value(), integrated, recent_lufs));
+                    ctx.data_mut(|d| d.insert_temp(
+                        egui::Id::new("mr_loud_learn_start"), now));
                     loud_ctl.begin_learning();
                 }
                 ctx.data_mut(|d| d.insert_temp(loud_prev_id, loud_on_now));
@@ -2597,8 +2687,11 @@ pub fn create(
                         setter.set_parameter(&params.auto_loudness_on, false);
                         setter.end_set_parameter(&params.auto_loudness_on);
                         loud_ctl.learning = false;
-                        diag::log_line(
-                            "Auto Loudness off: manual output-gain touch".into());
+                        diag::log_line(format!(
+                            "Auto Loudness off: manual output-gain touch after {:.1}s learning",
+                            now - ctx.data(|d| d.get_temp::<f64>(
+                                egui::Id::new("mr_loud_learn_start")))
+                                .unwrap_or(now)));
                         if let Ok(mut s) = shared.lock() {
                             s.status = "Auto loudness off — output gain is manual.".into();
                         }
@@ -2613,8 +2706,12 @@ pub fn create(
                             }
                             crate::loudness::LoudAction::Lock(g) => {
                                 diag::log_line(format!(
-                                    "Auto Loudness locked: {g:+.1} dB for {:.0} LUFS",
-                                    params.target_lufs.value()));
+                                    "Auto Loudness locked: {g:+.1} dB for {:.0} LUFS after {:.1}s learning (integrated {:.1}, recent {:.1}, true peak {:.1} dBTP)",
+                                    params.target_lufs.value(),
+                                    now - ctx.data(|d| d.get_temp::<f64>(
+                                        egui::Id::new("mr_loud_learn_start")))
+                                        .unwrap_or(now),
+                                    integrated, recent_lufs, true_peak));
                                 setter.begin_set_parameter(&params.auto_loudness_on);
                                 setter.set_parameter(&params.auto_loudness_on, false);
                                 setter.end_set_parameter(&params.auto_loudness_on);
@@ -3073,6 +3170,7 @@ pub fn create(
                             }
                             let shared_tags = shared.clone();
                             std::thread::spawn(move || {
+                                let t0 = std::time::Instant::now();
                                 let models = ureq::get(
                                         "http://127.0.0.1:11434/api/tags")
                                     .timeout(std::time::Duration::from_secs(3))
@@ -3087,8 +3185,8 @@ pub fn create(
                                         .collect::<Vec<String>>())
                                     .unwrap_or_default();
                                 diag::log_line(format!(
-                                    "advisor model list: {} installed model(s){}",
-                                    models.len(),
+                                    "advisor model list: {} installed model(s) in {}ms{}",
+                                    models.len(), t0.elapsed().as_millis(),
                                     if models.is_empty() {
                                         " (Ollama not reachable or none installed)"
                                     } else { "" }));
@@ -3205,6 +3303,7 @@ pub fn create(
                             let shared2 = shared.clone();
                             let model2 = model.clone();
                             std::thread::spawn(move || {
+                                let t0 = std::time::Instant::now();
                                 // Match File Namer AI's working setup:
                                 // 127.0.0.1 (localhost can resolve to
                                 // IPv6 ::1, which Ollama may not
@@ -3226,27 +3325,31 @@ pub fn create(
                                         match text {
                                             Some(t) => {
                                                 diag::log_line(format!(
-                                                    "advisor request succeeded (model '{model2}', {} chars)",
-                                                    t.chars().count()));
+                                                    "advisor request succeeded (model '{model2}', {} chars, {}ms)",
+                                                    t.chars().count(),
+                                                    t0.elapsed().as_millis()));
                                                 t
                                             }
                                             None => {
                                                 diag::error(format!(
-                                                    "advisor request failed (model '{model2}'): Ollama replied without text"));
+                                                    "advisor request failed (model '{model2}', {}ms): Ollama replied without text",
+                                                    t0.elapsed().as_millis()));
                                                 "Ollama replied without text.".into()
                                             }
                                         }
                                     }
                                     Err(ureq::Error::Status(code, resp)) => {
                                         diag::error(format!(
-                                            "advisor request failed (model '{model2}'): Ollama HTTP {code}"));
+                                            "advisor request failed (model '{model2}', {}ms): Ollama HTTP {code}",
+                                            t0.elapsed().as_millis()));
                                         let body = resp.into_string().unwrap_or_default();
                                         format!("Ollama error {code}: {} (model '{model2}' — check it is installed, e.g. ollama list). Advisor is optional, everything else works.",
                                             body.trim().chars().take(200).collect::<String>())
                                     }
                                     Err(e) => {
                                         diag::error(format!(
-                                            "advisor request failed (model '{model2}'): Ollama not reachable ({e})"));
+                                            "advisor request failed (model '{model2}', {}ms): Ollama not reachable ({e})",
+                                            t0.elapsed().as_millis()));
                                         format!(
                                         "Ollama not reachable at 127.0.0.1:11434 ({e}) — advisor is optional, everything else works.")
                                     }
@@ -3652,14 +3755,19 @@ pub fn create(
                                     .add_filter("Audio", &["mp3", "wav", "flac"])
                                     .pick_file()
                                 {
+                                    let t0 = std::time::Instant::now();
+                                    let ext = path.extension()
+                                        .and_then(|e| e.to_str()).unwrap_or("")
+                                        .to_ascii_lowercase();
                                     match load_reference(&path) {
                                         Ok(info) => {
                                             diag::log_line(format!(
-                                                "reference loaded: '{}' ({:.1} LUFS, {:.1} dBTP, {} Hz, {:.1} s)",
-                                                info.name, info.integrated_lufs,
+                                                "reference loaded: '{}' fmt={} ({:.1} LUFS, {:.1} dBTP, {} Hz, {:.1} s, decode+analyze {}ms)",
+                                                info.name, ext, info.integrated_lufs,
                                                 info.true_peak_db, info.sample_rate,
                                                 info.samples.len() as f32
-                                                    / info.sample_rate.max(1.0)));
+                                                    / info.sample_rate.max(1.0),
+                                                t0.elapsed().as_millis()));
                                             if let Ok(mut s) = shared2.lock() {
                                                 s.status = format!(
                                                     "Reference loaded: {} ({:.1} LUFS). Play your song through, then flip {} on.",
@@ -3669,10 +3777,11 @@ pub fn create(
                                         }
                                         Err(e) => {
                                             diag::error(format!(
-                                                "reference load failed ('{}'): {e}",
+                                                "reference load failed ('{}', fmt={ext}, {}ms): {e}",
                                                 path.file_name().map(|n|
                                                     n.to_string_lossy().to_string())
-                                                    .unwrap_or_default()));
+                                                    .unwrap_or_default(),
+                                                t0.elapsed().as_millis()));
                                             if let Ok(mut s) = shared2.lock() {
                                                 s.status = format!("Reference load failed: {e}");
                                             }
