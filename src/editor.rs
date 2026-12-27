@@ -333,37 +333,83 @@ fn knob_raw_after_drag(raw: f32, dy: f32, fine: bool) -> f32 {
     (raw - dy * speed).clamp(0.0, 1.0)
 }
 
-/// Snap a raw normalized position to the nearest detent
-/// (plain values), returned normalized. No detents = raw.
-fn knob_display_norm(param: &FloatParam, raw: f32,
-                     detents: Option<&[f32]>) -> f32 {
+/// Knob space: 0..1 across the knob's full 270° sweep.
+/// For a detent knob that is the detent range itself
+/// (first..last detent), NOT the parameter range — the
+/// Target parameter spans -23..-6 but its detents only
+/// -19..-9, so mapping by parameter range left the
+/// extremes at ~24% / ~82% of the sweep (Shawn's
+/// screenshots: -19 at 10 o'clock, -9 at 3 o'clock) with
+/// dead travel past both ends. The parameter range is
+/// deliberately unchanged so saved DAW automation and
+/// presets keep their meaning; only the knob's display
+/// and drag space are remapped. Plain knobs: knob space
+/// is the parameter's normalized value.
+fn detent_space(plain: f32, ds: &[f32]) -> f32 {
+    let (lo, hi) = (ds[0], ds[ds.len() - 1]);
+    ((plain - lo) / (hi - lo)).clamp(0.0, 1.0)
+}
+
+fn detent_plain(raw: f32, ds: &[f32]) -> f32 {
+    ds[0] + raw.clamp(0.0, 1.0) * (ds[ds.len() - 1] - ds[0])
+}
+
+fn nearest_detent(plain: f32, ds: &[f32]) -> f32 {
+    ds.iter().copied()
+        .min_by(|a, b| (plain - a).abs()
+            .partial_cmp(&(plain - b).abs())
+            .unwrap_or(std::cmp::Ordering::Equal))
+        .unwrap_or(plain)
+}
+
+/// Parameter normalized value -> knob space (arc position).
+fn knob_space_from_param(param: &FloatParam, norm: f32,
+                         detents: Option<&[f32]>) -> f32 {
     match detents {
-        Some(ds) => {
-            let plain = param.preview_plain(raw);
-            let snapped = ds.iter().copied()
-                .min_by(|a, b| (plain - a).abs()
-                    .partial_cmp(&(plain - b).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal))
-                .unwrap_or(plain);
-            param.preview_normalized(snapped)
-        }
-        None => raw,
+        Some(ds) => detent_space(param.preview_plain(norm), ds),
+        None => norm.clamp(0.0, 1.0),
     }
 }
 
-/// Raw position after one scroll step: next detent when the
-/// knob has detents, else 1/50 of range (Shift = 1/200).
+/// Raw knob-space position -> parameter normalized value
+/// to set (snapped to the nearest detent where present).
+fn knob_param_norm(param: &FloatParam, raw: f32,
+                   detents: Option<&[f32]>) -> f32 {
+    match detents {
+        Some(ds) => param.preview_normalized(
+            nearest_detent(detent_plain(raw, ds), ds)),
+        None => raw.clamp(0.0, 1.0),
+    }
+}
+
+/// Arc/pointer position for a raw knob-space position:
+/// snapped to the detent it will set, so arc, pointer,
+/// ticks and readout always agree. Extremes land exactly
+/// on the sweep ends (bottom-left / bottom-right).
+fn knob_display_norm(param: &FloatParam, raw: f32,
+                     detents: Option<&[f32]>) -> f32 {
+    let _ = param;
+    match detents {
+        Some(ds) => detent_space(
+            nearest_detent(detent_plain(raw, ds), ds), ds),
+        None => raw.clamp(0.0, 1.0),
+    }
+}
+
+/// Raw knob-space position after one scroll step: next
+/// detent when the knob has detents, else 1/50 of range
+/// (Shift = 1/200).
 fn knob_scroll_raw(param: &FloatParam, raw: f32, dir: f32,
                    fine: bool, detents: Option<&[f32]>) -> f32 {
+    let _ = param;
     match detents {
         Some(ds) => {
-            let plain = param.preview_plain(
-                knob_display_norm(param, raw, detents));
+            let plain = nearest_detent(detent_plain(raw, ds), ds);
             let idx = ds.iter().position(|d| (*d - plain).abs() < 0.01)
                 .unwrap_or(0);
             let next = (idx as i32 + dir as i32)
                 .clamp(0, ds.len() as i32 - 1) as usize;
-            param.preview_normalized(ds[next])
+            detent_space(ds[next], ds)
         }
         None => (raw + dir * if fine { 0.005 } else { 0.02 })
             .clamp(0.0, 1.0),
@@ -409,9 +455,9 @@ fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
             ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
         if response.drag_started() {
-            g.raw = param.modulated_normalized_value();
+            g.start_norm = param.modulated_normalized_value();
+            g.raw = knob_space_from_param(param, g.start_norm, detents);
             g.dragging = true;
-            g.start_norm = g.raw;
             g.start_time = now;
             g.last_time = now;
             g.frames = 0;
@@ -421,7 +467,7 @@ fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
             diag::log_line(format!(
                 "knob {} ({}) drag start: {} scale={:.2}",
                 label, param.name(),
-                param.normalized_value_to_string(g.raw, true),
+                param.normalized_value_to_string(g.start_norm, true),
                 ctx.pixels_per_point()));
         }
         if response.dragged() && g.dragging {
@@ -434,7 +480,7 @@ fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
             if dt_ms > g.max_frame_ms { g.max_frame_ms = dt_ms; }
             g.last_time = now;
             setter.set_parameter_normalized(param,
-                knob_display_norm(param, g.raw, detents));
+                knob_param_norm(param, g.raw, detents));
         }
         if response.drag_stopped() && g.dragging {
             g.dragging = false;
@@ -445,19 +491,22 @@ fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
                 label, param.name(),
                 param.normalized_value_to_string(g.start_norm, true),
                 param.normalized_value_to_string(
-                    knob_display_norm(param, g.raw, detents), true),
+                    knob_param_norm(param, g.raw, detents), true),
                 dur, g.frames, g.sum_dy,
                 dur * 1000.0 / g.frames.max(1) as f64, g.max_frame_ms));
         }
         if response.double_clicked() && !g.dragging {
-            g.raw = param.default_normalized_value();
+            g.raw = knob_space_from_param(
+                param, param.default_normalized_value(), detents);
             setter.begin_set_parameter(param);
-            setter.set_parameter_normalized(param, g.raw);
+            setter.set_parameter_normalized(
+                param, param.default_normalized_value());
             setter.end_set_parameter(param);
             diag::log_line(format!(
                 "knob {} ({}) double-click reset -> {}",
                 label, param.name(),
-                param.normalized_value_to_string(g.raw, true)));
+                param.normalized_value_to_string(
+                    param.default_normalized_value(), true)));
         }
         if response.hovered() && !g.dragging {
             let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
@@ -468,18 +517,20 @@ fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
                     g.scroll_accum = 0.0;
                     // Start from the live value, not a stale raw
                     // (preset/auto may have moved it since).
-                    let base = param.modulated_normalized_value();
+                    let base = knob_space_from_param(
+                        param, param.modulated_normalized_value(),
+                        detents);
                     let fine = ui.input(|i| i.modifiers.shift);
                     g.raw = knob_scroll_raw(param, base, dir, fine, detents);
                     setter.begin_set_parameter(param);
                     setter.set_parameter_normalized(param,
-                        knob_display_norm(param, g.raw, detents));
+                        knob_param_norm(param, g.raw, detents));
                     setter.end_set_parameter(param);
                     diag::log_line(format!(
                         "knob {} ({}) scroll -> {}",
                         label, param.name(),
                         param.normalized_value_to_string(
-                            knob_display_norm(param, g.raw, detents),
+                            knob_param_norm(param, g.raw, detents),
                             true)));
                 }
             }
@@ -488,8 +539,16 @@ fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
         // While dragging show the raw-derived (snapped) position;
         // the host echo of our own set can lag a frame. Otherwise
         // follow the parameter (automation/preset/auto moves).
+        // Arc/pointer in knob space (detent range = full
+        // sweep); readout from the parameter value itself.
         let norm = if g.dragging {
             knob_display_norm(param, g.raw, detents)
+        } else {
+            knob_space_from_param(
+                param, param.modulated_normalized_value(), detents)
+        };
+        let readout_norm = if g.dragging {
+            knob_param_norm(param, g.raw, detents)
         } else {
             param.modulated_normalized_value()
         };
@@ -510,10 +569,16 @@ fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
         painter.circle_filled(
             center + egui::vec2(radius * 0.24, radius * 0.30),
             radius * 0.42, egui::Color32::from_rgb(10, 11, 12).gamma_multiply(0.7));
-        // Tick marks around the dial.
-        for i in 0..=10 {
+        // Tick marks around the dial: at each detent for a
+        // detent knob (so ticks, arc and pointer agree),
+        // else eleven even ticks.
+        let tick_fracs: Vec<f32> = match detents {
+            Some(ds) => ds.iter().map(|d| detent_space(*d, ds)).collect(),
+            None => (0..=10).map(|i| i as f32 / 10.0).collect(),
+        };
+        for f in tick_fracs {
             let a = std::f32::consts::FRAC_PI_4 * 3.0
-                + std::f32::consts::FRAC_PI_2 * 3.0 * i as f32 / 10.0;
+                + std::f32::consts::FRAC_PI_2 * 3.0 * f;
             let dir = egui::vec2(a.cos(), a.sin());
             painter.line_segment(
                 [center + dir * (radius + 2.0), center + dir * (radius + 5.0)],
@@ -533,11 +598,14 @@ fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
                  center + egui::vec2(a1.cos(), a1.sin()) * arc_r],
                 egui::Stroke::new(3.0, track()));
         }
-        // Value arc (nebula -> cyan as it rises).
-        let lit = (steps as f32 * norm) as usize;
-        for i in 0..lit {
+        // Value arc, ending exactly at the pointer angle
+        // (partial last segment, no step quantization).
+        let arc_end = start + sweep * norm;
+        for i in 0..steps {
             let a0 = start + sweep * i as f32 / steps as f32;
-            let a1 = start + sweep * (i + 1) as f32 / steps as f32;
+            if a0 >= arc_end { break; }
+            let a1 = (start + sweep * (i + 1) as f32 / steps as f32)
+                .min(arc_end);
             let color = accent(); // single-color arc
             painter.line_segment(
                 [center + egui::vec2(a0.cos(), a0.sin()) * arc_r,
@@ -552,7 +620,7 @@ fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
             egui::Stroke::new(2.5, STAR));
         painter.circle_filled(center, 2.5, accent_light());
         ui.label(egui::RichText::new(label).color(MUTED).size(10.0));
-        ui.label(egui::RichText::new(param.normalized_value_to_string(norm, true))
+        ui.label(egui::RichText::new(param.normalized_value_to_string(readout_norm, true))
             .color(STAR).size(10.5).monospace());
     });
 }
@@ -5430,33 +5498,91 @@ mod title_font_tests {
         let param = FloatParam::new("Target LUFS", -14.0,
             FloatRange::Linear { min: -23.0, max: -6.0 });
         let detents = [-19.0, -16.0, -15.0, -14.0, -11.0, -9.0];
-        // Start at -14 detent, drag up 1px/frame x30 (slow).
-        let mut raw = param.preview_normalized(-14.0);
+        // Raw is knob space: 0..1 across the detent range
+        // -19..-9 (full sweep), not the -23..-6 parameter
+        // range. Start at -14 detent (space 0.5), drag up
+        // 1px/frame x30 (slow).
+        let mut raw = knob_space_from_param(
+            &param, param.preview_normalized(-14.0), Some(&detents));
+        assert!((raw - 0.5).abs() < 1e-6);
         for _ in 0..30 { raw = knob_raw_after_drag(raw, -1.0, false); }
-        // Raw moved 30*0.004=0.12 of 17 dB range = +2.04 dB...
-        assert!((param.preview_plain(raw) - (-11.96)).abs() < 0.05,
-            "raw plain {}", param.preview_plain(raw));
-        // ...so display snaps to -11, not stuck at -14. The old
-        // code restarted each frame from snapped -14 and a
-        // 1px/frame drag never left the detent.
-        let disp = knob_display_norm(&param, raw, Some(&detents));
-        assert!((param.preview_plain(disp) - (-11.0)).abs() < 0.01);
+        // Raw moved 30*0.004=0.12 of the 10 dB detent range
+        // = +1.2 dB, to -12.8 plain...
+        assert!((detent_plain(raw, &detents) - (-12.8)).abs() < 0.05,
+            "raw plain {}", detent_plain(raw, &detents));
+        // ...so display snaps to -14 still (nearest), but
+        // raw kept accumulating: 20 more frames crosses to
+        // -11. The old code restarted each frame from the
+        // snapped value and a 1px/frame drag never moved.
+        for _ in 0..20 { raw = knob_raw_after_drag(raw, -1.0, false); }
+        let set = knob_param_norm(&param, raw, Some(&detents));
+        assert!((param.preview_plain(set) - (-11.0)).abs() < 0.01);
         // Fine drag is 5x slower; clamps at ends.
         assert!((knob_raw_after_drag(0.5, -10.0, true) - 0.508).abs() < 1e-6);
         assert_eq!(knob_raw_after_drag(0.999, -100.0, false), 1.0);
         assert_eq!(knob_raw_after_drag(0.001, 100.0, false), 0.0);
         // Scroll: detent knob jumps detent to detent, clamped.
-        let at14 = param.preview_normalized(-14.0);
+        let at14 = knob_space_from_param(
+            &param, param.preview_normalized(-14.0), Some(&detents));
         let up = knob_scroll_raw(&param, at14, 1.0, false, Some(&detents));
-        assert!((param.preview_plain(up) - (-11.0)).abs() < 0.01);
+        assert!((detent_plain(up, &detents) - (-11.0)).abs() < 0.01);
         let down = knob_scroll_raw(&param, at14, -1.0, false, Some(&detents));
-        assert!((param.preview_plain(down) - (-15.0)).abs() < 0.01);
-        let top = param.preview_normalized(-9.0);
-        assert!((param.preview_plain(
-            knob_scroll_raw(&param, top, 1.0, false, Some(&detents)))
-            - (-9.0)).abs() < 0.01);
+        assert!((detent_plain(down, &detents) - (-15.0)).abs() < 0.01);
+        assert_eq!(knob_scroll_raw(&param, 1.0, 1.0, false,
+                                    Some(&detents)), 1.0);
+        assert_eq!(knob_scroll_raw(&param, 0.0, -1.0, false,
+                                    Some(&detents)), 0.0);
         // Plain knob scroll: 1/50 range, Shift 1/200.
         assert!((knob_scroll_raw(&param, 0.5, 1.0, false, None) - 0.52).abs() < 1e-6);
         assert!((knob_scroll_raw(&param, 0.5, -1.0, true, None) - 0.495).abs() < 1e-6);
+    }
+
+    /// Regression (Shawn screenshots 2026-12-27): Target at
+    /// -19 sat at ~10 o'clock and -9 at ~3 o'clock because
+    /// the arc mapped the -23..-6 parameter range while
+    /// detents only span -19..-9. Detent extremes must sit
+    /// exactly on the sweep ends (0 and 1 in knob space =
+    /// bottom-left / bottom-right), with no dead travel:
+    /// dragging to either end sets the extreme detent, and
+    /// every detent's arc position matches its tick.
+    #[test]
+    fn detent_extremes_fill_full_sweep() {
+        let param = FloatParam::new("Target LUFS", -14.0,
+            FloatRange::Linear { min: -23.0, max: -6.0 });
+        let detents = [-19.0, -16.0, -15.0, -14.0, -11.0, -9.0];
+        for (plain, space) in [(-19.0, 0.0), (-16.0, 0.3),
+                               (-15.0, 0.4), (-14.0, 0.5),
+                               (-11.0, 0.8), (-9.0, 1.0)] {
+            let s = knob_space_from_param(
+                &param, param.preview_normalized(plain),
+                Some(&detents));
+            assert!((s - space).abs() < 1e-6,
+                "{plain} -> space {s}, want {space}");
+            // Arc position for that raw equals the tick.
+            assert!((knob_display_norm(&param, s, Some(&detents))
+                     - space).abs() < 1e-6);
+            // And setting from that position round-trips.
+            let set = knob_param_norm(&param, s, Some(&detents));
+            assert!((param.preview_plain(set) - plain).abs() < 0.01);
+        }
+        // Full drag travel is live: ends set extreme detents,
+        // nothing beyond them to travel through.
+        assert!((param.preview_plain(
+            knob_param_norm(&param, 0.0, Some(&detents))) + 19.0)
+            .abs() < 0.01);
+        assert!((param.preview_plain(
+            knob_param_norm(&param, 1.0, Some(&detents))) + 9.0)
+            .abs() < 0.01);
+        // Out-of-detent-range parameter values (host
+        // automation) clamp to the sweep ends, not past.
+        assert_eq!(knob_space_from_param(
+            &param, param.preview_normalized(-23.0),
+            Some(&detents)), 0.0);
+        assert_eq!(knob_space_from_param(
+            &param, param.preview_normalized(-6.0),
+            Some(&detents)), 1.0);
+        // Plain knobs unchanged: space = normalized value.
+        assert_eq!(knob_space_from_param(&param, 0.25, None), 0.25);
+        assert_eq!(knob_display_norm(&param, 0.25, None), 0.25);
     }
 }
