@@ -82,6 +82,14 @@ impl Biquad {
         y
     }
     pub fn reset(&mut self) { self.x1 = 0.0; self.x2 = 0.0; self.y1 = 0.0; self.y2 = 0.0; }
+    /// Copy coefficients only (state untouched): stereo pairs
+    /// share coefficients, so compute once and copy instead of
+    /// redoing the trig/powf for the second channel. Exact same
+    /// coefficients as recomputing with the same inputs.
+    pub fn copy_coeffs_from(&mut self, other: &Biquad) {
+        self.b0 = other.b0; self.b1 = other.b1; self.b2 = other.b2;
+        self.a1 = other.a1; self.a2 = other.a2;
+    }
     /// Magnitude response in dB at freq (for the parametric curve:
     /// displayed response must equal actual DSP response).
     pub fn magnitude_db(&self, sr: f32, freq: f32) -> f32 {
@@ -223,26 +231,39 @@ impl Limiter {
     }
 }
 
-/// Combined parametric EQ response (dB) at freq: sum of band
-/// biquad magnitudes — exactly what the DSP does.
-pub fn eq_response_db(sr: f32, freq: f32, freqs: &[f32; 8],
-                      qs: &[f32; 8], gains: &[f32; 8], types: &[i32; 8]) -> f32 {
-    let mut total = 0.0;
-    for i in 0..8 {
+/// The 8 EQ band biquads for a parameter set. Building these
+/// is the expensive part (powf/sin/cos per band); callers that
+/// evaluate the response at many frequencies (the editor curve,
+/// ~169 points per frame) build once and reuse.
+pub fn eq_bands(sr: f32, freqs: &[f32; 8], qs: &[f32; 8],
+                gains: &[f32; 8], types: &[i32; 8]) -> [Biquad; 8] {
+    std::array::from_fn(|i| {
         let mut b = Biquad::new();
         match types[i] {
             1 => b.lowshelf(sr, freqs[i], qs[i], gains[i]),
             2 => b.highshelf(sr, freqs[i], qs[i], gains[i]),
             _ => b.peaking(sr, freqs[i], qs[i], gains[i]),
         }
-        total += b.magnitude_db(sr, freq);
-    }
-    total
+        b
+    })
+}
+
+/// Combined response (dB) of prebuilt bands at freq: sum of
+/// band magnitudes — exactly what the DSP does.
+pub fn eq_response_of(bands: &[Biquad; 8], sr: f32, freq: f32) -> f32 {
+    bands.iter().map(|b| b.magnitude_db(sr, freq)).sum()
+}
+
+/// Combined parametric EQ response (dB) at freq: sum of band
+/// biquad magnitudes — exactly what the DSP does.
+pub fn eq_response_db(sr: f32, freq: f32, freqs: &[f32; 8],
+                      qs: &[f32; 8], gains: &[f32; 8], types: &[i32; 8]) -> f32 {
+    eq_response_of(&eq_bands(sr, freqs, qs, gains, types), sr, freq)
 }
 
 #[cfg(test)]
 mod response_tests {
-    use super::{eq_response_db, soft_clip, soft_clip_prepared,
+    use super::{eq_bands, eq_response_db, eq_response_of, soft_clip, soft_clip_prepared,
                 Compressor, Limiter};
 
     #[test]
@@ -276,6 +297,40 @@ mod response_tests {
             assert_eq!(soft_clip(x, 6.0),
                        soft_clip_prepared(x, drive, drive.tanh().max(0.5)));
         }
+    }
+    #[test]
+    fn prebuilt_bands_match_eq_response_db_exactly() {
+        let freqs = [60.0, 150.0, 400.0, 1000.0, 2500.0, 5000.0, 8000.0, 12000.0];
+        let qs = [0.7, 0.9, 1.0, 1.0, 1.0, 1.1, 1.1, 0.7];
+        let types = [1, 0, 0, 0, 0, 0, 0, 2];
+        let gains = [3.0, -2.0, 1.5, 6.0, -4.0, 2.0, -1.0, 2.5];
+        let bands = eq_bands(48000.0, &freqs, &qs, &gains, &types);
+        for f in [30.0, 60.0, 250.0, 1000.0, 4000.0, 12000.0, 18000.0] {
+            assert_eq!(eq_response_of(&bands, 48000.0, f),
+                       eq_response_db(48000.0, f, &freqs, &qs, &gains, &types));
+        }
+    }
+    #[test]
+    fn copied_coeffs_match_recomputed_and_keep_state() {
+        // Reference: coefficients computed directly.
+        let mut reference = super::Biquad::new();
+        reference.peaking(48000.0, 1000.0, 1.0, 6.0);
+        // Copied: same coefficients via copy_coeffs_from.
+        let mut copied = super::Biquad::new();
+        copied.copy_coeffs_from(&reference);
+        for i in 0..200 {
+            let x = (i as f32 * 0.07).cos();
+            assert_eq!(reference.process(x), copied.process(x));
+        }
+        // State is preserved across a coefficient copy: a filter
+        // with history keeps that history (output differs from a
+        // fresh filter with the same coefficients).
+        let mut warm = super::Biquad::new();
+        warm.peaking(48000.0, 1000.0, 1.0, 6.0);
+        for i in 0..100 { warm.process((i as f32 * 0.1).sin()); }
+        let mut fresh = super::Biquad::new();
+        fresh.copy_coeffs_from(&warm);
+        assert_ne!(warm.process(0.5), fresh.process(0.5));
     }
     #[test]
     fn displayed_response_matches_dsp() {

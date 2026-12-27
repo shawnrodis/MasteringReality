@@ -381,6 +381,10 @@ pub struct MasteringReality {
     spectrum: Spectrum,
     ref_pos: usize,
     room_notch: StereoBiquad,
+    /// (sr, freq, q, gain) bits the room notch coefficients were
+    /// last built for; unchanged params skip the trig rebuild
+    /// every block.
+    room_coeff_key: Option<(u32, u32, u32, u32)>,
     offline: bool,
     // Input/live peaks tracked in the linear domain, converted
     // to dB once per block when publishing (was a log10 per
@@ -475,7 +479,7 @@ impl Default for MasteringReality {
             loudness: Loudness::new(),
             spectrum: Spectrum::new(),
             ref_pos: 0,
-            room_notch: StereoBiquad::new(),
+            room_notch: StereoBiquad::new(), room_coeff_key: None,
             offline: false, input_peak_lin: 0.0, live_peak_lin: 0.0,
             live_rms_sq: 0.0, corr_acc: [0.0; 3],
             input_rms_acc: 0.0, input_rms_n: 0,
@@ -502,9 +506,16 @@ impl MasteringReality {
             Err(_) => return,
         };
         let p = &self.params;
-        for b in &mut self.hpf.0 { b.highpass(sr, p.hpf_freq.value(), 0.707); }
+        // Stereo pairs share coefficients: compute channel 0,
+        // copy to channel 1 (state untouched) instead of redoing
+        // the trig. Exact same coefficients.
+        self.hpf.0[0].highpass(sr, p.hpf_freq.value(), 0.707);
+        let coeffs = self.hpf.0[0];
+        self.hpf.0[1].copy_coeffs_from(&coeffs);
         for stage in &mut self.lowpass {
-            for b in &mut stage.0 { b.lowpass(sr, p.lowpass_freq.value(), p.lowpass_res.value()); }
+            stage.0[0].lowpass(sr, p.lowpass_freq.value(), p.lowpass_res.value());
+            let coeffs = stage.0[0];
+            stage.0[1].copy_coeffs_from(&coeffs);
         }
         let fine = p.eq_gains();
         // Dynamic EQ: band level approx = input RMS + curve shape.
@@ -514,16 +525,16 @@ impl MasteringReality {
                 rms_db + curve[i], dynp[i].0, dynp[i].1);
             self.dyn_smooth[i] += (target - self.dyn_smooth[i]) * 0.2;
         }
-        let (freqs, qs) = (p.eq_freqs(), p.eq_qs());
+        let (freqs, qs, types) = (p.eq_freqs(), p.eq_qs(), p.eq_types());
         for i in 0..EQ_BANDS {
             let gain = fine[i] + auto[i] * amount + self.dyn_smooth[i];
-            for b in &mut self.eq[i].0 {
-                match p.eq_types()[i] {
-                    1 => b.lowshelf(sr, freqs[i], qs[i], gain),
-                    2 => b.highshelf(sr, freqs[i], qs[i], gain),
-                    _ => b.peaking(sr, freqs[i], qs[i], gain),
-                }
+            match types[i] {
+                1 => self.eq[i].0[0].lowshelf(sr, freqs[i], qs[i], gain),
+                2 => self.eq[i].0[0].highshelf(sr, freqs[i], qs[i], gain),
+                _ => self.eq[i].0[0].peaking(sr, freqs[i], qs[i], gain),
             }
+            let coeffs = self.eq[i].0[0];
+            self.eq[i].0[1].copy_coeffs_from(&coeffs);
         }
         // Multiband crossovers (2nd-order Butterworth pairs,
         // fixed frequencies): rebuild only on a sample-rate
@@ -672,8 +683,14 @@ impl Plugin for MasteringReality {
         }
         let room_active = p.room_on.value() && !offline;
         if room_active {
-            for b in &mut self.room_notch.0 {
-                b.notch(self.sr, p.room_freq.value(), p.room_q.value(), p.room_gain.value());
+            let key = (self.sr.to_bits(), p.room_freq.value().to_bits(),
+                       p.room_q.value().to_bits(), p.room_gain.value().to_bits());
+            if self.room_coeff_key != Some(key) {
+                self.room_coeff_key = Some(key);
+                self.room_notch.0[0].notch(
+                    self.sr, p.room_freq.value(), p.room_q.value(), p.room_gain.value());
+                let coeffs = self.room_notch.0[0];
+                self.room_notch.0[1].copy_coeffs_from(&coeffs);
             }
         }
         // A/B reference playback state: try_lock only (see
@@ -719,6 +736,13 @@ impl Plugin for MasteringReality {
         // Live peak decay ~12 dB/s, as a per-sample linear factor.
         let live_decay = 10f32.powf(-12.0 / (20.0 * self.sr));
         let rms_alpha = 1.0 / (self.sr as f64 * 0.25);
+        // Toggle states once per block (no sample-accurate
+        // automation in this plugin, so these are exact; was a
+        // param read per toggle per sample).
+        let (hpf_on, lowpass_on, mb_on, bus_on, mono_check, codec_on) = (
+            p.hpf_on.value(), p.lowpass_on.value(), p.mb_on.value(),
+            p.bus_on.value(), p.mono_check.value(),
+            p.codec_on.value() && !offline);
         for mut frame in buffer.iter_samples() {
             let mut x = [*frame.get_mut(0).unwrap(), *frame.get_mut(1).unwrap()];
             // Input assessment: raw peak/RMS before trim/chain.
@@ -743,10 +767,10 @@ impl Plugin for MasteringReality {
             x = [x[0] * trim, x[1] * trim];
             // Analyze the input as it plays through.
             self.spectrum.push_stereo(x[0], x[1], self.sr);
-            if p.hpf_on.value() {
+            if hpf_on {
                 for ch in 0..2 { x[ch] = self.hpf.0[ch].process(x[ch]); }
             }
-            if p.lowpass_on.value() {
+            if lowpass_on {
                 for stage in &mut self.lowpass {
                     for ch in 0..2 { x[ch] = stage.0[ch].process(x[ch]); }
                 }
@@ -755,7 +779,7 @@ impl Plugin for MasteringReality {
             for band in &mut self.eq {
                 for ch in 0..2 { x[ch] = band.0[ch].process(x[ch]); }
             }
-            if p.mb_on.value() {
+            if mb_on {
                 let mut sum = [0f32; 2];
                 for band in 0..4 {
                     let mut b = x;
@@ -771,7 +795,7 @@ impl Plugin for MasteringReality {
                 }
                 x = sum;
             }
-            if p.bus_on.value() {
+            if bus_on {
                 let det = x[0].abs().max(x[1].abs());
                 let g = self.bus_comp.gain_with(det, &bus_coeffs);
                 let g = g * bus_makeup_lin;
@@ -796,7 +820,7 @@ impl Plugin for MasteringReality {
             self.corr_acc[0] += (x[0] as f64) * (x[1] as f64);
             self.corr_acc[1] += (x[0] as f64) * (x[0] as f64);
             self.corr_acc[2] += (x[1] as f64) * (x[1] as f64);
-            if p.mono_check.value() {
+            if mono_check {
                 let m = 0.5 * (x[0] + x[1]);
                 x = [m, m];
             }
@@ -806,7 +830,7 @@ impl Plugin for MasteringReality {
             // Codec preview (monitor only, never prints): rough
             // streaming-encode approximation — 16 kHz lowpass +
             // coarse quantization. Clearly a preview, not a codec.
-            if p.codec_on.value() && !self.offline {
+            if codec_on {
                 for ch in 0..2 {
                     self.codec_lp[ch] += codec_a * (x[ch] - self.codec_lp[ch]);
                     let q = 2048.0;

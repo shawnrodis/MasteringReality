@@ -761,11 +761,17 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
     // Reference/track shape curves are faint behind it.
     let gains: [f32; EQ_BANDS] = std::array::from_fn(
         |i| faders[i] + auto[i] * amount);
-    let resp_at = |f: f32| crate::dsp::eq_response_db(
-        48000.0, f, &params.eq_freqs(), &params.eq_qs(),
-        &gains, &params.eq_types());
+    // Build the 8 band biquads once per frame and evaluate the
+    // curve from them (was: rebuilding all 8 — powf/sin/cos each
+    // — plus re-reading 24 params for every one of ~169 curve
+    // points). Same coefficients, same curve.
+    let freqs = params.eq_freqs();
+    let qs = params.eq_qs();
+    let eq_bands = crate::dsp::eq_bands(
+        48000.0, &freqs, &qs, &gains, &params.eq_types());
+    let resp_at = |f: f32| crate::dsp::eq_response_of(&eq_bands, 48000.0, f);
     let after: [f32; EQ_BANDS] = std::array::from_fn(
-        |i| resp_at(params.eq_freqs()[i]));
+        |i| resp_at(freqs[i]));
     let resp_pts: Vec<egui::Pos2> = (0..=160).map(|i| {
         let lf = fmin.ln() + (fmax.ln() - fmin.ln()) * i as f32 / 160.0;
         egui::pos2(x_of(lf.exp()), y_of(resp_at(lf.exp())))
@@ -784,8 +790,6 @@ fn curve_graph(ui: &mut egui::Ui, setter: &ParamSetter,
     stroke_curve(&resp_pts, accent(), 3.0);
     // True parametric nodes (Shawn): drag = frequency/gain,
     // scroll over a node = Q, double-click resets the band.
-    let freqs = params.eq_freqs();
-    let qs = params.eq_qs();
     let gain_params = [&params.eq1, &params.eq2, &params.eq3, &params.eq4,
                        &params.eq5, &params.eq6, &params.eq7, &params.eq8];
     let freq_params = [&params.eqf1, &params.eqf2, &params.eqf3, &params.eqf4,
