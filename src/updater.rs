@@ -269,7 +269,11 @@ fn fetch_release_url(url: &str) -> Result<ReleaseInfo, String> {
         .set("User-Agent", "MasteringReality")
         .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) =>
+                format!("update check HTTP {code}"),
+            other => format!("update check transport error: {other}"),
+        })?;
     let json: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
     parse_release(&json)
 }
@@ -635,19 +639,28 @@ pub fn download_installer(info: &ReleaseInfo) -> Result<PathBuf, String> {
     let resp = agent.get(&info.installer_url)
         .set("User-Agent", "MasteringReality")
         .call()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) =>
+                format!("update download HTTP {code}"),
+            other => format!("update download transport error: {other}"),
+        })?;
     let limit = if info.size > 0 { info.size + 1 } else { 200_000_000 };
     let mut bytes = Vec::new();
     use std::io::Read;
     resp.into_reader().take(limit).read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("update download read failed [{}]: {e}",
+            crate::diag::io_error_code(&e)))?;
     verify_installer_bytes(info, &bytes)?;
     let path = std::env::temp_dir().join(&info.installer_name);
     let part = std::env::temp_dir()
         .join(format!("{}.part", info.installer_name));
-    std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&part, &bytes)
+        .map_err(|e| format!("update staging write failed [{}]: {e}",
+            crate::diag::io_error_code(&e)))?;
     let _ = std::fs::remove_file(&path);
-    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    std::fs::rename(&part, &path)
+        .map_err(|e| format!("update staging rename failed [{}]: {e}",
+            crate::diag::io_error_code(&e)))?;
     Ok(path)
 }
 

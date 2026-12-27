@@ -74,10 +74,12 @@ pub fn init(version: &str) {
         let saved = std::fs::read_to_string(log_dir().join(PREF_FILE)).ok();
         ENABLED.store(parse_pref(saved.as_deref()), Ordering::Relaxed);
         install_panic_hook(version);
+        mark_session_start();
         log_line(format!(
-            "startup: Mastering Reality v{version} build {BUILD} ({}/{}) {} host {} logging {}",
+            "startup: Mastering Reality v{version} build {BUILD} ({}/{}) os_version={} gpu=not-exposed-by-egui-baseview {} host {} logging {}",
             std::env::consts::OS,
             std::env::consts::ARCH,
+            os_version(),
             format_label(),
             host_exe_name(),
             if enabled() { "on" } else { "off" },
@@ -498,6 +500,75 @@ pub fn install_panic_hook(version: &str) {
 }
 
 
+// ---- Session / environment instrumentation ----
+
+static SESSION_START: OnceLock<std::time::Instant> = OnceLock::new();
+
+/// Mark session start (first call wins) for duration logging.
+pub fn mark_session_start() {
+    let _ = SESSION_START.get_or_init(std::time::Instant::now);
+}
+
+pub fn session_elapsed_secs() -> u64 {
+    SESSION_START.get().map(|t| t.elapsed().as_secs()).unwrap_or(0)
+}
+
+/// OS version string for the startup line (best-effort, one
+/// short-lived query at startup; "unknown" when unavailable).
+pub fn os_version() -> String {
+    #[cfg(windows)]
+    {
+        // `ver` prints e.g. "Microsoft Windows [Version 10.0.26100.1]".
+        if let Ok(out) = std::process::Command::new("cmd")
+            .args(["/c", "ver"]).output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(v) = text.split_whitespace()
+                .find(|w| w.chars().next().map(|c| c.is_ascii_digit())
+                    .unwrap_or(false)) {
+                return format!("Windows {}", v.trim_matches(|c| c == ']' || c == '['));
+            }
+        }
+        "Windows (version unknown)".into()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("sw_vers")
+            .arg("-productVersion").output() {
+            let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !v.is_empty() { return format!("macOS {v}"); }
+        }
+        "macOS (version unknown)".into()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        std::fs::read_to_string("/etc/os-release").ok()
+            .and_then(|text| text.lines()
+                .find_map(|l| l.strip_prefix("PRETTY_NAME="))
+                .map(|v| v.trim_matches('"').to_string()))
+            .unwrap_or_else(|| "unknown OS".into())
+    }
+}
+
+/// Short form of an update asset fingerprint
+/// (`name|size|updated|sha256:digest`) for log lines: enough
+/// to tell two patched builds apart without the full digest.
+pub fn short_fingerprint(fingerprint: &str) -> String {
+    let digest = fingerprint.rsplit('|').next().unwrap_or(fingerprint);
+    let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
+    let size = fingerprint.split('|').nth(1).unwrap_or("?");
+    format!("fp={} size={size}", &digest[..digest.len().min(12)])
+}
+
+/// Structured code for an io error: kind + raw OS error, so
+/// "permission denied (5)" vs "(32) sharing violation" is
+/// visible without parsing the message text.
+pub fn io_error_code(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(code) => format!("kind={:?} os_error={code}", e.kind()),
+        None => format!("kind={:?}", e.kind()),
+    }
+}
+
 // ---- Send log (prefilled GitHub issue) ----
 //
 // "Send log" opens this app's own GitHub repo issue form in
@@ -804,6 +875,19 @@ mod tests {
         // Empty log still opens a usable form.
         let url = issue_url("shawnrodis/Example", "Example", "1.2.3", "");
         assert!(url.contains("log%20was%20empty"));
+    }
+
+    #[test]
+    fn instrumentation_helpers() {
+        assert_eq!(
+            short_fingerprint("App-Setup-1.0.exe|12345|2026-12-27T00:00:00Z|sha256:abcdef0123456789"),
+            "fp=abcdef012345 size=12345");
+        assert_eq!(short_fingerprint(""), "fp= size=?");
+        let e = std::io::Error::from_raw_os_error(5);
+        assert!(io_error_code(&e).contains("os_error=5"));
+        mark_session_start();
+        assert!(session_elapsed_secs() < 60);
+        assert!(!os_version().is_empty());
     }
 
 }

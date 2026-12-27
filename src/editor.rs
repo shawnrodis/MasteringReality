@@ -1647,8 +1647,9 @@ fn install_and_exit(shared: &Arc<Mutex<Shared>>,
     match updater::install_update(info) {
         Ok(()) => {
             diag::log_line(format!(
-                "update downloaded and verified (v{}); closing to install",
-                info.version));
+                "session end: reason=update-install duration={}s; update downloaded and verified (v{}, {}); closing to install",
+                diag::session_elapsed_secs(), info.version,
+                diag::short_fingerprint(&info.fingerprint())));
             diag::flush_force();
             set_update_state(shared, true, Some(info.clone()),
                 "Installing update \u{2014} the app will close and reopen.".into());
@@ -2034,6 +2035,20 @@ fn pick_advisor_model(saved: &str, installed: &[String]) -> String {
     installed[0].clone()
 }
 
+/// Editor session marker: dropping it (editor window closed
+/// by the host/standalone) logs the session end. The update
+/// install path exits the process directly and logs its own
+/// reason instead.
+struct EditorSession;
+impl Drop for EditorSession {
+    fn drop(&mut self) {
+        diag::log_line(format!(
+            "session end: reason=editor-closed duration={}s",
+            diag::session_elapsed_secs()));
+        diag::flush_force();
+    }
+}
+
 pub fn create(
     params: Arc<MasteringParams>,
     shared: Arc<Mutex<Shared>>,
@@ -2088,8 +2103,9 @@ pub fn create(
                         match updater::check_for_update(VERSION) {
                             Ok(outcome) if outcome.available() => {
                                 diag::log_line(format!(
-                                    "update check ({when}): update available (latest v{})",
-                                    outcome.info.version));
+                                    "update check ({when}): update available (latest v{}, {})",
+                                    outcome.info.version,
+                                    diag::short_fingerprint(&outcome.info.fingerprint())));
                                 // Rolled-back exact build, or a
                                 // declined install within a day:
                                 // hold the automatic install
@@ -2120,8 +2136,9 @@ pub fn create(
                             }
                             Ok(outcome) => {
                                 diag::log_line(format!(
-                                    "update check ({when}): up to date (latest v{})",
-                                    outcome.info.version));
+                                    "update check ({when}): up to date (latest v{}, {})",
+                                    outcome.info.version,
+                                    diag::short_fingerprint(&outcome.info.fingerprint())));
                                 updater::clear_staged();
                                 let line = record_check(&shared2,
                                     "up to date");
@@ -2176,7 +2193,7 @@ pub fn create(
     }
     create_egui_editor(
         editor_state,
-        (),
+        EditorSession,
         |_, _| {},
         move |ctx, setter, _state| {
             // Drain the diagnostics ring/queue to disk (UI
@@ -4821,8 +4838,9 @@ pub fn create(
                                     match updater::check_for_update(VERSION) {
                                         Ok(outcome) if outcome.available() => {
                                             diag::log_line(format!(
-                                                "update check (manual): update available (latest v{})",
-                                                outcome.info.version));
+                                                "update check (manual): update available (latest v{}, {})",
+                                                outcome.info.version,
+                                                diag::short_fingerprint(&outcome.info.fingerprint())));
                                             // Manual check, automatic
                                             // install: same path as
                                             // the opening/periodic
@@ -4833,8 +4851,9 @@ pub fn create(
                                         }
                                         Ok(outcome) => {
                                             diag::log_line(format!(
-                                                "update check (manual): up to date (latest v{})",
-                                                outcome.info.version));
+                                                "update check (manual): up to date (latest v{}, {})",
+                                                outcome.info.version,
+                                                diag::short_fingerprint(&outcome.info.fingerprint())));
                                             let line = record_check(
                                                 &shared2, "up to date");
                                             set_update_state(&shared2,
