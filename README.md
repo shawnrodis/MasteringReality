@@ -214,7 +214,11 @@ Older releases and patch notes are on the
 [Releases page](https://github.com/shawnrodis/MasteringReality/releases).
 
 If something misbehaves, open the **Manual** panel and press
-**Copy log**: a diagnostics log (on by default, toggle in the same
+**Send log**: it opens a prefilled GitHub issue in your browser
+with the recent log (paths/usernames redacted, truncated to
+fit) for you to review, edit, and submit — nothing is sent
+until you submit it. **Copy log** in the same panel copies the
+whole log instead: a diagnostics log (on by default, toggle in the same
 panel, in the standalone and the VST3) records startup/build,
 host sample rate/block size, preset/reference loads, auto
 learn/lock timings, Advisor and update events, ceiling/clip

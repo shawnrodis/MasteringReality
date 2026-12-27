@@ -1322,7 +1322,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
     ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP. Soft clip to target (off by default, next to Auto loudness): while Auto Loudness is learning, if the limiter ceiling is what keeps loudness below target, it raises soft-clip drive in small steps (max 6 dB) instead of only output gain — same idea as Leveling Reality. It never hard-clips and does nothing while Auto Loudness is off."),
     ("Presets", "Header selector: < > steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
-    ("Diagnostics log", "On by default. The toggle and Copy log button are at the top of this Manual panel, in both the standalone and the VST3. The log is Documents/Mastering Reality/mastering-reality.log, next to your user presets; it rotates at about 1 MB (one backup kept). It records startup and host sample rate/block size, preset and reference loads, auto learn/lock events, Advisor requests (model and success/failure only), update checks, and errors. No audio is recorded. If something misbehaves, press Copy log and paste it wherever you are reporting the problem."),
+    ("Diagnostics log", "On by default. The toggle, Copy log, and Send log buttons are at the top of this Manual panel, in both the standalone and the VST3. The log is Documents/Mastering Reality/mastering-reality.log, next to your user presets; it rotates at about 1 MB (one backup kept). It records startup and host sample rate/block size, preset and reference loads, auto learn/lock events, Advisor requests (model and success/failure only), update checks, and errors. No audio is recorded. If something misbehaves, press Send log: it opens a prefilled GitHub issue in your browser with the recent log (paths and usernames redacted, truncated to fit) for you to review, edit, and submit — nothing is sent until you submit it. Or press Copy log and paste it wherever you are reporting the problem."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Scroll wheel steps (Target steps between platform values). Double-click resets."),
 ];
 
@@ -3756,6 +3756,19 @@ pub fn create(
                                     egui::Id::new("mr_diag_msg"),
                                     format!("Copied {lines} log lines.")));
                             }
+                            if engaged_button(ui, "Send log", false).clicked() {
+                                // Opens a prefilled GitHub issue
+                                // in the browser; nothing is sent
+                                // until the user reviews/submits.
+                                let msg = match diag::send_log(VERSION) {
+                                    Ok(()) => "Opened a prefilled GitHub issue — review the log there, then submit.".to_string(),
+                                    Err(e) => e,
+                                };
+                                diag::log_line(
+                                    "send log: opened prefilled GitHub issue".into());
+                                ctx.data_mut(|d| d.insert_temp(
+                                    egui::Id::new("mr_diag_msg"), msg));
+                            }
                             let msg = ctx.data(|d| d.get_temp::<String>(
                                 egui::Id::new("mr_diag_msg")))
                                 .unwrap_or_default();
@@ -5449,7 +5462,7 @@ mod title_font_tests {
     fn diagnostics_logging_toggle_copy_and_audio_ring() {
         let src = include_str!("editor.rs").split("#[cfg(test)]")
             .next().unwrap();
-        for needle in ["Diagnostics logging: ON", "\"Copy log\"",
+        for needle in ["Diagnostics logging: ON", "\"Copy log\"", "\"Send log\"",
                        "diag::set_enabled", "diag::copy_text",
                        "diag::flush()"] {
             assert!(src.contains(needle), "editor missing {needle}");

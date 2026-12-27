@@ -498,6 +498,189 @@ pub fn install_panic_hook(version: &str) {
 }
 
 
+// ---- Send log (prefilled GitHub issue) ----
+//
+// "Send log" opens this app's own GitHub repo issue form in
+// the browser, prefilled with the recent log tail. Nothing is
+// sent by the app: no token, no API call — the user reads the
+// prefilled text, edits it, and submits (or closes the tab).
+// The tail is redacted again here (paths, usernames, hosts,
+// emails, IPs, token-shaped strings) and truncated so the
+// whole URL stays well under browser/GitHub limits.
+
+/// Hard cap for the prefilled issue URL.
+pub const ISSUE_URL_MAX: usize = 7000;
+const ISSUE_LOG_MAX_LINES: usize = 120;
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
+}
+
+/// Replace the segment after each `marker` (e.g. `\Users\`)
+/// with `replacement`, keeping the rest of the path.
+fn redact_segment_after(text: &str, marker: &str, replacement: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(marker) {
+        let after = pos + marker.len();
+        out.push_str(&rest[..after]);
+        let tail = &rest[after..];
+        let seg_len = tail
+            .find(|c: char| matches!(c, '\\' | '/' | ' ' | '\t' | '"' | '\''))
+            .unwrap_or(tail.len());
+        if seg_len == 0 {
+            rest = tail;
+            continue;
+        }
+        out.push_str(replacement);
+        rest = &tail[seg_len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Redact a log tail for a public GitHub issue. Pure apart
+/// from reading the home/profile env vars for exact matches.
+pub fn redact_for_issue(text: &str) -> String {
+    let mut out = text.to_string();
+    for var in ["USERPROFILE", "HOME"] {
+        if let Ok(home) = std::env::var(var) {
+            if home.len() > 3 {
+                out = out.replace(&home, "~");
+                out = out.replace(&home.replace('\\', "/"), "~");
+            }
+        }
+    }
+    out = redact_segment_after(&out, "\\Users\\", "<user>");
+    out = redact_segment_after(&out, "/Users/", "<user>");
+    out = redact_segment_after(&out, "/home/", "<user>");
+    // UNC host: \\host\share -> \\<host>\share
+    out = redact_segment_after(&out, "\\\\", "<host>");
+    // Token-shaped strings and bearer tokens.
+    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_",
+                   "github_pat_", "sk-", "xoxb-", "xoxp-"] {
+        let mut cleaned = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(pos) = rest.find(prefix) {
+            cleaned.push_str(&rest[..pos]);
+            cleaned.push_str("<redacted>");
+            let tail = &rest[pos + prefix.len()..];
+            let skip = tail.find(|c: char| !is_token_char(c))
+                .unwrap_or(tail.len());
+            rest = &tail[skip..];
+        }
+        cleaned.push_str(rest);
+        out = cleaned;
+    }
+    // Emails and non-localhost IPv4 addresses, word by word.
+    let mut cleaned = String::with_capacity(out.len());
+    for (i, word) in out.split(' ').enumerate() {
+        if i > 0 { cleaned.push(' '); }
+        let core = word.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | ';'));
+        let is_email = core.contains('@')
+            && core.rsplit('@').next().map(|d| d.contains('.')).unwrap_or(false);
+        let is_ip = {
+            let parts: Vec<&str> = core.split('.').collect();
+            parts.len() == 4 && core != "127.0.0.1"
+                && parts.iter().all(|p| !p.is_empty() && p.len() <= 3
+                    && p.chars().all(|c| c.is_ascii_digit()))
+        };
+        if is_email {
+            cleaned.push_str("<email>");
+        } else if is_ip {
+            cleaned.push_str("<ip>");
+        } else {
+            cleaned.push_str(word);
+        }
+    }
+    // Backticks would break the code fence in the issue body;
+    // control chars have no place in it either.
+    cleaned.chars()
+        .map(|c| if c == '`' { '\'' } else { c })
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .collect()
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9'
+            | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Prefilled new-issue URL for `repo` ("owner/name") carrying
+/// the redacted, truncated tail of `log_text`. Pure.
+pub fn issue_url(repo: &str, app: &str, version: &str, log_text: &str) -> String {
+    let redacted = redact_for_issue(log_text);
+    let lines: Vec<&str> = redacted.lines().collect();
+    let start = lines.len().saturating_sub(ISSUE_LOG_MAX_LINES);
+    let mut tail = lines[start..].join("\n");
+    if tail.trim().is_empty() {
+        tail = "(log was empty — diagnostics logging may be off)".into();
+    }
+    let truncated_note = if start > 0 {
+        format!(" (last {} of {} lines)", lines.len() - start, lines.len())
+    } else {
+        String::new()
+    };
+    let title = format!("Bug report ({app} v{version})");
+    loop {
+        let body = format!(
+            "Describe what happened:\n\n\n---\n\
+             App: {app} v{version} ({}/{})\n\
+             Diagnostics log{truncated_note}, redacted and truncated to fit this form. \
+             Please review it before submitting and delete anything you do not want to share.\n\n\
+             ```\n{tail}\n```\n",
+            std::env::consts::OS, std::env::consts::ARCH);
+        let url = format!(
+            "https://github.com/{repo}/issues/new?title={}&body={}",
+            percent_encode(&title), percent_encode(&body));
+        if url.len() <= ISSUE_URL_MAX {
+            return url;
+        }
+        // Drop the oldest half of the tail and retry; the
+        // header/footer alone always fits.
+        match tail.find('\n') {
+            Some(_) => {
+                let cut = tail.len() / 2;
+                let nl = tail[cut..].find('\n').map(|i| cut + i + 1)
+                    .unwrap_or(tail.len());
+                tail = format!("(truncated)\n{}", &tail[nl..]);
+            }
+            None => {
+                tail = "(log truncated to fit)".into();
+            }
+        }
+    }
+}
+
+/// Open `url` in the default browser. Shell-free on Windows
+/// (rundll32), so `&` in the query cannot split the command.
+pub fn open_browser(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let spawned = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
+    spawned.map(|_| ()).map_err(|e| format!("could not open the browser: {e}"))
+}
+
+/// Open the prefilled GitHub issue form with the log tail.
+/// Works from the standalone and the plugin: it only opens a
+/// browser tab, the user reviews and submits.
+pub fn send_log(version: &str) -> Result<(), String> {
+    let url = issue_url("shawnrodis/MasteringReality",
+        "Mastering Reality", version, &copy_text());
+    open_browser(&url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,4 +780,30 @@ mod tests {
         assert!(out.iter().any(|l| l.contains(
             &format!("host block size: {} samples", RING_CAP + 9))), "{out:?}");
     }
+    #[test]
+    fn issue_url_redacts_and_caps() {
+        let log = "open C:\\Users\\someone\\Music\\track.wav failed\n\
+                   mail me at person@example.com from 192.168.1.20 token ghp_abc123XYZ\n\
+                   unc \\\\fileserver\\share\\x.wav and /Users/someone/y.wav\n";
+        let url = issue_url("shawnrodis/Example", "Example", "1.2.3", log);
+        assert!(url.starts_with(
+            "https://github.com/shawnrodis/Example/issues/new?title="));
+        for leaked in ["someone", "person@example.com", "192.168.1.20",
+                       "ghp_abc123XYZ", "fileserver"] {
+            assert!(!url.contains(leaked), "leaked {leaked}: {url}");
+        }
+        assert!(url.len() <= ISSUE_URL_MAX);
+        // Huge log: tail is truncated, URL still fits, newest kept.
+        let big: String = (0..5000)
+            .map(|i| format!("line {i} some diagnostics text here\n"))
+            .collect();
+        let url = issue_url("shawnrodis/Example", "Example", "1.2.3", &big);
+        assert!(url.len() <= ISSUE_URL_MAX, "url {} chars", url.len());
+        assert!(url.contains("line%204999"));
+        assert!(!url.contains("line%200%20"));
+        // Empty log still opens a usable form.
+        let url = issue_url("shawnrodis/Example", "Example", "1.2.3", "");
+        assert!(url.contains("log%20was%20empty"));
+    }
+
 }
