@@ -309,27 +309,190 @@ fn stored_progress(ctx: &egui::Context, start_key: &str,
     }
 }
 
-/// Rotary knob: drag vertically (Shift = fine), double-click resets.
-/// Arc shows value, pointer line, label under, value readout under that.
-fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str, size: f32) {
+/// Per-knob gesture state, persisted across frames in egui temp
+/// data (keyed by parameter name). `raw` is the unsnapped
+/// normalized position.
+#[derive(Clone, Copy, Default)]
+struct KnobGesture {
+    raw: f32,
+    scroll_accum: f32,
+    dragging: bool,
+    start_norm: f32,
+    start_time: f64,
+    last_time: f64,
+    frames: u32,
+    sum_dy: f32,
+    max_frame_ms: f64,
+}
+
+/// Raw position after a drag frame. Pure for tests: slow drags
+/// must accumulate frame over frame (Leveling Reality fix,
+/// 2026-12-25) instead of restarting from the snapped value.
+fn knob_raw_after_drag(raw: f32, dy: f32, fine: bool) -> f32 {
+    let speed = if fine { 0.0008 } else { 0.004 }; // full range / 250 px
+    (raw - dy * speed).clamp(0.0, 1.0)
+}
+
+/// Snap a raw normalized position to the nearest detent
+/// (plain values), returned normalized. No detents = raw.
+fn knob_display_norm(param: &FloatParam, raw: f32,
+                     detents: Option<&[f32]>) -> f32 {
+    match detents {
+        Some(ds) => {
+            let plain = param.preview_plain(raw);
+            let snapped = ds.iter().copied()
+                .min_by(|a, b| (plain - a).abs()
+                    .partial_cmp(&(plain - b).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or(plain);
+            param.preview_normalized(snapped)
+        }
+        None => raw,
+    }
+}
+
+/// Raw position after one scroll step: next detent when the
+/// knob has detents, else 1/50 of range (Shift = 1/200).
+fn knob_scroll_raw(param: &FloatParam, raw: f32, dir: f32,
+                   fine: bool, detents: Option<&[f32]>) -> f32 {
+    match detents {
+        Some(ds) => {
+            let plain = param.preview_plain(
+                knob_display_norm(param, raw, detents));
+            let idx = ds.iter().position(|d| (*d - plain).abs() < 0.01)
+                .unwrap_or(0);
+            let next = (idx as i32 + dir as i32)
+                .clamp(0, ds.len() as i32 - 1) as usize;
+            param.preview_normalized(ds[next])
+        }
+        None => (raw + dir * if fine { 0.005 } else { 0.02 })
+            .clamp(0.0, 1.0),
+    }
+}
+
+/// Rotary knob: drag vertically (Shift = fine), scroll steps
+/// (detents where the knob has them), double-click resets.
+/// Arc shows value, pointer line, label under, value readout.
+///
+/// Feel fix (Shawn, 2026-12-27, same as Leveling Reality
+/// 2026-12-25): the raw unsnapped position persists across
+/// frames in KnobGesture. Before, every frame restarted from
+/// param.modulated_normalized_value() — for the Target knob
+/// the engine snaps that back to a platform detent each frame,
+/// so slow drags never accumulated and the knob fought back
+/// until a fast flick. The parameter still receives the
+/// snapped value; only the gesture keeps the raw position.
+/// One begin/end gesture per drag (was begin+end every frame).
+fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam,
+        label: &str, size: f32) {
+    knob_inner(ui, setter, param, label, size, None);
+}
+
+fn knob_detents(ui: &mut egui::Ui, setter: &ParamSetter,
+                param: &FloatParam, label: &str, size: f32,
+                detents: &[f32]) {
+    knob_inner(ui, setter, param, label, size, Some(detents));
+}
+
+fn knob_inner(ui: &mut egui::Ui, setter: &ParamSetter,
+              param: &FloatParam, label: &str, size: f32,
+              detents: Option<&[f32]>) {
     cell(ui, layout::knob_cell(size), size + 40.0, |ui| {
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(size, size), egui::Sense::click_and_drag());
-        let mut norm = param.modulated_normalized_value();
-        if response.dragged() {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        let gid = egui::Id::new(("mr_knob", param.name()));
+        let mut g = ctx.data(|d| d.get_temp::<KnobGesture>(gid))
+            .unwrap_or_default();
+        if response.hovered() || response.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        if response.drag_started() {
+            g.raw = param.modulated_normalized_value();
+            g.dragging = true;
+            g.start_norm = g.raw;
+            g.start_time = now;
+            g.last_time = now;
+            g.frames = 0;
+            g.sum_dy = 0.0;
+            g.max_frame_ms = 0.0;
+            setter.begin_set_parameter(param);
+            diag::log_line(format!(
+                "knob {} ({}) drag start: {} scale={:.2}",
+                label, param.name(),
+                param.normalized_value_to_string(g.raw, true),
+                ctx.pixels_per_point()));
+        }
+        if response.dragged() && g.dragging {
+            let dy = response.drag_delta().y;
             let fine = ui.input(|i| i.modifiers.shift);
-            let speed = if fine { 0.0008 } else { 0.004 };
-            norm = (norm - response.drag_delta().y * speed).clamp(0.0, 1.0);
-            setter.begin_set_parameter(param);
-            setter.set_parameter_normalized(param, norm);
-            setter.end_set_parameter(param);
+            g.raw = knob_raw_after_drag(g.raw, dy, fine);
+            g.frames += 1;
+            g.sum_dy += dy;
+            let dt_ms = (now - g.last_time) * 1000.0;
+            if dt_ms > g.max_frame_ms { g.max_frame_ms = dt_ms; }
+            g.last_time = now;
+            setter.set_parameter_normalized(param,
+                knob_display_norm(param, g.raw, detents));
         }
-        if response.double_clicked() {
-            setter.begin_set_parameter(param);
-            setter.set_parameter_normalized(param, param.default_normalized_value());
+        if response.drag_stopped() && g.dragging {
+            g.dragging = false;
             setter.end_set_parameter(param);
-            norm = param.default_normalized_value();
+            let dur = (now - g.start_time).max(0.001);
+            diag::log_line(format!(
+                "knob {} ({}) drag end: {} -> {}, {:.2}s, {} frames, sum_dy={:.0}px, avg frame {:.1}ms, max frame {:.1}ms",
+                label, param.name(),
+                param.normalized_value_to_string(g.start_norm, true),
+                param.normalized_value_to_string(
+                    knob_display_norm(param, g.raw, detents), true),
+                dur, g.frames, g.sum_dy,
+                dur * 1000.0 / g.frames.max(1) as f64, g.max_frame_ms));
         }
+        if response.double_clicked() && !g.dragging {
+            g.raw = param.default_normalized_value();
+            setter.begin_set_parameter(param);
+            setter.set_parameter_normalized(param, g.raw);
+            setter.end_set_parameter(param);
+            diag::log_line(format!(
+                "knob {} ({}) double-click reset -> {}",
+                label, param.name(),
+                param.normalized_value_to_string(g.raw, true)));
+        }
+        if response.hovered() && !g.dragging {
+            let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.0 {
+                g.scroll_accum += scroll;
+                if g.scroll_accum.abs() >= 24.0 {
+                    let dir = g.scroll_accum.signum();
+                    g.scroll_accum = 0.0;
+                    // Start from the live value, not a stale raw
+                    // (preset/auto may have moved it since).
+                    let base = param.modulated_normalized_value();
+                    let fine = ui.input(|i| i.modifiers.shift);
+                    g.raw = knob_scroll_raw(param, base, dir, fine, detents);
+                    setter.begin_set_parameter(param);
+                    setter.set_parameter_normalized(param,
+                        knob_display_norm(param, g.raw, detents));
+                    setter.end_set_parameter(param);
+                    diag::log_line(format!(
+                        "knob {} ({}) scroll -> {}",
+                        label, param.name(),
+                        param.normalized_value_to_string(
+                            knob_display_norm(param, g.raw, detents),
+                            true)));
+                }
+            }
+        }
+        ctx.data_mut(|d| d.insert_temp(gid, g));
+        // While dragging show the raw-derived (snapped) position;
+        // the host echo of our own set can lag a frame. Otherwise
+        // follow the parameter (automation/preset/auto moves).
+        let norm = if g.dragging {
+            knob_display_norm(param, g.raw, detents)
+        } else {
+            param.modulated_normalized_value()
+        };
         let center = rect.center();
         let radius = size * 0.5;
         let painter = ui.painter();
@@ -1089,10 +1252,10 @@ const MANUAL: &[(&str, &str)] = &[
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (127.0.0.1:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick from your installed models in the Model picker (remembered between sessions; a saved model that isn't installed is switched to one that is), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it proposes a settings list under its answer — nothing changes until you press Apply advisor suggestions (guardrail-clamped, Undo snapshot taken first); answers take as long as your local model takes. Typing: click the question box first. Spaces are rescued even when the DAW grabs the spacebar for transport; if other keystrokes still go missing, enable the DAW's send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper keyboard-focus option). Same applies to the preset-name and node value fields."),
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
-    ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP."),
+    ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP. Soft clip to target (off by default, next to Auto loudness): while Auto Loudness is learning, if the limiter ceiling is what keeps loudness below target, it raises soft-clip drive in small steps (max 6 dB) instead of only output gain — same idea as Leveling Reality. It never hard-clips and does nothing while Auto Loudness is off."),
     ("Presets", "Header selector: < > steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
     ("Diagnostics log", "On by default. The toggle and Copy log button are at the top of this Manual panel, in both the standalone and the VST3. The log is Documents/Mastering Reality/mastering-reality.log, next to your user presets; it rotates at about 1 MB (one backup kept). It records startup and host sample rate/block size, preset and reference loads, auto learn/lock events, Advisor requests (model and success/failure only), update checks, and errors. No audio is recorded. If something misbehaves, press Copy log and paste it wherever you are reporting the problem."),
-    ("Knobs", "Drag vertically. Shift = fine adjustment. Double-click resets."),
+    ("Knobs", "Drag vertically. Shift = fine adjustment. Scroll wheel steps (Target steps between platform values). Double-click resets."),
 ];
 
 fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
@@ -1170,6 +1333,7 @@ fn bool_params(params: &MasteringParams) -> Vec<(&'static str, &BoolParam)> {
         ("room_on", &params.room_on), ("ab_ref", &params.ab_ref),
         ("auto_on", &params.auto_on),
         ("auto_loudness_on", &params.auto_loudness_on),
+        ("soft_clip_target", &params.soft_clip_target),
         ("codec_on", &params.codec_on),
     ]
 }
@@ -1254,7 +1418,7 @@ fn apply_preset(setter: &ParamSetter, params: &MasteringParams, preset: &crate::
     }
     for (id, param) in bool_params(params) {
         setter.begin_set_parameter(param);
-        setter.set_parameter(param, !matches!(id, "ab_ref" | "auto_on" | "auto_loudness_on" | "room_on")); // defaults: all on except A/B + Interstellar Auto switches
+        setter.set_parameter(param, !matches!(id, "ab_ref" | "auto_on" | "auto_loudness_on" | "room_on" | "soft_clip_target" | "codec_on")); // defaults: all on except A/B, auto switches, room, soft-clip-to-target, codec
         setter.end_set_parameter(param);
     }
     for (id, param) in float_params(params) {
@@ -2702,11 +2866,22 @@ pub fn create(
                     } else {
                         match loud_ctl.tick(now, recent_lufs, short_term,
                             params.target_lufs.value(),
-                            params.output_gain.value()) {
+                            params.output_gain.value(),
+                            params.soft_clip_target.value()
+                                && lim_gr < -1.0,
+                            params.clip_drive.value()) {
                             crate::loudness::LoudAction::SetGain(g) => {
                                 setter.begin_set_parameter(&params.output_gain);
                                 setter.set_parameter(&params.output_gain, g);
                                 setter.end_set_parameter(&params.output_gain);
+                            }
+                            crate::loudness::LoudAction::SetClip(d) => {
+                                diag::log_line(format!(
+                                    "Auto Loudness soft clip to target: drive {d:.1} dB (limiter GR {lim_gr:.1} dB, recent {recent_lufs:.1} LUFS, target {:.0})",
+                                    params.target_lufs.value()));
+                                setter.begin_set_parameter(&params.clip_drive);
+                                setter.set_parameter(&params.clip_drive, d);
+                                setter.end_set_parameter(&params.clip_drive);
                             }
                             crate::loudness::LoudAction::Lock(g) => {
                                 diag::log_line(format!(
@@ -3625,7 +3800,7 @@ pub fn create(
                         });
                         ui.separator();
                         ui.horizontal(|ui| {
-                            knob(ui, setter, &params.target_lufs, "Target", 50.0);
+                            knob_detents(ui, setter, &params.target_lufs, "Target", 50.0, &[-19.0, -16.0, -15.0, -14.0, -11.0, -9.0]);
                             knob(ui, setter, &params.output_gain, "Output gain", 50.0);
                             knob(ui, setter, &params.ceiling, "Ceiling", 50.0);
                         });
@@ -3672,6 +3847,17 @@ pub fn create(
                                 }
                             }
                             ui.add_space(6.0);
+                            // Soft clip to reach target (default
+                            // off): Auto Loudness may raise clip
+                            // drive when the ceiling is the limit.
+                            ui.horizontal(|ui| {
+                                toggle(ui, setter,
+                                    &params.soft_clip_target, "");
+                                ui.label(egui::RichText::new(
+                                    "Soft clip\nto target")
+                                    .color(MUTED).size(10.0));
+                            }).response.on_hover_text(
+                                "During Auto Loudness learning, if the limiter ceiling keeps loudness below target, raise soft-clip drive (max 6 dB) instead of only output gain. Off by default.");
                             ui.horizontal(|ui| {
                                 toggle(ui, setter, &params.mono_check, "Mono");
                                 ui.label(egui::RichText::new(format!(
@@ -5234,5 +5420,43 @@ mod title_font_tests {
         // Before /api/tags answers, stale default is not trusted.
         assert_eq!(pick_advisor_model("llama3.1", &[]), "qwen2.5:3b");
         assert_eq!(pick_advisor_model("custom:1b", &[]), "custom:1b");
+    }
+    /// Knob feel regression (Leveling Reality 2026-12-25,
+    /// Mastering Reality 2026-12-27): slow drags accumulate in
+    /// the raw position even though the displayed/set value
+    /// snaps to a detent; scroll steps detents / fine steps.
+    #[test]
+    fn knob_raw_accumulates_past_detent_snap() {
+        let param = FloatParam::new("Target LUFS", -14.0,
+            FloatRange::Linear { min: -23.0, max: -6.0 });
+        let detents = [-19.0, -16.0, -15.0, -14.0, -11.0, -9.0];
+        // Start at -14 detent, drag up 1px/frame x30 (slow).
+        let mut raw = param.preview_normalized(-14.0);
+        for _ in 0..30 { raw = knob_raw_after_drag(raw, -1.0, false); }
+        // Raw moved 30*0.004=0.12 of 17 dB range = +2.04 dB...
+        assert!((param.preview_plain(raw) - (-11.96)).abs() < 0.05,
+            "raw plain {}", param.preview_plain(raw));
+        // ...so display snaps to -11, not stuck at -14. The old
+        // code restarted each frame from snapped -14 and a
+        // 1px/frame drag never left the detent.
+        let disp = knob_display_norm(&param, raw, Some(&detents));
+        assert!((param.preview_plain(disp) - (-11.0)).abs() < 0.01);
+        // Fine drag is 5x slower; clamps at ends.
+        assert!((knob_raw_after_drag(0.5, -10.0, true) - 0.508).abs() < 1e-6);
+        assert_eq!(knob_raw_after_drag(0.999, -100.0, false), 1.0);
+        assert_eq!(knob_raw_after_drag(0.001, 100.0, false), 0.0);
+        // Scroll: detent knob jumps detent to detent, clamped.
+        let at14 = param.preview_normalized(-14.0);
+        let up = knob_scroll_raw(&param, at14, 1.0, false, Some(&detents));
+        assert!((param.preview_plain(up) - (-11.0)).abs() < 0.01);
+        let down = knob_scroll_raw(&param, at14, -1.0, false, Some(&detents));
+        assert!((param.preview_plain(down) - (-15.0)).abs() < 0.01);
+        let top = param.preview_normalized(-9.0);
+        assert!((param.preview_plain(
+            knob_scroll_raw(&param, top, 1.0, false, Some(&detents)))
+            - (-9.0)).abs() < 0.01);
+        // Plain knob scroll: 1/50 range, Shift 1/200.
+        assert!((knob_scroll_raw(&param, 0.5, 1.0, false, None) - 0.52).abs() < 1e-6);
+        assert!((knob_scroll_raw(&param, 0.5, -1.0, true, None) - 0.495).abs() < 1e-6);
     }
 }

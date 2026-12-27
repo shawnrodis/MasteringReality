@@ -176,12 +176,19 @@ pub enum LoudAction {
     SetGain(f32),
     /// Settled: lock this gain, switch auto loudness OFF.
     Lock(f32),
+    /// Ceiling-limited below target and soft-clip-to-target is
+    /// on: raise soft-clip drive to this value instead of gain.
+    SetClip(f32),
 }
 
 impl LoudnessController {
     pub const STEP_INTERVAL: f64 = 2.0;
     pub const DEADBAND: f32 = 0.3;
     pub const MAX_STEP: f32 = 0.4;
+    /// Soft-clip-to-target: drive step and cap (dB). Cap matches
+    /// the advisor guardrail; never hard clipping (tanh stage).
+    pub const CLIP_STEP: f32 = 0.2;
+    pub const CLIP_MAX: f32 = 6.0;
 
     /// One control tick. Returns Some(new_gain) to apply, or None
     /// to leave the gain exactly as it is. `recent` is post-chain
@@ -224,12 +231,31 @@ impl LoudnessController {
     /// Learning tick: step toward target; when settled (enough
     /// active-audio analysis AND error within deadband for
     /// consecutive ticks) lock the gain.
+    /// `clip_to_target`: soft-clip-to-target toggle is on AND
+    /// the limiter is ceiling-limiting (editor passes GR < -1).
+    /// `clip_drive`: current drive dB. When below target and
+    /// ceiling-limited, a clip step replaces the gain step for
+    /// that tick — more gain would only hit the limiter harder.
     pub fn tick(&mut self, now: f64, recent: f32, short_term: f32,
-                target: f32, current_gain: f32) -> LoudAction {
+                target: f32, current_gain: f32,
+                clip_to_target: bool, clip_drive: f32) -> LoudAction {
         if self.last_tick > 0.0 && short_term > -50.0 && recent > -50.0 {
             self.active_time += (now - self.last_tick).min(1.0);
         }
         self.last_tick = now;
+        if clip_to_target && clip_drive < Self::CLIP_MAX
+            && recent > -50.0 && short_term > -50.0
+            && target - recent > Self::DEADBAND
+            && now - self.last_step >= Self::STEP_INTERVAL
+            && self.last_measured
+                .map(|prev| (recent - prev).abs() >= 0.01)
+                .unwrap_or(true) {
+            self.last_step = now;
+            self.last_measured = Some(recent);
+            self.stable_ticks = 0;
+            return LoudAction::SetClip(
+                (clip_drive + Self::CLIP_STEP).min(Self::CLIP_MAX));
+        }
         if let Some(g) = self.step(now, recent, short_term, target, current_gain) {
             self.stable_ticks = 0;
             return LoudAction::SetGain(g);
@@ -408,7 +434,7 @@ mod tests {
             for _ in 0..600 {
                 *now += 0.1;
                 *recent += (-14.8 + *gain - *recent) * 0.01;
-                match ctl.tick(*now, *recent, *recent, -14.0, *gain) {
+                match ctl.tick(*now, *recent, *recent, -14.0, *gain, false, 0.0) {
                     LoudAction::SetGain(g) => *gain = g,
                     LoudAction::Lock(g) => { locked = Some(g); break; }
                     LoudAction::None => {}
@@ -454,5 +480,50 @@ mod tests {
             }
         }
         assert!(detected);
+    }
+    #[test]
+    fn soft_clip_to_target_steps_only_when_ceiling_limited() {
+        let mut ctl = LoudnessController::default();
+        ctl.begin_learning();
+        // Below target, ceiling-limited, toggle on: clip step,
+        // no gain step that tick.
+        match ctl.tick(10.0, -16.0, -15.0, -14.0, 3.0, true, 1.0) {
+            LoudAction::SetClip(d) => assert!((d - 1.2).abs() < 1e-4),
+            other => panic!("expected SetClip, got {other:?}"),
+        }
+        // Toggle off (editor passes false): normal gain step.
+        let mut ctl = LoudnessController::default();
+        ctl.begin_learning();
+        match ctl.tick(10.0, -16.0, -15.0, -14.0, 3.0, false, 1.0) {
+            LoudAction::SetGain(_) => {}
+            other => panic!("expected SetGain, got {other:?}"),
+        }
+        // At/above target: never raise clip.
+        let mut ctl = LoudnessController::default();
+        ctl.begin_learning();
+        assert_eq!(ctl.tick(10.0, -13.0, -13.0, -14.0, 3.0, true, 1.0),
+                   LoudAction::None);
+        // Cap: drive at max falls back to gain steps.
+        let mut ctl = LoudnessController::default();
+        ctl.begin_learning();
+        match ctl.tick(10.0, -16.0, -15.0, -14.0, 3.0, true,
+                       LoudnessController::CLIP_MAX) {
+            LoudAction::SetGain(_) => {}
+            other => panic!("expected SetGain at cap, got {other:?}"),
+        }
+        // Frozen measurement: clip steps cannot stack either.
+        let mut ctl = LoudnessController::default();
+        ctl.begin_learning();
+        let mut drive = 0.0f32;
+        let mut steps = 0;
+        for i in 0..20 {
+            if let LoudAction::SetClip(d) = ctl.tick(
+                10.0 + i as f64 * 3.0, -16.0, -15.0, -14.0, 3.0,
+                true, drive) {
+                drive = d;
+                steps += 1;
+            }
+        }
+        assert_eq!(steps, 1);
     }
 }

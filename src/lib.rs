@@ -190,6 +190,12 @@ pub struct MasteringParams {
     /// kept updated while on (Shawn, 2026-12-16).
     #[id = "auto_on"] pub auto_on: BoolParam,
     #[id = "auto_loudness_on"] pub auto_loudness_on: BoolParam,
+    /// Soft clip to reach target (Shawn, 2026-12-27, like
+    /// Leveling Reality): during Auto Loudness learning, when
+    /// the limiter ceiling is what keeps loudness below target,
+    /// raise soft-clip drive instead of only output gain.
+    /// Default OFF — powerful/aggressive features stay opt-in.
+    #[id = "soft_clip_target"] pub soft_clip_target: BoolParam,
     // Dynamic EQ per band: threshold + range (range 0 = off).
     #[id = "dyn1_thr"] pub dyn1_thr: FloatParam, #[id = "dyn1_rng"] pub dyn1_rng: FloatParam,
     #[id = "dyn2_thr"] pub dyn2_thr: FloatParam, #[id = "dyn2_rng"] pub dyn2_rng: FloatParam,
@@ -297,6 +303,7 @@ impl Default for MasteringParams {
             ab_ref: BoolParam::new("A/B reference", false),
             auto_on: BoolParam::new("Auto", false),
             auto_loudness_on: BoolParam::new("Auto loudness", false),
+            soft_clip_target: BoolParam::new("Soft clip to reach target", false),
             dyn1_thr: db_param("Dyn1 thr", -24.0, -48.0, 0.0), dyn1_rng: db_param("Dyn1 range", 0.0, -12.0, 12.0),
             dyn2_thr: db_param("Dyn2 thr", -24.0, -48.0, 0.0), dyn2_rng: db_param("Dyn2 range", 0.0, -12.0, 12.0),
             dyn3_thr: db_param("Dyn3 thr", -24.0, -48.0, 0.0), dyn3_rng: db_param("Dyn3 range", 0.0, -12.0, 12.0),
