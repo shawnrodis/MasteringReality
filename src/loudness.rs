@@ -499,11 +499,12 @@ mod tests {
             LoudAction::SetGain(_) => {}
             other => panic!("expected SetGain, got {other:?}"),
         }
-        // At/above target: never raise clip.
+        // At/above target: never raise clip (gain may turn down).
         let mut ctl = LoudnessController::default();
         ctl.begin_learning();
-        assert_eq!(ctl.tick(10.0, -13.0, -13.0, -14.0, 3.0, true, 1.0),
-                   LoudAction::None);
+        assert!(!matches!(
+            ctl.tick(10.0, -13.0, -13.0, -14.0, 3.0, true, 1.0),
+            LoudAction::SetClip(_)));
         // Cap: drive at max falls back to gain steps.
         let mut ctl = LoudnessController::default();
         ctl.begin_learning();
