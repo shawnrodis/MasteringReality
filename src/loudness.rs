@@ -436,6 +436,7 @@ mod tests {
                 *recent += (-14.8 + *gain - *recent) * 0.01;
                 match ctl.tick(*now, *recent, *recent, -14.0, *gain, false, 0.0) {
                     LoudAction::SetGain(g) => *gain = g,
+                    LoudAction::SetClip(_) => panic!("clip off in this test"),
                     LoudAction::Lock(g) => { locked = Some(g); break; }
                     LoudAction::None => {}
                 }
