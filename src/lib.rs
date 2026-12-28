@@ -58,6 +58,10 @@ pub struct Shared {
     /// An update check/install thread is running; buttons guard
     /// on this so double-clicks cannot start two installs.
     pub update_busy: bool,
+    /// A verified update is staged and deferred (audio playing
+    /// / fullscreen): not terminal, so Check/Reinstall stay
+    /// locked while Update now remains the force path.
+    pub update_staged: bool,
     /// Diagnostics status line: when the last update check
     /// ran (ET) and what it found.
     pub update_last_check: String,
@@ -101,7 +105,7 @@ impl Default for Shared {
             input_analyzed: false, input_band_dynamics: [(-70.0, -70.0); 4],
             reference: None, auto_eq: [0.0; EQ_BANDS], status: String::new(),
             reset_analysis: false, update_status: String::new(),
-            update_available: None, update_busy: false,
+            update_available: None, update_busy: false, update_staged: false,
             update_last_check: String::new(),
             update_last_result: String::new(),
             changelog_note: None,

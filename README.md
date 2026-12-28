@@ -173,8 +173,16 @@ and a draft/prerelease answer is refused. The update
 helper logs rotate at 1 MiB like the main diagnostics log,
 identical repeated log lines throttle to a count, the
 startup line names pid and elevation, and a long standalone
-session logs an hourly heartbeat. Same v0.2.5, Windows
-installer and Mac DMG replaced in place.
+session logs an hourly heartbeat. Update now, Dismiss,
+Manual, Check for updates, and Reinstall / patch now lock
+(disabled, with a spinner and progress) from the first press
+or the start of an automatic check/download until a terminal
+state — up to date, held, failed, or closing to install — so
+a double-click cannot retrigger them; a staged/deferred
+update keeps Check/Reinstall locked while Update now stays
+available to force it, and the unlock reason is shown in the
+status line and logged. Same v0.2.5, Windows installer and
+Mac DMG replaced in place.
 
 Patched 2026-12-24: the Mac download is a proper DMG now
 instead of a zip — same app and VST3 inside, with an

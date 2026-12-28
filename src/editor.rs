@@ -1351,6 +1351,38 @@ fn engaged_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response
     }
 }
 
+/// Updater button with a real disabled state: while locked it
+/// renders greyed through egui (add_enabled), not merely
+/// click-guarded, so a press visibly cannot retrigger.
+fn updater_button(ui: &mut egui::Ui, text: &str, active: bool,
+                  locked: bool) -> egui::Response {
+    let button = if active {
+        egui::Button::new(
+            egui::RichText::new(text.to_string())
+                .color(egui::Color32::from_rgb(8, 16, 28)).strong().size(11.5))
+            .fill(accent())
+            .stroke(egui::Stroke::new(1.5, accent_light()))
+            .rounding(8.0)
+    } else {
+        egui::Button::new(
+            egui::RichText::new(text).color(STAR).size(11.5))
+            .fill(if rs() { egui::Color32::from_rgb(34, 42, 56) }
+                  else { egui::Color32::from_rgb(42, 46, 51) })
+            .stroke(egui::Stroke::new(1.0, accent().gamma_multiply(0.6)))
+            .rounding(8.0)
+    };
+    ui.add_enabled(!locked, button)
+}
+
+/// Which updater buttons lock, pure for tests: actively
+/// checking/downloading/installing locks everything; staged/
+/// deferred (not terminal) locks Check/Reinstall while Update
+/// now stays available to force it.
+fn updater_locks(busy: bool, staged: bool) -> (bool, bool) {
+    // (check/reinstall locked, update-now row locked)
+    (busy || staged, busy)
+}
+
 /// Momentary engaged flash (Reset meters etc.
 /// confirmation): mark on click, stays lit briefly.
 fn mark_flash(ctx: &egui::Context, key: &str) {
@@ -1595,11 +1627,66 @@ fn audio_is_active(shared: &Arc<Mutex<Shared>>) -> bool {
 fn set_update_state(shared: &Arc<Mutex<Shared>>, busy: bool,
                     available: Option<updater::ReleaseInfo>,
                     status: String) {
+    let was_busy = shared.lock().map(|s| s.update_busy)
+        .unwrap_or(false);
     if let Ok(mut s) = shared.lock() {
         s.update_busy = busy;
+        s.update_staged = false;
         s.update_available = available;
-        s.update_status = status;
+        s.update_status = status.clone();
     }
+    if busy && !was_busy {
+        diag::log_line("updater buttons locked".into());
+    } else if !busy && was_busy {
+        // Terminal state: the status line is the unlock reason
+        // the user sees; log it as such.
+        diag::log_line(format!(
+            "updater buttons unlocked: {status}"));
+    }
+}
+
+/// Atomically claim the updater lock for a press or an
+/// automatic check. False means another updater action is
+/// already in flight (double-click / overlapping check), so
+/// the caller must not spawn anything.
+fn try_lock_updater(shared: &Arc<Mutex<Shared>>, status: &str)
+    -> bool {
+    let claimed = shared.lock().map(|mut s| {
+        if s.update_busy || s.update_staged {
+            false
+        } else {
+            s.update_busy = true;
+            s.update_status = status.to_string();
+            true
+        }
+    }).unwrap_or(false);
+    if claimed {
+        diag::log_line("updater buttons locked".into());
+    }
+    claimed
+}
+
+/// Update now is the force path: it may claim from the
+/// staged/deferred state, but never while already busy.
+fn try_lock_updater_force(shared: &Arc<Mutex<Shared>>) -> bool {
+    let claimed = shared.lock().map(|mut s| {
+        if s.update_busy {
+            false
+        } else {
+            s.update_busy = true;
+            s.update_staged = false;
+            s.update_status =
+                "Downloading and verifying update\u{2026}".into();
+            true
+        }
+    }).unwrap_or(false);
+    if claimed {
+        diag::log_line("updater buttons locked".into());
+    } else {
+        diag::log_line(
+            "update now deduped: updater already in flight".into());
+    }
+    claimed
 }
 
 /// Diagnostics status line: version + last check + result,
@@ -1693,8 +1780,15 @@ fn auto_apply_update(shared: &Arc<Mutex<Shared>>,
                 info.version, reasons.describe()));
             let line = record_check(shared, &format!(
                 "v{} staged ({})", info.version, reasons.describe()));
-            set_update_state(shared, false, Some(info.clone()),
-                format!("{line}. It will install automatically at the next idle moment, or on next opening. Update now installs it immediately."));
+            if let Ok(mut s) = shared.lock() {
+                s.update_busy = false;
+                s.update_staged = true;
+                s.update_available = Some(info.clone());
+                s.update_status = format!(
+                    "{line}. It will install automatically at the next idle moment, or on next opening. Update now installs it immediately.");
+            }
+            diag::log_line(
+                "updater buttons stay locked: update staged/deferred, Update now remains available".into());
         }
         Err(e) => {
             diag::error(format!(
@@ -1728,7 +1822,11 @@ fn auto_apply_update(shared: &Arc<Mutex<Shared>>,
         // same moment cannot double-start.
         let claimed = shared.lock().map(|mut s| {
             if s.update_busy { false }
-            else { s.update_busy = true; true }
+            else {
+                s.update_busy = true;
+                s.update_staged = false;
+                true
+            }
         }).unwrap_or(false);
         if claimed {
             install_and_exit(shared, params, &info,
@@ -2086,8 +2184,11 @@ pub fn create(
                     let when = if first { "on opening" } else { "periodic" };
                     // A manual check/install already running
                     // owns this round; it auto-applies too.
-                    let busy = shared2.lock()
-                        .map(|s| s.update_busy).unwrap_or(false);
+                    // Claim the lock for the whole check so
+                    // the buttons disable while it runs and a
+                    // manual press cannot double-check.
+                    let busy = !try_lock_updater(&shared2,
+                        "Checking for updates\u{2026}");
                     if busy {
                         // Manual check/install in flight owns
                         // this round; log the dedupe instead of
@@ -2175,6 +2276,15 @@ pub fn create(
                                 } else if first {
                                     set_update_state(&shared2, false,
                                         None, line);
+                                } else {
+                                    // Terminal: unlock with the
+                                    // reason even though the
+                                    // status line stays quiet.
+                                    let status = shared2.lock()
+                                        .map(|s| s.update_status.clone())
+                                        .unwrap_or_default();
+                                    set_update_state(&shared2, false,
+                                        None, status);
                                 }
                             }
                         }
@@ -2424,6 +2534,7 @@ pub fn create(
                  s.input_band_dynamics,
                  s.auto_eq, s.status.clone(), s.update_status.clone(), s.standalone,
                  s.update_available.clone(), s.update_busy,
+                 s.update_staged,
                  s.update_last_check.clone(), s.update_last_result.clone(),
                  s.changelog_note.clone(),
                  s.live_spectrum, s.live_modes, s.recent_lufs, s.input_peak_db, s.input_rms_db, s.correlation,
@@ -2432,6 +2543,7 @@ pub fn create(
             let (momentary, short_term, integrated, true_peak, lim_gr, bus_gr,
                  mb_gr, input_curve, analyzed, reference, input_dyn, auto_eq, status,
                  update_status, standalone, update_available, update_busy,
+                 update_staged,
                  update_last_check, update_last_result, changelog_note,
                  live_spectrum, live_modes, recent_lufs,
                  input_peak_db, _input_rms_db, correlation,
@@ -4725,6 +4837,21 @@ pub fn create(
                             update_status.clone()
                         };
                         ui.label(egui::RichText::new(&diag_line).color(steel()).size(11.0));
+                        let (check_locked, row_locked) =
+                            updater_locks(update_busy, update_staged);
+                        if update_busy {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.add(egui::ProgressBar::new(0.5)
+                                    .animate(true)
+                                    .desired_width(140.0));
+                                ui.label(egui::RichText::new(
+                                    if update_status.is_empty() {
+                                        "Working\u{2026}"
+                                    } else { &update_status })
+                                    .color(steel()).size(11.0));
+                            });
+                        }
                         // Changelog note after an update,
                         // dismissible, in the offer-row slot.
                         if update_available.is_none() {
@@ -4773,16 +4900,15 @@ pub fn create(
                         if let Some(info) = &update_available {
                             let info = info.clone();
                             ui.horizontal(|ui| {
-                                if engaged_button(ui, "Update now", true)
-                                    .clicked() && !update_busy {
+                                if updater_button(ui,
+                                        if update_busy { "Working\u{2026}" }
+                                        else { "Update now" },
+                                        true, row_locked)
+                                    .clicked()
+                                    && try_lock_updater_force(&shared) {
                                     diag::log_line(format!(
                                         "update install started (v{} -> v{})",
                                         VERSION, info.version));
-                                    if let Ok(mut sh) = shared.lock() {
-                                        sh.update_busy = true;
-                                        sh.update_status =
-                                            "Downloading and verifying update\u{2026}".into();
-                                    }
                                     let shared2 = shared.clone();
                                     let params2 = params.clone();
                                     let info2 = info.clone();
@@ -4808,8 +4934,11 @@ pub fn create(
                                             Err(e) => {
                                                 diag::error(format!(
                                                     "update install failed: {e}"));
+                                                diag::log_line(
+                                                    "updater buttons unlocked: update failed".into());
                                                 if let Ok(mut sh) = shared2.lock() {
                                                     sh.update_busy = false;
+                                                    sh.update_staged = false;
                                                     sh.update_status = format!(
                                                         "Update failed: {e} Use Manual to download it yourself.");
                                                 }
@@ -4817,7 +4946,8 @@ pub fn create(
                                         }
                                     });
                                 }
-                                if engaged_button(ui, "Dismiss", false)
+                                if updater_button(ui, "Dismiss", false,
+                                        row_locked)
                                     .clicked() && !update_busy {
                                     diag::log_line(format!(
                                         "update offer dismissed (v{})",
@@ -4828,8 +4958,9 @@ pub fn create(
                                             "Dismissed \u{2014} the update will still install automatically at the next idle moment or on next opening.".into();
                                     }
                                 }
-                                if engaged_button(ui, "Manual", false)
-                                    .clicked() {
+                                if updater_button(ui, "Manual", false,
+                                        row_locked)
+                                    .clicked() && !update_busy {
                                     let msg = match updater::open_release_page(&info) {
                                         Ok(()) => { diag::log_line(
                                                 "manual update: release page opened".into());
@@ -4845,17 +4976,16 @@ pub fn create(
                             });
                         }
                         ui.horizontal(|ui| {
-                            if engaged_button(ui, "Check for updates",
-                                    flash_active(ctx, "mr_check_flash", 2.0)).clicked()
-                                && !update_busy {
+                            if updater_button(ui,
+                                    if update_busy { "Working\u{2026}" }
+                                    else { "Check for updates" },
+                                    flash_active(ctx, "mr_check_flash", 2.0),
+                                    check_locked).clicked()
+                                && try_lock_updater(&shared,
+                                    "Checking for updates\u{2026}") {
                                 mark_flash(ctx, "mr_check_flash");
                                 diag::log_line(
                                     "update check (manual): started".into());
-                                if let Ok(mut sh) = shared.lock() {
-                                    sh.update_busy = true;
-                                    sh.update_status =
-                                        "Checking for updates\u{2026}".into();
-                                }
                                 let shared2 = shared.clone();
                                 let params2 = params.clone();
                                 std::thread::spawn(move || {
@@ -4895,17 +5025,16 @@ pub fn create(
                                     }
                                 });
                             }
-                            if engaged_button(ui, "Reinstall / patch",
-                                    flash_active(ctx, "mr_reinstall_flash", 3.0)).clicked()
-                                && !update_busy {
+                            if updater_button(ui,
+                                    if update_busy { "Working\u{2026}" }
+                                    else { "Reinstall / patch" },
+                                    flash_active(ctx, "mr_reinstall_flash", 3.0),
+                                    check_locked).clicked()
+                                && try_lock_updater(&shared,
+                                    "Downloading and verifying update\u{2026}") {
                                 mark_flash(ctx, "mr_reinstall_flash");
                                 diag::log_line(
                                     "reinstall / patch: started".into());
-                                if let Ok(mut sh) = shared.lock() {
-                                    sh.update_busy = true;
-                                    sh.update_status =
-                                        "Downloading and verifying update\u{2026}".into();
-                                }
                                 let shared2 = shared.clone();
                                 let params2 = params.clone();
                                 std::thread::spawn(move || {
@@ -4924,6 +5053,7 @@ pub fn create(
                                                 info.version));
                                             if let Ok(mut sh) = shared2.lock() {
                                                 sh.update_busy = false;
+                                                sh.update_staged = false;
                                                 sh.update_status =
                                                     "Latest release is older than this copy \u{2014} not downgrading.".into();
                                             }
@@ -4947,8 +5077,11 @@ pub fn create(
                                                 Err(e) => {
                                                     diag::error(format!(
                                                         "reinstall install failed: {e}"));
+                                                    diag::log_line(
+                                                        "updater buttons unlocked: reinstall failed".into());
                                                     if let Ok(mut sh) = shared2.lock() {
                                                         sh.update_busy = false;
+                                                        sh.update_staged = false;
                                                         sh.update_status = format!(
                                                             "Reinstall failed: {e} Use Manual to download it yourself.");
                                                         sh.update_available = Some(info);
@@ -4959,8 +5092,11 @@ pub fn create(
                                         Err(e) => {
                                             diag::error(format!(
                                                 "reinstall failed: {e}"));
+                                            diag::log_line(
+                                                "updater buttons unlocked: reinstall failed".into());
                                             if let Ok(mut sh) = shared2.lock() {
                                                 sh.update_busy = false;
+                                                sh.update_staged = false;
                                                 sh.update_status = format!(
                                                     "Reinstall failed: {e}");
                                             }
@@ -5332,6 +5468,23 @@ mod title_font_tests {
         assert!(lib.contains("updater::is_standalone()"));
         assert!(!lib.contains(
             "MASTERING_REALITY_STANDALONE\").is_ok()"));
+    }
+
+    #[test]
+    fn updater_buttons_lock_until_terminal() {
+        // Idle / held / failed (terminal): everything pressable.
+        assert_eq!(updater_locks(false, false), (false, false));
+        // Checking/downloading/installing: all locked.
+        assert_eq!(updater_locks(true, false), (true, true));
+        assert_eq!(updater_locks(true, true), (true, true));
+        // Staged/deferred is not terminal: Check/Reinstall
+        // stay locked, Update now remains the force path.
+        assert_eq!(updater_locks(false, true), (true, false));
+        let src = include_str!("editor.rs").split("#[cfg(test)]")
+            .next().unwrap();
+        assert!(src.contains("ui.add_enabled(!locked, button)"));
+        assert!(src.contains("try_lock_updater(&shared"));
+        assert!(src.contains("ui.spinner()"));
     }
 
     #[test]
