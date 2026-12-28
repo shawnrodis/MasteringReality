@@ -698,6 +698,11 @@ $stateDir = __STATE_DIR__
 $fingerprint = __FINGERPRINT__
 $releaseUrl = __RELEASE_URL__
 $appPid = __PID__
+$helperLog = Join-Path $stateDir 'update-helper.log'
+function Write-HelperLog($msg) {
+  try { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null; Add-Content -LiteralPath $helperLog -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding ASCII } catch { }
+}
+Write-HelperLog "helper start: app=Mastering Reality context=update-helper exe=powershell.exe pid=$PID flags=WindowStyleHidden parent_pid=$appPid args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $PSCommandPath]"
 $started = Get-Date
 $closed = $false
 try {
@@ -706,6 +711,7 @@ try {
   if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw 'Mastering Reality did not close, so the update was not installed.' }
   $closed = $true
   $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Verb RunAs -Wait -PassThru -WindowStyle Hidden
+  Write-HelperLog "spawn: app=Mastering Reality context=update-installer exe=$(Split-Path -Leaf $installer) pid=$($proc.Id) flags=RunAs+WindowStyleHidden parent_pid=$PID args=[/S] exit_code=$($proc.ExitCode)"
   $code = $null
   try { $code = $proc.ExitCode } catch { $code = $null }
   if (($null -ne $code) -and ($code -ne 0)) { throw "The installer exited with code $code." }
@@ -731,8 +737,12 @@ try {
   } catch { }
 }
 try {
-  if ($closed -and (Test-Path -LiteralPath $relaunch)) { Start-Process -FilePath $relaunch }
+  if ($closed -and (Test-Path -LiteralPath $relaunch)) {
+    $relaunchProc = Start-Process -FilePath $relaunch -PassThru
+    Write-HelperLog "spawn: app=Mastering Reality context=relaunch exe=$(Split-Path -Leaf $relaunch) pid=$($relaunchProc.Id) flags=none parent_pid=$PID args=[]"
+  }
 } catch { }
+Write-HelperLog "helper exit: app=Mastering Reality context=update-helper exe=powershell.exe pid=$PID"
 "#;
     TEMPLATE
         .replace("__INSTALLER__", &ps_quote(&installer.to_string_lossy()))
@@ -762,14 +772,28 @@ pub fn parse_reg_value(text: &str, value_name: &str) -> Option<String> {
     None
 }
 
+/// `reg query` with the spawn logged (pid/flags/args) like
+/// every other console-capable child. Windows only.
+#[cfg(windows)]
+fn reg_query(args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = std::process::Command::new("reg");
+    cmd.arg("query").args(args)
+        .stdout(std::process::Stdio::piped());
+    crate::diag::hide_console(&mut cmd);
+    let spawned = cmd.spawn();
+    let mut logged: Vec<String> = vec!["query".into()];
+    logged.extend(args.iter().map(|a| a.to_string()));
+    crate::diag::log_spawn("registry-query", "reg", &logged,
+        crate::diag::spawn_flags(),
+        spawned.as_ref().ok().map(|c| c.id()));
+    spawned.ok()?.wait_with_output().ok()
+}
+
 fn registry_install_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        let mut cmd = std::process::Command::new("reg");
-        cmd.args(["query", r"HKLM\Software\MasteringReality",
-                  "/v", "InstallDir"]);
-        crate::diag::hide_console(&mut cmd);
-        let out = cmd.output().ok()?;
+        let out = reg_query(&[r"HKLM\Software\MasteringReality",
+                              "/v", "InstallDir"])?;
         let text = String::from_utf8_lossy(&out.stdout);
         return parse_reg_value(&text, "InstallDir").map(PathBuf::from);
     }
@@ -859,6 +883,7 @@ detach() {
 }
 mkdir -p "$STATE"
 exec >>"$STATE/update-helper.log" 2>&1
+echo "$(date '+%Y-%m-%d %H:%M:%S') helper start: app=Mastering Reality context=update-helper exe=sh pid=$$ flags=n/a parent_pid=$PID args=[$0]"
 echo "helper: waiting for pid $PID"
 i=0
 while kill -0 "$PID" 2>/dev/null; do
@@ -874,6 +899,7 @@ fail() {
   rm -rf "$STAGING"
   if [ ! -d "$APP_DEST" ] && [ -d "$APP_DEST.old" ]; then mv "$APP_DEST.old" "$APP_DEST"; fi
   if [ -d "$APP_DEST" ]; then open "$APP_DEST"; fi
+  echo "$(date '+%Y-%m-%d %H:%M:%S') helper exit: app=Mastering Reality context=update-helper exe=sh pid=$$ exit_code=1"
   exit 1
 }
 rm -rf "$STAGING"
@@ -907,6 +933,7 @@ rm -f "$STATE/pending-fingerprint.txt" "$STATE/staged-update.txt" "$STATE/update
 rm -rf "$STAGING" "$DMG"
 echo "helper: update installed and relaunched"
 open "$APP_DEST"
+echo "$(date '+%Y-%m-%d %H:%M:%S') helper exit: app=Mastering Reality context=update-helper exe=sh pid=$$ exit_code=0"
 exit 0
 "#;
     TEMPLATE
@@ -938,6 +965,7 @@ URL=__URL__
 PID=__PID__
 mkdir -p "$STATE"
 exec >>"$STATE/update-helper.log" 2>&1
+echo "$(date '+%Y-%m-%d %H:%M:%S') helper start: app=Mastering Reality context=rollback-helper exe=sh pid=$$ flags=n/a parent_pid=$PID args=[$0]"
 echo "rollback: waiting for pid $PID"
 i=0
 while kill -0 "$PID" 2>/dev/null; do
@@ -950,6 +978,7 @@ fail() {
   printf 'The new build crashed on its first launch and the rollback did not finish: %s Download it manually: %s' "$1" "$URL" > "$STATE/update-failure.txt"
   if [ ! -d "$APP_DEST" ] && [ -d "$APP_DEST.old" ]; then mv "$APP_DEST.old" "$APP_DEST"; fi
   if [ -d "$APP_DEST" ]; then open "$APP_DEST"; fi
+  echo "$(date '+%Y-%m-%d %H:%M:%S') helper exit: app=Mastering Reality context=rollback-helper exe=sh pid=$$ exit_code=1"
   exit 1
 }
 swap() {
@@ -981,6 +1010,7 @@ rm -f "$STATE/pending-fingerprint.txt" "$STATE/staged-update.txt"
 rm -rf "$BACKUP"
 echo "rollback: old build restored and relaunched"
 open "$APP_DEST"
+echo "$(date '+%Y-%m-%d %H:%M:%S') helper exit: app=Mastering Reality context=rollback-helper exe=sh pid=$$ exit_code=0"
 exit 0
 "#;
     TEMPLATE
@@ -1019,9 +1049,9 @@ fn install_downloaded(info: &ReleaseInfo, installer: &Path)
             .arg(&script_path)
             .spawn()
             .map_err(|e| format!("could not start the update helper: {e}"))?;
-        crate::diag::log_line(format!(
-            "update: helper spawned pid={} flags=n/a script={}",
-            child.id(), script_path.display()));
+        crate::diag::log_spawn("update-helper", "/bin/sh",
+            &[script_path.to_string_lossy().into_owned()],
+            crate::diag::spawn_flags(), Some(child.id()));
         Ok(())
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -1048,9 +1078,12 @@ fn install_downloaded(info: &ReleaseInfo, installer: &Path)
         crate::diag::hide_console(&mut cmd);
         let child = cmd.spawn()
             .map_err(|e| format!("could not start the update helper: {e}"))?;
-        crate::diag::log_line(format!(
-            "update: helper spawned pid={} flags=CREATE_NO_WINDOW+WindowStyleHidden script={}",
-            child.id(), script_path.display()));
+        crate::diag::log_spawn("update-helper", "powershell",
+            &["-NoProfile".into(), "-ExecutionPolicy".into(),
+              "Bypass".into(), "-WindowStyle".into(),
+              "Hidden".into(), "-File".into(),
+              script_path.to_string_lossy().into_owned()],
+            "CREATE_NO_WINDOW+WindowStyleHidden", Some(child.id()));
         Ok(())
     }
 }
@@ -1419,17 +1452,18 @@ fn open_url(url: &str) -> Result<(), String> {
     let spawned = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    match spawned {
-        Ok(child) => {
-            crate::diag::log_line(format!(
-                "browser open spawned pid={} flags={}",
-                child.id(),
-                if cfg!(windows) { "CREATE_NO_WINDOW" } else { "n/a" }));
-            Ok(())
-        }
-        Err(e) => Err(format!(
-            "could not open the browser ({e}); download it manually: {url}")),
-    }
+    let exe = if cfg!(windows) { "rundll32" }
+        else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let args: Vec<String> = if cfg!(windows) {
+        vec!["url.dll,FileProtocolHandler".into(), url.into()]
+    } else {
+        vec![url.into()]
+    };
+    crate::diag::log_spawn("browser-open", exe, &args,
+        crate::diag::spawn_flags(),
+        spawned.as_ref().ok().map(|c| c.id()));
+    spawned.map(|_| ()).map_err(|e| format!(
+        "could not open the browser ({e}); download it manually: {url}"))
 }
 
 // Rollback: before an update installs, a rollback copy of
@@ -1821,6 +1855,12 @@ $backupVst3 = __BACKUP_VST3__
 $vst3Dest = __VST3_DEST__
 $pendingDir = __PENDING_DIR__
 $swapScript = __SWAP_SCRIPT__
+$stateDir = __STATE_DIR__
+$helperLog = Join-Path $stateDir 'update-helper.log'
+function Write-HelperLog($msg) {
+  try { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null; Add-Content -LiteralPath $helperLog -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding ASCII } catch { }
+}
+Write-HelperLog "helper start: app=Mastering Reality context=rollback-inner exe=powershell.exe pid=$PID flags=RunAs+WindowStyleHidden parent_pid=unknown args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $PSCommandPath]"
 try {
   Copy-Item -LiteralPath $backupExe -Destination $standaloneDest -Force
   if ($vst3Dest -ne '') {
@@ -1839,7 +1879,8 @@ try {
       Copy-Item -LiteralPath $swapScript -Destination (Join-Path $pendingDir 'pending-vst3-swap.ps1') -Force
       New-Item -Path 'HKLM:\Software\MasteringReality' -Force | Out-Null
       Set-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Value $vst3Dest
-      Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $pendingDir 'pending-vst3-swap.ps1')
+      $waiterProc = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $pendingDir 'pending-vst3-swap.ps1')
+      Write-HelperLog "spawn: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$($waiterProc.Id) flags=WindowStyleHidden parent_pid=$PID args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $(Join-Path $pendingDir 'pending-vst3-swap.ps1')]"
     } else {
       $vst3Dir = Split-Path -Parent $vst3Dest
       New-Item -ItemType Directory -Force -Path $vst3Dir | Out-Null
@@ -1847,8 +1888,10 @@ try {
       Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue
     }
   }
+  Write-HelperLog "helper exit: app=Mastering Reality context=rollback-inner exe=powershell.exe pid=$PID exit_code=0"
   exit 0
 } catch {
+  Write-HelperLog "helper exit: app=Mastering Reality context=rollback-inner exe=powershell.exe pid=$PID exit_code=1"
   exit 1
 }
 "#
@@ -1865,7 +1908,8 @@ try {
     .replace("__PENDING_DIR__",
              &ps_quote(&pending_dir.to_string_lossy()))
     .replace("__SWAP_SCRIPT__",
-             &ps_quote(&swap_script.to_string_lossy()));
+             &ps_quote(&swap_script.to_string_lossy()))
+    .replace("__STATE_DIR__", &ps_quote(&dir.to_string_lossy()));
     let outer = r#"$ErrorActionPreference = 'Stop'
 $inner = __INNER__
 $stateDir = __STATE_DIR__
@@ -1874,6 +1918,11 @@ $restoredFingerprint = __RESTORED_FP__
 $releaseUrl = __RELEASE_URL__
 $backupDir = __BACKUP_DIR__
 $appPid = __PID__
+$helperLog = Join-Path $stateDir 'update-helper.log'
+function Write-HelperLog($msg) {
+  try { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null; Add-Content -LiteralPath $helperLog -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding ASCII } catch { }
+}
+Write-HelperLog "helper start: app=Mastering Reality context=rollback-helper exe=powershell.exe pid=$PID flags=WindowStyleHidden parent_pid=$appPid args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $PSCommandPath]"
 $closed = $false
 $restored = $false
 try {
@@ -1882,6 +1931,7 @@ try {
   if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw 'Mastering Reality did not close, so the rollback was not restored.' }
   $closed = $true
   $proc = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$inner
+  Write-HelperLog "spawn: app=Mastering Reality context=rollback-inner exe=powershell.exe pid=$($proc.Id) flags=RunAs+WindowStyleHidden parent_pid=$PID args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $inner] exit_code=$($proc.ExitCode)"
   if ($proc.ExitCode -ne 0) { throw 'The rollback copy could not be restored.' }
   $restored = $true
   New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
@@ -1901,8 +1951,12 @@ try {
   } catch { }
 }
 try {
-  if ($closed -and (Test-Path -LiteralPath $relaunch)) { Start-Process -FilePath $relaunch }
+  if ($closed -and (Test-Path -LiteralPath $relaunch)) {
+    $relaunchProc = Start-Process -FilePath $relaunch -PassThru
+    Write-HelperLog "spawn: app=Mastering Reality context=relaunch exe=$(Split-Path -Leaf $relaunch) pid=$($relaunchProc.Id) flags=none parent_pid=$PID args=[]"
+  }
 } catch { }
+Write-HelperLog "helper exit: app=Mastering Reality context=rollback-helper exe=powershell.exe pid=$PID"
 "#
     .replace("__INNER__",
              &ps_quote(&inner_script.to_string_lossy()))
@@ -1949,9 +2003,10 @@ fn launch_files_rollback(marker: &FirstLaunchMarker,
                 std::process::Command::new("/bin/sh")
                     .arg(&script_path)
                     .spawn()
-                    .map(|child| crate::diag::log_line(format!(
-                        "update: rollback helper spawned pid={} flags=n/a script={}",
-                        child.id(), script_path.display())))
+                    .map(|child| crate::diag::log_spawn(
+                        "rollback-helper", "/bin/sh",
+                        &[script_path.to_string_lossy().into_owned()],
+                        crate::diag::spawn_flags(), Some(child.id())))
                     .map_err(|e| e.to_string())
             });
         return match launched {
@@ -2014,9 +2069,15 @@ fn launch_files_rollback(marker: &FirstLaunchMarker,
                     .arg(&outer_script);
                 crate::diag::hide_console(&mut cmd);
                 cmd.spawn()
-                    .map(|child| crate::diag::log_line(format!(
-                        "update: rollback helper spawned pid={} flags=CREATE_NO_WINDOW+WindowStyleHidden script={}",
-                        child.id(), outer_script.display())))
+                    .map(|child| crate::diag::log_spawn(
+                        "rollback-helper", "powershell",
+                        &["-NoProfile".into(),
+                          "-ExecutionPolicy".into(), "Bypass".into(),
+                          "-WindowStyle".into(), "Hidden".into(),
+                          "-File".into(),
+                          outer_script.to_string_lossy().into_owned()],
+                        "CREATE_NO_WINDOW+WindowStyleHidden",
+                        Some(child.id())))
                     .map_err(|e| e.to_string())
             });
         return match launched {
@@ -2262,11 +2323,8 @@ pub fn file_locked(path: &Path) -> bool {
 fn registry_value(name: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        let mut cmd = std::process::Command::new("reg");
-        cmd.args(["query", r"HKLM\Software\MasteringReality",
-                  "/v", name]);
-        crate::diag::hide_console(&mut cmd);
-        let out = cmd.output().ok()?;
+        let out = reg_query(&[r"HKLM\Software\MasteringReality",
+                              "/v", name])?;
         let text = String::from_utf8_lossy(&out.stdout);
         return parse_reg_value(&text, name);
     }
@@ -2303,9 +2361,10 @@ $log = __LOG__
 function Write-Log($msg) {
   try { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding ASCII } catch { }
 }
+Write-Log "helper start: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$PID flags=WindowStyleHidden parent_pid=unknown args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $PSCommandPath]"
 $deadline = (Get-Date).AddDays(7)
 while ((Get-Date) -lt $deadline) {
-  if (-not (Test-Path -LiteralPath $pending)) { exit 0 }
+  if (-not (Test-Path -LiteralPath $pending)) { Write-Log "helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$PID exit_code=0 (nothing pending)"; exit 0 }
   $locked = $false
   if (Test-Path -LiteralPath $target) {
     try {
@@ -2321,6 +2380,7 @@ while ((Get-Date) -lt $deadline) {
       Remove-Item -LiteralPath $pending -Force
       Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue
       Write-Log 'Pending VST3 swap completed.'
+      Write-Log "helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$PID exit_code=0"
       exit 0
     } catch {
       Write-Log ('Pending VST3 swap attempt failed: ' + $_.Exception.Message)
@@ -2329,6 +2389,7 @@ while ((Get-Date) -lt $deadline) {
   Start-Sleep -Seconds 30
 }
 Write-Log 'Pending VST3 swap waiter timed out; the standalone will retry.'
+Write-Log "helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$PID exit_code=timeout"
 "#;
     TEMPLATE
         .replace("__PENDING__", &ps_quote(&pending.to_string_lossy()))
@@ -2408,9 +2469,20 @@ pub fn complete_pending_vst3_swap() -> Option<String> {
                                           .replace('\'', "''"))]);
                         crate::diag::hide_console(&mut cmd);
                         cmd.spawn()
-                            .map(|child| crate::diag::log_line(format!(
-                                "pending VST3 swap: helper spawned pid={} flags=CREATE_NO_WINDOW+WindowStyleHidden script={}",
-                                child.id(), script_path.display())))
+                            .map(|child| crate::diag::log_spawn(
+                                "pending-vst3-swap-launcher",
+                                "powershell",
+                                &["-NoProfile".into(),
+                                  "-ExecutionPolicy".into(),
+                                  "Bypass".into(),
+                                  "-WindowStyle".into(),
+                                  "Hidden".into(),
+                                  "-Command".into(),
+                                  "Start-Process powershell -Verb RunAs -WindowStyle Hidden -File".into(),
+                                  script_path.to_string_lossy()
+                                      .into_owned()],
+                                "CREATE_NO_WINDOW+WindowStyleHidden",
+                                Some(child.id())))
                             .map_err(|e| e.to_string())
                     }
                     #[cfg(not(windows))]
@@ -2466,12 +2538,9 @@ pub fn downloads_dir() -> PathBuf {
 fn downloads_dir_uncached() -> PathBuf {
     #[cfg(windows)]
     {
-        let mut cmd = std::process::Command::new("reg");
-        cmd.args(["query",
-                  r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
-                  "/v", "{374DE290-123F-4565-9164-39C4925E467B}"]);
-        crate::diag::hide_console(&mut cmd);
-        if let Ok(out) = cmd.output() {
+        if let Some(out) = reg_query(&[
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            "/v", "{374DE290-123F-4565-9164-39C4925E467B}"]) {
             let text = String::from_utf8_lossy(&out.stdout);
             for line in text.lines() {
                 if line.contains("REG_") {
@@ -2939,6 +3008,13 @@ mod updater_tests {
         assert!(script.contains("-WindowStyle Hidden"));
         // Apostrophes in paths are PowerShell-escaped by doubling.
         assert!(script.contains(r"O''Brien"));
+        // Spawn instrumentation: helper start/exit and the
+        // installer/relaunch spawns land in update-helper.log.
+        assert!(script.contains("helper start: app=Mastering Reality context=update-helper"));
+        assert!(script.contains("helper exit: app=Mastering Reality context=update-helper"));
+        assert!(script.contains("context=update-installer"));
+        assert!(script.contains("context=relaunch"));
+        assert!(script.contains("update-helper.log"));
         assert!(!script.contains("__INSTALLER__"));
     }
 
@@ -3214,6 +3290,8 @@ mod updater_tests {
         assert!(install.contains("codesign --force --deep --sign -"));
         assert!(install.contains("installed-fingerprint.txt"));
         assert!(install.contains("update-backoff.txt"));
+        assert!(install.contains("helper start: app=Mastering Reality context=update-helper"));
+        assert!(install.contains("helper exit: app=Mastering Reality context=update-helper"));
         assert!(!install.contains("__DMG__"));
         assert!(!install.contains("\\$"));
         let marker = FirstLaunchMarker {

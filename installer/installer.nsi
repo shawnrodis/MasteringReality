@@ -127,15 +127,20 @@ Section "Mastering Reality (standalone + VST3)"
   FileWrite $1 "$$target = '$0'$\r$\n"
   FileWrite $1 "$$log = '$INSTDIR\pending-vst3\pending-vst3.log'$\r$\n"
   FileWrite $1 "function Write-Log($$msg) { try { Add-Content -LiteralPath $$log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $$msg) -Encoding ASCII } catch { } }$\r$\n"
+  FileWrite $1 "Write-Log \"helper start: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$$PID flags=SW_HIDE+WindowStyleHidden parent_pid=installer args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $$PSCommandPath]\"$\r$\n"
   FileWrite $1 "$$deadline = (Get-Date).AddDays(7)$\r$\n"
   FileWrite $1 "while ((Get-Date) -lt $$deadline) {$\r$\n"
   FileWrite $1 "  if (-not (Test-Path -LiteralPath $$pending)) { exit 0 }$\r$\n"
   FileWrite $1 "  $$locked = $$false$\r$\n"
   FileWrite $1 "  if (Test-Path -LiteralPath $$target) { try { $$stream = [IO.File]::Open($$target, 'Open', 'ReadWrite', 'None'); $$stream.Close() } catch { $$locked = $$true } }$\r$\n"
-  FileWrite $1 "  if (-not $$locked) { try { $$dir = Split-Path -Parent $$target; New-Item -ItemType Directory -Force -Path $$dir | Out-Null; Copy-Item -LiteralPath $$pending -Destination $$target -Force; Remove-Item -LiteralPath $$pending -Force; Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue; Write-Log 'Pending VST3 swap completed.'; exit 0 } catch { Write-Log ('Pending VST3 swap attempt failed: ' + $$_.Exception.Message) } }$\r$\n"
+  FileWrite $1 "  if (-not $$locked) { try { $$dir = Split-Path -Parent $$target; New-Item -ItemType Directory -Force -Path $$dir | Out-Null; Copy-Item -LiteralPath $$pending -Destination $$target -Force; Remove-Item -LiteralPath $$pending -Force; Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue; Write-Log 'Pending VST3 swap completed.'; Write-Log \"helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$$PID exit_code=0\"; exit 0 } catch { Write-Log ('Pending VST3 swap attempt failed: ' + $$_.Exception.Message) } }$\r$\n"
   FileWrite $1 "  Start-Sleep -Seconds 30$\r$\n"
   FileWrite $1 "}$\r$\n"
   FileWrite $1 "Write-Log 'Pending VST3 swap waiter timed out; the standalone will retry.'$\r$\n"
+  FileWrite $1 "Write-Log \"helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$$PID exit_code=timeout\"$\r$\n"
+  FileClose $1
+  FileOpen $1 "$INSTDIR\pending-vst3\pending-vst3.log" a
+  FileWrite $1 "spawn: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=unknown flags=SW_HIDE+WindowStyleHidden parent_pid=installer args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $INSTDIR\pending-vst3\pending-vst3-swap.ps1]$\r$\n"
   FileClose $1
   ; SW_HIDE + -WindowStyle Hidden: the waiter must never leave a console window behind.
   ExecShell "" "powershell" '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\pending-vst3\pending-vst3-swap.ps1"' SW_HIDE

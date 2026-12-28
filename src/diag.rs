@@ -49,6 +49,49 @@ pub(crate) fn hide_console(cmd: &mut std::process::Command) {
     let _ = cmd;
 }
 
+/// Sanitize spawn args for the log: URLs keep only
+/// scheme/host/path (a prefilled-issue URL carries the log
+/// itself in its query), everything else is redacted like a
+/// Send log tail. Pure apart from redaction env lookups.
+pub fn sanitize_spawn_args(args: &[String]) -> String {
+    let cleaned: Vec<String> = args.iter().map(|arg| {
+        let arg = if arg.starts_with("http://")
+            || arg.starts_with("https://")
+        {
+            arg.split(['?', '#']).next().unwrap_or(arg).to_string()
+        } else {
+            arg.clone()
+        };
+        redact_for_issue(&arg)
+    }).collect();
+    sanitize(&cleaned.join(" "))
+}
+
+/// One line per console-capable spawn, so a stray console
+/// window can be pinned to its origin: app, child pid, exe
+/// basename, sanitized args, creation flags, and the parent
+/// context (this process: pid, exe, standalone/plugin).
+/// log_line adds the timestamp. Call right after spawning
+/// (pid known) or on spawn failure (pid None).
+pub fn log_spawn(context: &str, exe: &str, args: &[String],
+                 flags: &str, pid: Option<u32>) {
+    let exe = std::path::Path::new(exe).file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| exe.to_string());
+    log_line(format!(
+        "spawn: app=Mastering Reality context={context} exe={exe} \
+         pid={} flags={flags} parent_pid={} parent_exe={} \
+         parent_format={} args=[{}]",
+        pid.map(|p| p.to_string()).unwrap_or_else(|| "unknown".into()),
+        std::process::id(), host_exe_name(), format_label(),
+        sanitize_spawn_args(args)));
+}
+
+/// Creation-flags label for a spawn on this platform.
+pub fn spawn_flags() -> &'static str {
+    if cfg!(windows) { "CREATE_NO_WINDOW" } else { "n/a" }
+}
+
 /// Documents/Mastering Reality (same folder as user presets).
 /// MASTERING_REALITY_LOG_DIR overrides it (tests, support).
 pub fn log_dir() -> PathBuf {
@@ -623,9 +666,15 @@ pub fn os_version() -> String {
     {
         // `ver` prints e.g. "Microsoft Windows [Version 10.0.26100.1]".
         let mut cmd = std::process::Command::new("cmd");
-        cmd.args(["/c", "ver"]);
+        cmd.args(["/c", "ver"])
+            .stdout(std::process::Stdio::piped());
         hide_console(&mut cmd);
-        if let Ok(out) = cmd.output() {
+        let spawned = cmd.spawn();
+        log_spawn("os-version", "cmd",
+                  &["/c".into(), "ver".into()],
+                  spawn_flags(),
+                  spawned.as_ref().ok().map(|c| c.id()));
+        if let Ok(out) = spawned.and_then(|c| c.wait_with_output()) {
             let text = String::from_utf8_lossy(&out.stdout);
             if let Some(v) = text.split_whitespace()
                 .find(|w| w.chars().next().map(|c| c.is_ascii_digit())
@@ -637,8 +686,13 @@ pub fn os_version() -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = std::process::Command::new("sw_vers")
-            .arg("-productVersion").output() {
+        let spawned = std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .stdout(std::process::Stdio::piped()).spawn();
+        log_spawn("os-version", "sw_vers",
+                  &["-productVersion".into()], spawn_flags(),
+                  spawned.as_ref().ok().map(|c| c.id()));
+        if let Ok(out) = spawned.and_then(|c| c.wait_with_output()) {
             let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !v.is_empty() { return format!("macOS {v}"); }
         }
@@ -849,16 +903,17 @@ pub fn open_browser(url: &str) -> Result<(), String> {
     let spawned = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    match spawned {
-        Ok(child) => {
-            log_line(format!(
-                "browser open spawned pid={} flags={}",
-                child.id(),
-                if cfg!(windows) { "CREATE_NO_WINDOW" } else { "n/a" }));
-            Ok(())
-        }
-        Err(e) => Err(format!("could not open the browser: {e}")),
-    }
+    let exe = if cfg!(windows) { "rundll32" }
+        else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let args: Vec<String> = if cfg!(windows) {
+        vec!["url.dll,FileProtocolHandler".into(), url.into()]
+    } else {
+        vec![url.into()]
+    };
+    log_spawn("send-log-browser", exe, &args, spawn_flags(),
+              spawned.as_ref().ok().map(|c| c.id()));
+    spawned.map(|_| ())
+        .map_err(|e| format!("could not open the browser: {e}"))
 }
 
 /// Open the prefilled GitHub issue form with the log tail.
@@ -1032,6 +1087,23 @@ mod tests {
         assert_eq!((out.lines, out.total_lines), (0, 0));
         assert!(out.text.contains("newest 0 of 0 lines"));
         assert!(out.text.contains("log was empty"));
+    }
+
+    #[test]
+    fn spawn_args_are_sanitized() {
+        // Prefilled-issue URL: query (the log itself) dropped.
+        let args = vec![
+            "url.dll,FileProtocolHandler".to_string(),
+            "https://github.com/shawnrodis/MasteringReality/issues/new?title=x&body=secret-log".to_string(),
+            "C:\\Users\\someone\\AppData\\Local\\Temp\\helper.ps1".to_string(),
+        ];
+        let out = sanitize_spawn_args(&args);
+        assert!(out.contains(
+            "https://github.com/shawnrodis/MasteringReality/issues/new"),
+            "{out}");
+        assert!(!out.contains("secret-log"), "{out}");
+        assert!(!out.contains("someone"), "{out}");
+        assert!(out.contains("helper.ps1"), "{out}");
     }
 
     #[test]
