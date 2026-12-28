@@ -362,12 +362,99 @@ pub fn append_rotating(path: &std::path::Path, batch: &str, max_bytes: u64)
     file.write_all(batch.as_bytes())
 }
 
-/// Current log contents for the Copy log button (flushes first).
-/// The current file is capped near 1 MB by rotation, so this is
-/// bounded; the rotated backup is left on disk.
-pub fn copy_text() -> String {
+/// Whole current log file (flushes first). Internal: the
+/// Copy log button and Send log each truncate/redact from
+/// this; the rotated backup is left on disk.
+fn raw_log_text() -> String {
     flush_force();
     std::fs::read_to_string(log_path()).unwrap_or_default()
+}
+
+/// Clipboard budget for Copy log: paste targets truncate long
+/// pastes from the end, and the newest lines are at the tail,
+/// so copying the whole ~1 MB log lost exactly the lines that
+/// matter. Copy only the newest ~24k chars instead.
+pub const COPY_LOG_MAX_CHARS: usize = 24_000;
+
+pub struct CopyLog {
+    pub text: String,
+    /// Log lines included (header not counted).
+    pub lines: usize,
+    pub total_lines: usize,
+}
+
+/// Build the Copy log payload from `log_text`: sanitized the
+/// same way as Send log (paths/usernames, hosts, emails, IPs,
+/// token-shaped strings redacted), then the newest whole lines
+/// that fit COPY_LOG_MAX_CHARS including the header. Pure
+/// apart from the redaction env lookups.
+pub fn copy_payload(log_text: &str, timestamp: &str) -> CopyLog {
+    let redacted = redact_for_issue(log_text);
+    let all: Vec<&str> = redacted.lines().collect();
+    let total = all.len();
+    if total == 0 {
+        return CopyLog {
+            text: format!(
+                "Mastering Reality diagnostics (copied {timestamp}, \
+                 newest 0 of 0 lines)\n\
+                 (log was empty — diagnostics logging may be off)\n"),
+            lines: 0,
+            total_lines: 0,
+        };
+    }
+    // Header length depends on the counts; iterate to a fixed
+    // point (counts only shrink as the header grows).
+    let mut keep = total;
+    loop {
+        let header = format!(
+            "Mastering Reality diagnostics (copied {timestamp}, \
+             newest {keep} of {total} lines)\n");
+        let budget = COPY_LOG_MAX_CHARS
+            .saturating_sub(header.chars().count());
+        let mut used = 0usize;
+        let mut fit = 0usize;
+        for line in all.iter().rev() {
+            let cost = line.chars().count() + 1; // + newline
+            if used + cost > budget {
+                break;
+            }
+            used += cost;
+            fit += 1;
+        }
+        if fit == keep {
+            let mut text = header;
+            for line in &all[total - keep..] {
+                text.push_str(line);
+                text.push('\n');
+            }
+            return CopyLog { text, lines: keep, total_lines: total };
+        }
+        keep = fit;
+        if keep == 0 {
+            // Newest line alone exceeds the budget (log lines
+            // are capped near 600 chars, so this is only a
+            // guard): keep its tail so the paste still ends
+            // with the newest content.
+            let header = format!(
+                "Mastering Reality diagnostics (copied {timestamp}, \
+                 newest 1 of {total} lines)\n");
+            let budget = COPY_LOG_MAX_CHARS
+                .saturating_sub(header.chars().count() + 1);
+            let tail: String = all[total - 1].chars()
+                .skip(all[total - 1].chars().count().saturating_sub(budget))
+                .collect();
+            return CopyLog {
+                text: format!("{header}{tail}\n"),
+                lines: 1,
+                total_lines: total,
+            };
+        }
+    }
+}
+
+/// Copy log button payload (flushes first).
+pub fn copy_log() -> CopyLog {
+    copy_payload(&raw_log_text(), &timestamp_now())
 }
 
 // ---- Crash reports (Downloads) ----
@@ -762,7 +849,16 @@ pub fn open_browser(url: &str) -> Result<(), String> {
     let spawned = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    spawned.map(|_| ()).map_err(|e| format!("could not open the browser: {e}"))
+    match spawned {
+        Ok(child) => {
+            log_line(format!(
+                "browser open spawned pid={} flags={}",
+                child.id(),
+                if cfg!(windows) { "CREATE_NO_WINDOW" } else { "n/a" }));
+            Ok(())
+        }
+        Err(e) => Err(format!("could not open the browser: {e}")),
+    }
 }
 
 /// Open the prefilled GitHub issue form with the log tail.
@@ -770,7 +866,7 @@ pub fn open_browser(url: &str) -> Result<(), String> {
 /// browser tab, the user reviews and submits.
 pub fn send_log(version: &str) -> Result<(), String> {
     let url = issue_url("shawnrodis/MasteringReality",
-        "Mastering Reality", version, &copy_text());
+        "Mastering Reality", version, &raw_log_text());
     open_browser(&url)
 }
 
@@ -897,6 +993,45 @@ mod tests {
         // Empty log still opens a usable form.
         let url = issue_url("shawnrodis/Example", "Example", "1.2.3", "");
         assert!(url.contains("log%20was%20empty"));
+    }
+
+    #[test]
+    fn copy_payload_keeps_newest_whole_lines_sanitized() {
+        // ~2000 lines of ~40 chars: far over the budget, so
+        // only the newest whole lines survive, header first.
+        let log: String = (0..2000)
+            .map(|i| format!("2026-12-28 line {i:04} some diagnostics text\n"))
+            .collect();
+        let out = copy_payload(&log, "2026-12-28 16:00:00 UTC");
+        assert!(out.text.chars().count() <= COPY_LOG_MAX_CHARS,
+                "{} chars", out.text.chars().count());
+        assert_eq!(out.total_lines, 2000);
+        assert!(out.lines > 100 && out.lines < 2000);
+        let mut lines = out.text.lines();
+        assert_eq!(lines.next().unwrap(), format!(
+            "Mastering Reality diagnostics (copied 2026-12-28 16:00:00 UTC, \
+             newest {} of 2000 lines)", out.lines));
+        // Whole lines only, oldest kept is intact, newest last.
+        let body: Vec<&str> = lines.collect();
+        assert_eq!(body.len(), out.lines);
+        assert_eq!(body[0], format!(
+            "2026-12-28 line {:04} some diagnostics text",
+            2000 - out.lines));
+        assert_eq!(body[out.lines - 1],
+                   "2026-12-28 line 1999 some diagnostics text");
+        // Short log: everything kept, still sanitized.
+        let out = copy_payload(
+            "open C:\\Users\\someone\\track.wav token ghp_abc123XYZ\nsecond\n",
+            "2026-12-28 16:00:00 UTC");
+        assert_eq!((out.lines, out.total_lines), (2, 2));
+        assert!(!out.text.contains("someone"), "{}", out.text);
+        assert!(!out.text.contains("ghp_abc123XYZ"), "{}", out.text);
+        assert!(out.text.contains("newest 2 of 2 lines"));
+        // Empty log still pastes something explanatory.
+        let out = copy_payload("", "2026-12-28 16:00:00 UTC");
+        assert_eq!((out.lines, out.total_lines), (0, 0));
+        assert!(out.text.contains("newest 0 of 0 lines"));
+        assert!(out.text.contains("log was empty"));
     }
 
     #[test]

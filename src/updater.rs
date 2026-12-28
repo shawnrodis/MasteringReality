@@ -67,11 +67,13 @@
 //! done manually; the silent helper records the fingerprint
 //! itself, but only after the installer succeeds. Two guards
 //! keep automatic install from nagging or looping: a build
-//! that crashed on first launch and was rolled back is never
-//! auto-installed again (that exact asset only; a re-patched
-//! asset or a newer version still installs, and Reinstall /
-//! patch forces it), and a declined/failed install backs
-//! that exact asset off for a day (Update now bypasses).
+//! that crashed on first launch and was rolled back is not
+//! auto-installed again for a day (that exact asset
+//! fingerprint only, expiring within 24 hours; a re-patched
+//! asset or a newer version still installs, Reinstall /
+//! patch forces it, and a successful install clears the
+//! record), and a declined/failed install backs that exact
+//! asset off for a day (Update now bypasses).
 
 use std::path::{Path, PathBuf};
 
@@ -85,6 +87,11 @@ const LAST_SEEN_FILE: &str = "last-seen-version.txt";
 const FIRST_LAUNCH_FILE: &str = "pending-first-launch.txt";
 const ROLLED_BACK_FILE: &str = "rolled-back-fingerprint.txt";
 const BACKOFF_FILE: &str = "update-backoff.txt";
+
+/// Auto-install guards (rolled-back quarantine, declined/
+/// failed backoff) hold one exact asset fingerprint for at
+/// most this long — 24 hours, never permanent.
+pub const GUARD_MAX_SECS: i64 = 24 * 60 * 60;
 
 /// Periodic check cadence while the standalone stays open.
 /// One small GitHub API request per interval from a sleeping
@@ -390,6 +397,10 @@ pub fn record_installed_in(dir: &Path, fingerprint: &str) -> Result<(), String> 
     write_state(dir, INSTALLED_FILE, fingerprint)?;
     let _ = std::fs::remove_file(dir.join(PENDING_FILE));
     let _ = std::fs::remove_file(dir.join(FAILURE_FILE));
+    // A successful install clears both auto-install guards
+    // (the silent helpers do the same on their success path).
+    let _ = std::fs::remove_file(dir.join(BACKOFF_FILE));
+    let _ = std::fs::remove_file(dir.join(ROLLED_BACK_FILE));
     Ok(())
 }
 
@@ -1004,10 +1015,13 @@ fn install_downloaded(info: &ReleaseInfo, installer: &Path)
         let script_path = std::env::temp_dir()
             .join(format!("MasteringReality-update-{}.sh", info.version));
         std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
-        std::process::Command::new("/bin/sh")
+        let child = std::process::Command::new("/bin/sh")
             .arg(&script_path)
             .spawn()
             .map_err(|e| format!("could not start the update helper: {e}"))?;
+        crate::diag::log_line(format!(
+            "update: helper spawned pid={} flags=n/a script={}",
+            child.id(), script_path.display()));
         Ok(())
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -1405,8 +1419,17 @@ fn open_url(url: &str) -> Result<(), String> {
     let spawned = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    spawned.map(|_| ()).map_err(|e| format!(
-        "could not open the browser ({e}); download it manually: {url}"))
+    match spawned {
+        Ok(child) => {
+            crate::diag::log_line(format!(
+                "browser open spawned pid={} flags={}",
+                child.id(),
+                if cfg!(windows) { "CREATE_NO_WINDOW" } else { "n/a" }));
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "could not open the browser ({e}); download it manually: {url}")),
+    }
 }
 
 // Rollback: before an update installs, a rollback copy of
@@ -1926,7 +1949,9 @@ fn launch_files_rollback(marker: &FirstLaunchMarker,
                 std::process::Command::new("/bin/sh")
                     .arg(&script_path)
                     .spawn()
-                    .map(|_| ())
+                    .map(|child| crate::diag::log_line(format!(
+                        "update: rollback helper spawned pid={} flags=n/a script={}",
+                        child.id(), script_path.display())))
                     .map_err(|e| e.to_string())
             });
         return match launched {
@@ -2043,17 +2068,20 @@ pub fn first_launch_guard(current: &str) -> bool {
                 "update: v{current} crashed on first launch; rolling back to v{}",
                 marker.rollback_version));
             clear_marker_file(&dir);
-            // Never auto-install the exact build that just
-            // crashed again (that would loop install -> crash
-            // -> rollback forever). A re-patched asset has a
-            // different fingerprint and installs normally;
-            // Reinstall / patch forces this one.
-            let suppress = if marker.target_fingerprint.is_empty() {
-                format!("version:{}", marker.target_version)
-            } else {
-                marker.target_fingerprint.clone()
-            };
-            let _ = write_state(&dir, ROLLED_BACK_FILE, &suppress);
+            // Hold the exact build that just crashed from
+            // auto-installing again for a day (an immediate
+            // retry would loop install -> crash -> rollback).
+            // Per-fingerprint with a 24-hour expiry, never
+            // permanent: a re-patched asset has a different
+            // fingerprint and installs normally, Reinstall /
+            // patch forces this one, and a successful install
+            // clears the record. No fingerprint, no record —
+            // a version-only hold would also block re-patches.
+            if !marker.target_fingerprint.is_empty() {
+                let _ = write_state(&dir, ROLLED_BACK_FILE, &format!(
+                    "{}\n{}", marker.target_fingerprint,
+                    unix_now() + GUARD_MAX_SECS));
+            }
             let note = if marker.rollback_version == current {
                 format!(
                     "The patched build of version {current} crashed on its first launch, so the previous build was restored. The diagnostics log has the details.")
@@ -2104,31 +2132,65 @@ pub fn first_launch_guard(current: &str) -> bool {
 }
 
 
+/// Expiry of a guard record (`fingerprint\nuntil-unix-secs`),
+/// capped at GUARD_MAX_SECS after the file was written, so
+/// no record can hold an asset for more than 24 hours —
+/// including legacy rolled-back records written with no
+/// expiry at all (their file mtime is the write time) and
+/// records whose expiry is implausibly far out (clock moved).
+/// None when there is no usable expiry: already expired.
+fn guard_until(path: &Path, recorded: Option<i64>) -> Option<i64> {
+    let written = std::fs::metadata(path).ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64);
+    match (recorded, written) {
+        (Some(until), Some(w)) => Some(until.min(w + GUARD_MAX_SECS)),
+        (Some(until), None) => Some(until),
+        (None, Some(w)) => Some(w + GUARD_MAX_SECS),
+        (None, None) => None,
+    }
+}
+
 /// Why automatic install of this exact asset is held, if
 /// it is: it crashed on first launch and was rolled back
-/// (held until the asset changes), or the last install
-/// attempt was declined/failed within a day. Manual
-/// Update now / Reinstall / patch bypass this; a different
-/// asset is never held by an older asset's record.
+/// within the last day, or the last install attempt was
+/// declined/failed within a day. Both guards are
+/// per-fingerprint and expire within 24 hours; manual
+/// Update now / Reinstall / patch bypass them, and a
+/// different asset (re-patch or newer version) is never
+/// held by an older asset's record.
 pub fn auto_install_blocked_in(dir: &Path, info: &ReleaseInfo,
                                now: i64) -> Option<String> {
-    if let Some(suppressed) =
-        read_trimmed(&dir.join(ROLLED_BACK_FILE))
-    {
-        if suppressed == info.fingerprint()
-            || suppressed == format!("version:{}", info.version)
-        {
-            return Some(format!(
-                "v{} crashed on its first launch and was rolled back, so that exact build will not auto-install again. A patched build will, and Reinstall / patch forces this one.",
-                info.version));
-        }
-    }
-    if let Some(text) = read_trimmed(&dir.join(BACKOFF_FILE)) {
+    let rolled = dir.join(ROLLED_BACK_FILE);
+    if let Some(text) = read_trimmed(&rolled) {
         let mut lines = text.lines();
         let fp = lines.next().unwrap_or("").trim();
-        let until: i64 = lines.next()
-            .and_then(|l| l.trim().parse().ok()).unwrap_or(0);
-        if fp == info.fingerprint() && now < until {
+        // Legacy version-only records name no fingerprint, so
+        // they cannot tell the crashed build from a re-patch;
+        // they hold nothing.
+        if fp == info.fingerprint() {
+            let recorded: Option<i64> = lines.next()
+                .and_then(|l| l.trim().parse().ok());
+            if guard_until(&rolled, recorded)
+                .map(|until| now < until).unwrap_or(false)
+            {
+                return Some(format!(
+                    "v{} crashed on its first launch and was rolled back, so that exact build will not auto-install again for a day. A patched build will, and Reinstall / patch forces this one.",
+                    info.version));
+            }
+        }
+    }
+    let backoff = dir.join(BACKOFF_FILE);
+    if let Some(text) = read_trimmed(&backoff) {
+        let mut lines = text.lines();
+        let fp = lines.next().unwrap_or("").trim();
+        let recorded: Option<i64> = lines.next()
+            .and_then(|l| l.trim().parse().ok());
+        if fp == info.fingerprint()
+            && guard_until(&backoff, recorded)
+                .map(|until| now < until).unwrap_or(false)
+        {
             return Some(format!(
                 "the last install attempt for v{} was declined or failed, so automatic install is paused for a day. Update now installs it right away.",
                 info.version));
@@ -2885,15 +2947,42 @@ mod updater_tests {
         // GUI app: a console child without CREATE_NO_WINDOW
         // gets a visible console (stray empty cmd.exe). Every
         // Windows Command::new in updater/diag must be paired
-        // with hide_console nearby.
+        // with hide_console nearby; no other module spawns
+        // processes at all, and there are no batch helpers
+        // (a batch file always gets a console).
+        for src in [include_str!("editor.rs"), include_str!("lib.rs"),
+                    include_str!("main.rs"), include_str!("presets.rs"),
+                    include_str!("dsp.rs"), include_str!("loudness.rs"),
+                    include_str!("analysis.rs"), include_str!("layout.rs")] {
+            assert!(!src.contains(concat!("Command::", "new")),
+                    "process spawn outside updater/diag");
+        }
+        for src in [include_str!("updater.rs"),
+                    include_str!("diag.rs"),
+                    include_str!("../installer/installer.nsi")] {
+            assert!(!src.contains(concat!(".b", "at"))
+                    && !src.contains(concat!(".c", "md\"")),
+                    "batch helper found");
+        }
         for src in [include_str!("updater.rs"),
                     include_str!("diag.rs")] {
             let lines: Vec<&str> = src.lines().collect();
             for (i, line) in lines.iter().enumerate() {
+                if !line.contains(concat!("Command::", "new(")) {
+                    continue;
+                }
                 let windows_child = ["\"cmd\"", "\"reg\"",
                     "\"powershell\"", "\"rundll32\""]
                     .iter().any(|n| line.contains(
-                        &format!("Command::new({n})")));
+                        &format!(concat!("Command::", "new({})"), n)));
+                // The only other children are non-Windows
+                // (open/xdg-open/sw_vers//bin/sh, cfg-gated).
+                let non_windows_child = ["\"open\"", "\"xdg-open\"",
+                    "\"sw_vers\"", "\"/bin/sh\""]
+                    .iter().any(|n| line.contains(
+                        &format!(concat!("Command::", "new({})"), n)));
+                assert!(windows_child || non_windows_child,
+                        "unclassified spawn at line {}: {line}", i + 1);
                 if windows_child {
                     let window = lines[i..(i + 14).min(lines.len())]
                         .join("\n");
@@ -3234,21 +3323,43 @@ mod updater_tests {
         let newer = info("0.2.5", 300, "t4", "sha256:ddd");
         assert_eq!(auto_install_blocked_in(&dir, &bad, 1000),
                    None);
-        // Rolled-back exact asset: held; a re-patch or a
-        // newer version is not.
+        // Rolled-back exact asset: held until its expiry
+        // (<=24 h), then free; a re-patch or a newer version
+        // is never held by it.
         write_state(&dir, ROLLED_BACK_FILE,
-                    &bad.fingerprint()).unwrap();
-        assert!(auto_install_blocked_in(&dir, &bad, 1000)
+                    &format!("{}\n{}", bad.fingerprint(), 2000))
+            .unwrap();
+        assert!(auto_install_blocked_in(&dir, &bad, 1999)
             .unwrap().contains("rolled back"));
+        assert_eq!(auto_install_blocked_in(&dir, &bad, 2000),
+                   None);
         assert_eq!(auto_install_blocked_in(&dir, &patched, 1000),
                    None);
         assert_eq!(auto_install_blocked_in(&dir, &newer, 1000),
                    None);
-        // Version-only record (marker from an older build).
+        // Legacy record with no expiry: capped at 24 h after
+        // it was written, never permanent.
+        write_state(&dir, ROLLED_BACK_FILE,
+                    &bad.fingerprint()).unwrap();
+        let written = unix_now();
+        assert!(auto_install_blocked_in(&dir, &bad, written)
+            .is_some());
+        assert_eq!(auto_install_blocked_in(
+            &dir, &bad, written + GUARD_MAX_SECS + 60), None);
+        // An expiry implausibly far out is capped the same way.
+        write_state(&dir, ROLLED_BACK_FILE, &format!(
+            "{}\n{}", bad.fingerprint(),
+            written + 10 * GUARD_MAX_SECS)).unwrap();
+        assert_eq!(auto_install_blocked_in(
+            &dir, &bad, written + GUARD_MAX_SECS + 60), None);
+        // Legacy version-only record names no fingerprint, so
+        // it cannot hold a re-patch (or anything).
         write_state(&dir, ROLLED_BACK_FILE, "version:0.2.4")
             .unwrap();
-        assert!(auto_install_blocked_in(&dir, &patched, 1000)
-            .is_some());
+        assert_eq!(auto_install_blocked_in(&dir, &bad, 1000),
+                   None);
+        assert_eq!(auto_install_blocked_in(&dir, &patched, 1000),
+                   None);
         assert_eq!(auto_install_blocked_in(&dir, &newer, 1000),
                    None);
         let _ = std::fs::remove_file(dir.join(ROLLED_BACK_FILE));
@@ -3261,6 +3372,15 @@ mod updater_tests {
         assert_eq!(auto_install_blocked_in(&dir, &bad, 2000),
                    None);
         assert_eq!(auto_install_blocked_in(&dir, &patched, 1999),
+                   None);
+        // A successful install clears both guards.
+        write_state(&dir, ROLLED_BACK_FILE,
+                    &format!("{}\n{}", bad.fingerprint(), 2000))
+            .unwrap();
+        record_installed_in(&dir, &patched.fingerprint()).unwrap();
+        assert!(!dir.join(ROLLED_BACK_FILE).exists());
+        assert!(!dir.join(BACKOFF_FILE).exists());
+        assert_eq!(auto_install_blocked_in(&dir, &bad, 1000),
                    None);
         let _ = std::fs::remove_dir_all(&dir);
     }
