@@ -181,8 +181,11 @@ state — up to date, held, failed, or closing to install — so
 a double-click cannot retrigger them; a staged/deferred
 update keeps Check/Reinstall locked while Update now stays
 available to force it, and the unlock reason is shown in the
-status line and logged. Same v0.2.5, Windows installer and
-Mac DMG replaced in place.
+status line and logged. Screen enters (main/Advisor/Manual),
+button hits, and action outcomes are logged throttled and
+sanitized (labels only, truncated), and both overlays open
+at once warns as a navigation mismatch. Same v0.2.5,
+Windows installer and Mac DMG replaced in place.
 
 Patched 2026-12-24: the Mac download is a proper DMG now
 instead of a zip — same app and VST3 inside, with an

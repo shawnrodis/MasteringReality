@@ -1326,12 +1326,50 @@ const MANUAL: &[(&str, &str)] = &[
     ("Knobs", "Drag vertically. Shift = fine adjustment. Scroll wheel steps (Target steps between platform values). Double-click resets."),
 ];
 
+/// Button-hit logging: label only, control characters
+/// stripped and truncated; diag sanitizes paths/hosts and
+/// throttles identical repeats. Pure label prep for tests.
+fn button_log_label(text: &str) -> String {
+    let cleaned: String = text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() > 40 {
+        format!("{}...", trimmed.chars().take(40).collect::<String>())
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn log_button_hit(text: &str, response: &egui::Response)
+    -> egui::Response {
+    if response.clicked() {
+        diag::log_line(format!(
+            "button hit: {}", button_log_label(text)));
+    }
+    response.clone()
+}
+
+/// Which screen the overlays put the user on, plus whether
+/// both are open at once (a mismatch: one overlay at a time
+/// is the rule, so both-open means a routing bug). Pure.
+fn overlay_screen(advisor_open: bool, manual_open: bool)
+    -> (&'static str, bool) {
+    match (advisor_open, manual_open) {
+        (true, true) => ("advisor+manual", true),
+        (true, false) => ("advisor", false),
+        (false, true) => ("manual", false),
+        (false, false) => ("main", false),
+    }
+}
+
 fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(
+    let response = ui.add(egui::Button::new(
         egui::RichText::new(text).color(STAR).size(11.5))
         .fill(if rs() { egui::Color32::from_rgb(34, 42, 56) } else { egui::Color32::from_rgb(42, 46, 51) })
         .stroke(egui::Stroke::new(1.0, accent().gamma_multiply(0.6)))
-        .rounding(8.0))
+        .rounding(8.0));
+    log_button_hit(text, &response)
 }
 
 /// Action button with an OBVIOUS engaged state: blue fill + dark
@@ -1340,12 +1378,13 @@ fn action_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// are engaged").
 fn engaged_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
     if active {
-        ui.add(egui::Button::new(
+        let response = ui.add(egui::Button::new(
             egui::RichText::new(text.to_string())
                 .color(egui::Color32::from_rgb(8, 16, 28)).strong().size(11.5))
             .fill(accent())
             .stroke(egui::Stroke::new(1.5, accent_light()))
-            .rounding(8.0))
+            .rounding(8.0));
+        log_button_hit(text, &response)
     } else {
         action_button(ui, text)
     }
@@ -1371,7 +1410,8 @@ fn updater_button(ui: &mut egui::Ui, text: &str, active: bool,
             .stroke(egui::Stroke::new(1.0, accent().gamma_multiply(0.6)))
             .rounding(8.0)
     };
-    ui.add_enabled(!locked, button)
+    let response = ui.add_enabled(!locked, button);
+    log_button_hit(text, &response)
 }
 
 /// Which updater buttons lock, pure for tests: actively
@@ -2407,6 +2447,27 @@ pub fn create(
                     }
                 }
                 ctx.data_mut(|d| d.insert_temp(state_id, state));
+                // Screen enter + overlay mismatch: Advisor and
+                // Manual are one-at-a-time overlays over main.
+                let advisor_open = ctx.data(|d| d.get_temp::<bool>(
+                    egui::Id::new("mr_advisor_open"))).unwrap_or(false);
+                let manual_open = ctx.data(|d| d.get_temp::<bool>(
+                    egui::Id::new("mr_manual_open"))).unwrap_or(false);
+                let (screen, mismatch) =
+                    overlay_screen(advisor_open, manual_open);
+                let screen_id = egui::Id::new("mr_diag_screen");
+                let prev_screen = ctx.data(|d|
+                    d.get_temp::<&'static str>(screen_id));
+                if prev_screen != Some(screen) {
+                    diag::log_line(format!(
+                        "nav enter: {} -> {screen}",
+                        prev_screen.unwrap_or("start")));
+                    if mismatch {
+                        diag::log_line(
+                            "WARNING: nav mismatch: advisor and manual overlays both open".into());
+                    }
+                    ctx.data_mut(|d| d.insert_temp(screen_id, screen));
+                }
             }
             // Restore the pre-update parameter snapshot once,
             // standalone only: an automatic install restart
@@ -3184,6 +3245,9 @@ pub fn create(
                         let mut advisor_open = ctx.data(|d| d.get_temp::<bool>(advisor_id)).unwrap_or(false);
                         if engaged_button(ui, if advisor_open { "Advisor" } else { "Advisor" }, advisor_open).clicked() {
                             advisor_open = !advisor_open;
+                            diag::log_line(format!(
+                                "action result: Advisor overlay {}",
+                                if advisor_open { "opened" } else { "closed" }));
                             ctx.data_mut(|d| {
                                 d.insert_temp(advisor_id, advisor_open);
                                 if advisor_open {
@@ -3199,6 +3263,9 @@ pub fn create(
                         let mut manual_open = ctx.data(|d| d.get_temp::<bool>(manual_id)).unwrap_or(false);
                         if engaged_button(ui, "Manual", manual_open).clicked() {
                             manual_open = !manual_open;
+                            diag::log_line(format!(
+                                "action result: Manual overlay {}",
+                                if manual_open { "opened" } else { "closed" }));
                             ctx.data_mut(|d| {
                                 d.insert_temp(manual_id, manual_open);
                                 if manual_open {
@@ -3214,6 +3281,9 @@ pub fn create(
                             if ui.add_enabled(!stack.is_empty(),
                                 egui::Button::new(format!("Undo ({})", stack.len())))
                                 .clicked() {
+                                diag::log_line(format!(
+                                    "button hit: Undo ({} step(s) available)",
+                                    stack.len()));
                                 let mut stack = stack;
                                 if let Some((snap, eq, gain, nodes)) = stack.pop() {
                                     comp_restore(setter, &params, &snap);
@@ -3232,6 +3302,8 @@ pub fn create(
                                     if let Ok(mut sh) = shared.lock() {
                                         sh.auto_eq = eq;
                                         sh.status = "Undone.".into();
+                                        diag::log_line(
+                                            "action result: Undo ok".into());
                                     }
                                 }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
@@ -3398,6 +3470,8 @@ pub fn create(
                                 || ctx.data(|d| d.get_temp::<bool>(
                                     egui::Id::new("mr_preset_save_open"))).unwrap_or(false)).clicked() {
                             ctx.data_mut(|d| {
+                                diag::log_line(
+                                    "action result: Save preset dialog opened".into());
                                 d.insert_temp(
                                     egui::Id::new("mr_preset_save_open"), true);
                                 d.insert_temp(
@@ -3407,6 +3481,8 @@ pub fn create(
                         let is_user = all_presets[idx].factory == false;
                         if ui.add_enabled(is_user,
                                 egui::Button::new("Delete")).clicked() {
+                            diag::log_line(
+                                "button hit: Delete preset".into());
                             match crate::presets::delete_user_preset(&current) {
                                 Ok(()) => {
                                     diag::log_line(format!(
@@ -3531,6 +3607,8 @@ pub fn create(
                                     });
                                 }
                                 if engaged_button(ui, "Cancel", false).clicked() {
+                                    diag::log_line(
+                                        "action result: Save preset cancelled".into());
                                     ctx.data_mut(|d| d.insert_temp(
                                         egui::Id::new("mr_preset_save_open"), false));
                                 }
@@ -4012,6 +4090,9 @@ pub fn create(
                                 setter.set_parameter(&params.input_trim,
                                     (-6.0 - input_peak_db).clamp(-24.0, 12.0));
                                 setter.end_set_parameter(&params.input_trim);
+                                diag::log_line(format!(
+                                    "action result: Trim to -6 dB ok (input trim {:.1} dB)",
+                                    params.input_trim.value()));
                             }
                         });
                         ui.separator();
@@ -4111,6 +4192,8 @@ pub fn create(
                                 if let Ok(mut s) = shared.lock() {
                                     s.reset_analysis = true;
                                     s.status = "Meters reset.".into();
+                                    diag::log_line(
+                                        "action result: Reset meters ok".into());
                                 }
                                 mark_flash(ctx, "mr_reset_flash");
                             }
@@ -5220,6 +5303,8 @@ pub fn create(
                             })().unwrap_or_else(|e| {
                                 diag::error(format!("album save failed: {e}"));
                                 format!("Album save failed: {e}") });
+                            diag::log_line(format!(
+                                "action result: Album save track: {msg}"));
                             if let Ok(mut sh) = shared.lock() { sh.status = msg; }
                         }
                         if engaged_button(ui, "Album check", false).clicked() {
@@ -5246,6 +5331,8 @@ pub fn create(
                                     }
                                 })
                                 .unwrap_or_else(|| "Album check: no tracks saved yet.".into());
+                            diag::log_line(format!(
+                                "action result: Album check: {msg}"));
                             if let Ok(mut sh) = shared.lock() { sh.status = msg; }
                         }
                     });
@@ -5485,6 +5572,26 @@ mod title_font_tests {
         assert!(src.contains("ui.add_enabled(!locked, button)"));
         assert!(src.contains("try_lock_updater(&shared"));
         assert!(src.contains("ui.spinner()"));
+    }
+
+    #[test]
+    fn nav_screen_and_button_label_logging() {
+        assert_eq!(overlay_screen(false, false), ("main", false));
+        assert_eq!(overlay_screen(true, false), ("advisor", false));
+        assert_eq!(overlay_screen(false, true), ("manual", false));
+        assert_eq!(overlay_screen(true, true),
+            ("advisor+manual", true));
+        assert_eq!(button_log_label("  Check for updates  "),
+            "Check for updates");
+        assert_eq!(button_log_label("a\nb\tc"), "a b c");
+        let long = button_log_label(&"x".repeat(60));
+        assert_eq!(long.chars().count(), 43);
+        assert!(long.ends_with("..."));
+        let src = include_str!("editor.rs").split("#[cfg(test)]")
+            .next().unwrap();
+        assert!(src.contains("nav enter:"));
+        assert!(src.contains("WARNING: nav mismatch"));
+        assert!(src.contains("button hit:"));
     }
 
     #[test]
