@@ -74,6 +74,23 @@ Section "Mastering Reality (standalone + VST3)"
   Delete "$INSTDIR\MasteringReality-icon-v5.ico"
   File /oname=MasteringReality-icon-v6.ico "..\assets\icon.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  ; Version where other tools can find it without running the
+  ; app: the standard uninstall entry (DisplayVersion) plus a
+  ; plain version.txt in the install folder. The silent
+  ; auto-update runs this same section, so both stay current
+  ; on every patch.
+  FileOpen $1 "$INSTDIR\version.txt" w
+  FileWrite $1 "${APP_VERSION}$\r$\n"
+  FileClose $1
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality" "Publisher" "${PUBLISHER}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality" "DisplayIcon" "$INSTDIR\MasteringReality-icon-v6.ico"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality" "NoModify" 1
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality" "NoRepair" 1
   WriteRegStr HKLM "Software\MasteringReality" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "Software\MasteringReality" "VST3Dir" "$VST3Dir"
   CreateDirectory "$SMPROGRAMS\Mastering Reality"
@@ -148,6 +165,8 @@ Section "Mastering Reality (standalone + VST3)"
 SectionEnd
 
 Section "Uninstall"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MasteringReality"
+  Delete "$INSTDIR\version.txt"
   Delete "$INSTDIR\MasteringReality.exe"
   Delete "$INSTDIR\MasteringReality.ico"
   Delete "$INSTDIR\MasteringReality-icon-v2.ico"

@@ -2088,6 +2088,20 @@ pub fn create(
                     // owns this round; it auto-applies too.
                     let busy = shared2.lock()
                         .map(|s| s.update_busy).unwrap_or(false);
+                    if busy {
+                        // Manual check/install in flight owns
+                        // this round; log the dedupe instead of
+                        // silently skipping or double-checking.
+                        diag::log_line(format!(
+                            "update check ({when}) deduped: \
+                             manual check/install in flight \
+                             catalog_age_s={} \
+                             last_success_epoch={}",
+                            updater::catalog_age_secs()
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| "unknown".into()),
+                            updater::catalog_last_success_epoch()));
+                    }
                     if !busy {
                         diag::log_line(format!(
                             "update check ({when}): started"));

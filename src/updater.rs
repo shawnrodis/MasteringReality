@@ -87,6 +87,7 @@ const LAST_SEEN_FILE: &str = "last-seen-version.txt";
 const FIRST_LAUNCH_FILE: &str = "pending-first-launch.txt";
 const ROLLED_BACK_FILE: &str = "rolled-back-fingerprint.txt";
 const BACKOFF_FILE: &str = "update-backoff.txt";
+const CATALOG_FILE: &str = "catalog-cache.json";
 
 /// Auto-install guards (rolled-back quarantine, declined/
 /// failed backoff) hold one exact asset fingerprint for at
@@ -192,28 +193,20 @@ pub fn expected_asset_name(version: &str) -> String {
     }
 }
 
-fn asset_name_matches(name: &str, expected: &str) -> bool {
-    if name == expected {
-        return true;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        name.starts_with("MasteringReality-macOS-v")
-            && name.ends_with(".dmg")
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        name.starts_with("MasteringReality-Setup-")
-            && name.ends_with(".exe")
-    }
-}
-
 /// Parse a GitHub "latest release" JSON payload. The asset
 /// must be the expected one for this platform (or the single
 /// asset of that kind) served from this repo's release
 /// downloads; anything else is refused rather than
 /// downloaded and run.
 pub fn parse_release(json: &serde_json::Value) -> Result<ReleaseInfo, String> {
+    if json["draft"].as_bool().unwrap_or(false)
+        || json["prerelease"].as_bool().unwrap_or(false) {
+        // /releases/latest should never return these; if it
+        // ever does, a draft/prerelease is never installed.
+        return Err(format!(
+            "release {} is draft/prerelease, refused",
+            json["tag_name"].as_str().unwrap_or("?")));
+    }
     let tag = json["tag_name"].as_str()
         .ok_or("latest release has no tag")?.trim();
     let version = tag.strip_prefix('v').unwrap_or(tag).to_string();
@@ -223,17 +216,13 @@ pub fn parse_release(json: &serde_json::Value) -> Result<ReleaseInfo, String> {
     let assets = json["assets"].as_array()
         .ok_or("latest release has no assets")?;
     let expected = expected_asset_name(&version);
-    let candidates: Vec<&serde_json::Value> = assets.iter().filter(|a| {
-        a["name"].as_str()
-            .map(|n| asset_name_matches(n, &expected))
-            .unwrap_or(false)
-    }).collect();
-    let asset = match candidates.iter()
-        .find(|a| a["name"].as_str() == Some(expected.as_str())) {
-        Some(a) => *a,
-        None if candidates.len() == 1 => candidates[0],
-        None => return Err("no installer asset in latest release".into()),
-    };
+    // Exact asset only: a fuzzy single-candidate fallback
+    // could fingerprint (and install) another version's
+    // installer left on the release.
+    let asset = assets.iter()
+        .find(|a| a["name"].as_str() == Some(expected.as_str()))
+        .ok_or_else(|| format!(
+            "release v{version} has no {expected} asset"))?;
     let installer_name = asset["name"].as_str().unwrap_or("").to_string();
     if installer_name.contains('/') || installer_name.contains('\\') {
         return Err("installer asset name is not a plain filename".into());
@@ -267,22 +256,162 @@ pub fn fetch_latest() -> Result<ReleaseInfo, String> {
     fetch_release_url(&url)
 }
 
+/// Cached release catalog: ETag for conditional requests
+/// (304s cost no rate limit), when it was fetched, and when
+/// it last answered successfully. A failed/rate-limited
+/// check leaves all three untouched, so "how stale is what
+/// we know" is always answerable from the log.
+struct CatalogCache {
+    url: String,
+    etag: String,
+    fetched_epoch: i64,
+    last_success_epoch: i64,
+    info: ReleaseInfo,
+}
+
+fn catalog_path() -> PathBuf { state_dir().join(CATALOG_FILE) }
+
+fn read_catalog() -> Option<CatalogCache> {
+    let v: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(catalog_path()).ok()?).ok()?;
+    let r = &v["release"];
+    Some(CatalogCache {
+        url: v["url"].as_str()?.to_string(),
+        etag: v["etag"].as_str().unwrap_or_default().to_string(),
+        fetched_epoch: v["fetched_epoch"].as_i64().unwrap_or(0),
+        last_success_epoch:
+            v["last_success_epoch"].as_i64().unwrap_or(0),
+        info: ReleaseInfo {
+            version: r["version"].as_str()?.to_string(),
+            installer_name: r["installer_name"].as_str()?.to_string(),
+            installer_url: r["installer_url"].as_str()?.to_string(),
+            html_url: r["html_url"].as_str()?.to_string(),
+            size: r["size"].as_u64().unwrap_or(0),
+            updated_at: r["updated_at"].as_str()
+                .unwrap_or_default().to_string(),
+            digest: r["digest"].as_str()
+                .unwrap_or_default().to_string(),
+        },
+    })
+}
+
+fn write_catalog(c: &CatalogCache) {
+    let _ = std::fs::create_dir_all(state_dir());
+    let _ = std::fs::write(catalog_path(), serde_json::json!({
+        "url": c.url, "etag": c.etag,
+        "fetched_epoch": c.fetched_epoch,
+        "last_success_epoch": c.last_success_epoch,
+        "release": {
+            "version": c.info.version,
+            "installer_name": c.info.installer_name,
+            "installer_url": c.info.installer_url,
+            "html_url": c.info.html_url,
+            "size": c.info.size,
+            "updated_at": c.info.updated_at,
+            "digest": c.info.digest,
+        },
+    }).to_string());
+}
+
+/// Age of the cached catalog in seconds, if ever fetched.
+pub fn catalog_age_secs() -> Option<i64> {
+    let fetched = read_catalog()?.fetched_epoch;
+    if fetched <= 0 { return None; }
+    Some((unix_now() - fetched).max(0))
+}
+
+/// When the catalog last answered (epoch, 0 = never/unknown).
+pub fn catalog_last_success_epoch() -> i64 {
+    read_catalog().map(|c| c.last_success_epoch).unwrap_or(0)
+}
+
+fn catalog_state_suffix() -> String {
+    format!(
+        "catalog_age_s={} last_success_epoch={}",
+        catalog_age_secs().map(|s| s.to_string())
+            .unwrap_or_else(|| "unknown".into()),
+        catalog_last_success_epoch())
+}
+
 fn fetch_release_url(url: &str) -> Result<ReleaseInfo, String> {
+    // Bound the helper logs before any helper can append to
+    // them again (they are PowerShell-appended, unbounded).
+    crate::diag::rotate_file_if_large(
+        &state_dir().join("update-helper.log"),
+        crate::diag::MAX_LOG_BYTES);
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(std::time::Duration::from_secs(30))
         .build();
-    let resp = agent.get(url)
+    let cache = read_catalog().filter(|c| c.url == url);
+    let mut req = agent.get(url)
         .set("User-Agent", "MasteringReality")
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) =>
-                format!("update check HTTP {code}"),
-            other => format!("update check transport error: {other}"),
-        })?;
-    let json: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
-    parse_release(&json)
+        .set("Accept", "application/vnd.github+json");
+    if let Some(c) = &cache {
+        if !c.etag.is_empty() {
+            req = req.set("If-None-Match", &c.etag);
+        }
+    }
+    let resp = match req.call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            // No Retry-After / X-RateLimit-Reset means the
+            // reset is unknown (a bare 403 may not even be a
+            // rate limit): log it as unknown, not as a wait.
+            let reset = r.header("retry-after")
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .map(|s| format!("{s}s"))
+                .or_else(|| r.header("x-ratelimit-reset")
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .map(|epoch| format!(
+                        "{}s", (epoch - unix_now()).max(0))))
+                .unwrap_or_else(|| "unknown".into());
+            return Err(format!(
+                "update check HTTP {code} catalog_state=unknown \
+                 rate_limit_reset={reset} {}",
+                catalog_state_suffix()));
+        }
+        Err(other) => return Err(format!(
+            "update check transport error: {other} \
+             catalog_state=unknown {}", catalog_state_suffix())),
+    };
+    if resp.status() == 304 {
+        return match cache {
+            Some(mut c) => {
+                // The catalog confirmed itself current just
+                // now: refresh its age, keep the ETag.
+                c.fetched_epoch = unix_now();
+                c.last_success_epoch = c.fetched_epoch;
+                write_catalog(&c);
+                crate::diag::log_line(format!(
+                    "update catalog not_modified=true \
+                     catalog_age_s=0 last_success_epoch={} \
+                     fingerprint={}",
+                    c.last_success_epoch,
+                    crate::diag::short_fingerprint(
+                        &c.info.fingerprint())));
+                Ok(c.info)
+            }
+            None => Err(
+                "update check HTTP 304 without cache \
+                 catalog_state=unknown".into()),
+        };
+    }
+    let etag = resp.header("etag").unwrap_or_default().to_string();
+    let json: serde_json::Value =
+        resp.into_json().map_err(|e| e.to_string())?;
+    let info = parse_release(&json)?;
+    let now = unix_now();
+    write_catalog(&CatalogCache {
+        url: url.to_string(), etag,
+        fetched_epoch: now, last_success_epoch: now,
+        info: info.clone(),
+    });
+    crate::diag::log_line(format!(
+        "update catalog fetched catalog_age_s=0 \
+         last_success_epoch={now} fingerprint={}",
+        crate::diag::short_fingerprint(&info.fingerprint())));
+    Ok(info)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2412,6 +2541,11 @@ pub fn complete_pending_vst3_swap() -> Option<String> {
         return None;
     }
     let (pending, target) = pending_vst3_swap()?;
+    if let Some(dir) = pending.parent() {
+        crate::diag::rotate_file_if_large(
+            &dir.join("pending-vst3.log"),
+            crate::diag::MAX_LOG_BYTES);
+    }
     // The installer's elevated waiter polls for up to 7
     // days; for the first minutes after staging it is
     // presumably alive, and spawning our own elevated swap
@@ -2829,6 +2963,19 @@ mod updater_tests {
                             format!("https://example.com/{asset}")}]
         });
         assert!(parse_release(&foreign).is_err());
+        // Draft/prerelease answers are refused outright.
+        let pre = serde_json::json!({
+            "tag_name": "v9.9.9", "prerelease": true, "assets": []});
+        assert!(parse_release(&pre).is_err());
+        // Another version's installer on the release is not a
+        // fallback candidate: exact asset name only.
+        let wrong = serde_json::json!({
+            "tag_name": "v9.9.9",
+            "assets": [{"name": expected_asset_name("9.9.8"),
+                        "size": 1, "updated_at": "x", "digest": "",
+                        "browser_download_url":
+                            "https://github.com/shawnrodis/MasteringReality/releases/download/v9.9.9/x"}]});
+        assert!(parse_release(&wrong).is_err());
         let none = serde_json::json!({"tag_name": "v0.2.3", "assets": []});
         assert!(parse_release(&none).is_err());
         let bad_tag = serde_json::json!({

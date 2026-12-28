@@ -157,6 +157,25 @@ Windows: open the standalone and it updates itself and
 the VST3, downloading and mounting the DMG itself. The DMG
 also has a README-Mac.txt with these steps.
 
+Patched 2026-12-28: the Windows installer now registers a
+proper uninstall entry with DisplayVersion and writes a
+plain version.txt into the install folder (the Mac app
+bundle carries one too), so other tools can tell which
+version is installed without running the app — the silent
+auto-update refreshes both on every patch. The standalone
+update check is conditional now (ETag/304, so an unchanged
+release costs no GitHub rate limit) and logs the release
+catalog's age and when it last answered successfully; a
+failed or rate-limited check no longer erases that, an
+unknown rate-limit reset is logged as unknown, only the
+exact installer asset for the release version is accepted,
+and a draft/prerelease answer is refused. The update
+helper logs rotate at 1 MiB like the main diagnostics log,
+identical repeated log lines throttle to a count, the
+startup line names pid and elevation, and a long standalone
+session logs an hourly heartbeat. Same v0.2.5, Windows
+installer and Mac DMG replaced in place.
+
 Patched 2026-12-24: the Mac download is a proper DMG now
 instead of a zip — same app and VST3 inside, with an
 Applications shortcut to drag onto and the VST3 path

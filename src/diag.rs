@@ -135,16 +135,37 @@ pub fn init(version: &str) {
         install_panic_hook(version);
         mark_session_start();
         log_line(format!(
-            "startup: Mastering Reality v{version} build {BUILD} ({}/{}) os_version={} gpu=not-exposed-by-egui-baseview {} host {} logging {}",
+            "startup: Mastering Reality v{version} build {BUILD} ({}/{}) os_version={} gpu=not-exposed-by-egui-baseview {} host {} pid={} elevated={} logging {}",
             std::env::consts::OS,
             std::env::consts::ARCH,
             os_version(),
             format_label(),
             host_exe_name(),
+            std::process::id(),
+            is_elevated().map(|b| b.to_string())
+                .unwrap_or_else(|| "unknown".into()),
             if enabled() { "on" } else { "off" },
         ));
         flush_force();
     });
+}
+
+/// Is this process running elevated? None when the probe is
+/// unavailable — the startup line says "unknown", never a guess.
+pub fn is_elevated() -> Option<bool> {
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "shell32")]
+        extern "system" { fn IsUserAnAdmin() -> i32; }
+        return Some(IsUserAnAdmin() != 0);
+    }
+    #[cfg(unix)]
+    unsafe {
+        extern "C" { fn getuid() -> u32; }
+        return Some(getuid() == 0);
+    }
+    #[allow(unreachable_code)]
+    None
 }
 
 /// Toggle from the Manual panel. Persists next to the presets.
@@ -167,18 +188,61 @@ pub fn set_enabled(on: bool) {
     }
 }
 
-/// One line from a UI/worker thread. Never call from audio.
-pub fn log_line(msg: String) {
-    if !enabled() {
-        return;
+/// Repeat throttle: the identical message inside 60s is
+/// counted, not re-queued; the count flushes ahead of the
+/// next different line. Pure decision, unit-tested.
+#[derive(Default)]
+struct RepeatThrottle {
+    last: String,
+    suppressed: u64,
+}
+impl RepeatThrottle {
+    fn decide(&mut self, msg: &str, within_window: bool)
+        -> (bool, u64) {
+        if within_window && msg == self.last {
+            self.suppressed += 1;
+            return (false, 0);
+        }
+        let flush = self.suppressed;
+        self.suppressed = 0;
+        self.last = msg.to_string();
+        (true, flush)
     }
-    let line = format!("{} {}", timestamp_now(), sanitize(&msg));
+}
+
+fn queue_line(msg: &str) {
+    let line = format!("{} {}", timestamp_now(), sanitize(msg));
     if let Ok(mut pending) = PENDING.lock() {
         if pending.len() >= MAX_PENDING {
             pending.remove(0);
         }
         pending.push(line);
     }
+}
+
+/// One line from a UI/worker thread. Never call from audio.
+pub fn log_line(msg: String) {
+    if !enabled() {
+        return;
+    }
+    static THROTTLE: Mutex<Option<(RepeatThrottle, std::time::Instant)>> =
+        Mutex::new(None);
+    let (write, flush) = {
+        let mut g = THROTTLE.lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (state, at) = g.get_or_insert_with(
+            || (RepeatThrottle::default(), std::time::Instant::now()));
+        let within = at.elapsed() < std::time::Duration::from_secs(60);
+        let out = state.decide(&msg, within);
+        if out.0 { *at = std::time::Instant::now(); }
+        out
+    };
+    if flush > 0 {
+        queue_line(&format!(
+            "diagnostics repeat throttle: {flush} identical \
+             line(s) suppressed in the last minute"));
+    }
+    if write { queue_line(&msg); }
 }
 
 pub fn error(msg: String) {
@@ -336,6 +400,7 @@ fn drain_audio_ring(out: &mut Vec<String>) {
 /// Called every editor frame; writes at most every 250 ms and
 /// only when something is queued.
 pub fn flush() {
+    heartbeat_if_due();
     let due = LAST_FLUSH
         .lock()
         .map(|last| {
@@ -353,6 +418,46 @@ pub fn flush() {
 /// UI/worker threads only; failures are silent (logging must
 /// never break the plugin, and there is nowhere to log them).
 pub fn flush_force() { flush_inner(true); }
+
+/// Hourly heartbeat, standalone only (the VST3 inside a DAW
+/// must not write on a timer): a long quiet session still
+/// proves the editor loop is alive and names its uptime, so
+/// a silent stretch is distinguishable from a wedged process.
+fn heartbeat_if_due() {
+    if format_label() != "standalone" { return; }
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let due = {
+        let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match *g {
+            None => { *g = Some(std::time::Instant::now()); false }
+            Some(at) if at.elapsed()
+                >= std::time::Duration::from_secs(3600) => {
+                *g = Some(std::time::Instant::now());
+                true
+            }
+            Some(_) => false,
+        }
+    };
+    if due {
+        log_line(format!(
+            "heartbeat uptime_s={} format=standalone pid={}",
+            session_elapsed_secs(), std::process::id()));
+    }
+}
+
+/// Rotate `path` to `path.1` (deleting any old backup first)
+/// when it has reached `max_bytes`. For the helper logs
+/// (update-helper.log, pending-vst3.log) that PowerShell
+/// appends to unbounded; the standalone calls this before a
+/// helper starts so they stay bounded like the main log.
+pub fn rotate_file_if_large(path: &std::path::Path, max_bytes: u64) {
+    if std::fs::metadata(path)
+        .map(|m| m.len() >= max_bytes).unwrap_or(false) {
+        let backup = path.with_extension("log.1");
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(path, &backup);
+    }
+}
 
 /// Crash-path flush: try_lock only, so a panic that happened
 /// while a logging lock was held cannot deadlock the hook.
@@ -975,6 +1080,27 @@ mod tests {
                    "third line here!!\n");
         assert_eq!(std::fs::read_to_string(dir.join("mastering-reality.log.1"))
                    .unwrap(), "second line here\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeat_throttle_and_helper_log_rotation() {
+        let mut t = RepeatThrottle::default();
+        assert_eq!(t.decide("a", true), (true, 0));
+        assert_eq!(t.decide("a", true), (false, 0));
+        assert_eq!(t.decide("b", true), (true, 1));
+        assert_eq!(t.decide("b", false), (true, 0));
+        let dir = std::env::temp_dir()
+            .join(format!("mr-helper-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("update-helper.log");
+        std::fs::write(dir.join("update-helper.log.1"), b"old").unwrap();
+        std::fs::write(&path, vec![b'x'; 64]).unwrap();
+        rotate_file_if_large(&path, 64);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(dir.join("update-helper.log.1"))
+            .unwrap().len(), 64);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -68,6 +68,9 @@ jobs:
           iconutil -c icns "$ICONSET" \
             -o "$APP/Contents/Resources/AppIcon.icns"
           cp installer/macos/README-Mac.txt "$STAGE/README-Mac.txt"
+          # Plain version marker inside the app bundle, same
+          # idea as version.txt in the Windows install folder.
+          printf '%s\n' "$VERSION" > "$APP/Contents/Resources/version.txt"
           # Drag-to-Applications affordance in the DMG window.
           # The VST3 has no standard drag target, so its
           # install path is spelled out in README-Mac.txt.
@@ -92,6 +95,7 @@ jobs:
           test -x "$MNT/Mastering Reality.app/Contents/MacOS/MasteringReality"
           test -d "$MNT/MasteringReality.vst3/Contents/MacOS"
           test -f "$MNT/README-Mac.txt"
+          test -f "$MNT/Mastering Reality.app/Contents/Resources/version.txt"
           codesign --verify --deep --strict "$MNT/Mastering Reality.app"
           codesign --verify --deep --strict "$MNT/MasteringReality.vst3"
           plutil -lint "$MNT/Mastering Reality.app/Contents/Info.plist" \
