@@ -694,7 +694,7 @@ try {
   while ((Get-Process -Id $appPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 250 }
   if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw 'Mastering Reality did not close, so the update was not installed.' }
   $closed = $true
-  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Verb RunAs -Wait -PassThru
+  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Verb RunAs -Wait -PassThru -WindowStyle Hidden
   $code = $null
   try { $code = $proc.ExitCode } catch { $code = $null }
   if (($null -ne $code) -and ($code -ne 0)) { throw "The installer exited with code $code." }
@@ -754,10 +754,11 @@ pub fn parse_reg_value(text: &str, value_name: &str) -> Option<String> {
 fn registry_install_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("reg")
-            .args(["query", r"HKLM\Software\MasteringReality",
-                   "/v", "InstallDir"])
-            .output().ok()?;
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args(["query", r"HKLM\Software\MasteringReality",
+                  "/v", "InstallDir"]);
+        crate::diag::hide_console(&mut cmd);
+        let out = cmd.output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         return parse_reg_value(&text, "InstallDir").map(PathBuf::from);
     }
@@ -1026,12 +1027,16 @@ fn install_downloaded(info: &ReleaseInfo, installer: &Path)
         let script_path = std::env::temp_dir()
             .join(format!("MasteringReality-update-{}.ps1", info.version));
         std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
-        std::process::Command::new("powershell")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass",
-                   "-WindowStyle", "Hidden", "-File"])
-            .arg(&script_path)
-            .spawn()
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass",
+                  "-WindowStyle", "Hidden", "-File"])
+            .arg(&script_path);
+        crate::diag::hide_console(&mut cmd);
+        let child = cmd.spawn()
             .map_err(|e| format!("could not start the update helper: {e}"))?;
+        crate::diag::log_line(format!(
+            "update: helper spawned pid={} flags=CREATE_NO_WINDOW+WindowStyleHidden script={}",
+            child.id(), script_path.display()));
         Ok(())
     }
 }
@@ -1390,8 +1395,12 @@ pub fn open_changelog(version: &str) -> Result<(), String> {
 
 fn open_url(url: &str) -> Result<(), String> {
     #[cfg(windows)]
-    let spawned = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url]).spawn();
+    let spawned = {
+        let mut cmd = std::process::Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", url]);
+        crate::diag::hide_console(&mut cmd);
+        cmd.spawn()
+    };
     #[cfg(target_os = "macos")]
     let spawned = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -1973,13 +1982,16 @@ fn launch_files_rollback(marker: &FirstLaunchMarker,
             .and_then(|()| std::fs::write(&outer_script, outer))
             .map_err(|e| e.to_string())
             .and_then(|()| {
-                std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-ExecutionPolicy",
-                           "Bypass", "-WindowStyle", "Hidden",
-                           "-File"])
-                    .arg(&outer_script)
-                    .spawn()
-                    .map(|_| ())
+                let mut cmd = std::process::Command::new("powershell");
+                cmd.args(["-NoProfile", "-ExecutionPolicy",
+                          "Bypass", "-WindowStyle", "Hidden",
+                          "-File"])
+                    .arg(&outer_script);
+                crate::diag::hide_console(&mut cmd);
+                cmd.spawn()
+                    .map(|child| crate::diag::log_line(format!(
+                        "update: rollback helper spawned pid={} flags=CREATE_NO_WINDOW+WindowStyleHidden script={}",
+                        child.id(), outer_script.display())))
                     .map_err(|e| e.to_string())
             });
         return match launched {
@@ -2188,10 +2200,11 @@ pub fn file_locked(path: &Path) -> bool {
 fn registry_value(name: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("reg")
-            .args(["query", r"HKLM\Software\MasteringReality",
-                   "/v", name])
-            .output().ok()?;
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args(["query", r"HKLM\Software\MasteringReality",
+                  "/v", name]);
+        crate::diag::hide_console(&mut cmd);
+        let out = cmd.output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         return parse_reg_value(&text, name);
     }
@@ -2322,16 +2335,20 @@ pub fn complete_pending_vst3_swap() -> Option<String> {
                 .and_then(|()| {
                     #[cfg(windows)]
                     {
-                        std::process::Command::new("powershell")
-                            .args(["-NoProfile", "-ExecutionPolicy",
-                                   "Bypass", "-WindowStyle", "Hidden",
-                                   "-Command",
-                                   &format!(
-                                       "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
-                                       script_path.to_string_lossy()
-                                           .replace('\'', "''"))])
-                            .spawn()
-                            .map(|_| ())
+                        let mut cmd =
+                            std::process::Command::new("powershell");
+                        cmd.args(["-NoProfile", "-ExecutionPolicy",
+                                  "Bypass", "-WindowStyle", "Hidden",
+                                  "-Command",
+                                  &format!(
+                                      "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
+                                      script_path.to_string_lossy()
+                                          .replace('\'', "''"))]);
+                        crate::diag::hide_console(&mut cmd);
+                        cmd.spawn()
+                            .map(|child| crate::diag::log_line(format!(
+                                "pending VST3 swap: helper spawned pid={} flags=CREATE_NO_WINDOW+WindowStyleHidden script={}",
+                                child.id(), script_path.display())))
                             .map_err(|e| e.to_string())
                     }
                     #[cfg(not(windows))]
@@ -2387,12 +2404,12 @@ pub fn downloads_dir() -> PathBuf {
 fn downloads_dir_uncached() -> PathBuf {
     #[cfg(windows)]
     {
-        if let Ok(out) = std::process::Command::new("reg")
-            .args(["query",
-                   r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
-                   "/v", "{374DE290-123F-4565-9164-39C4925E467B}"])
-            .output()
-        {
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args(["query",
+                  r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+                  "/v", "{374DE290-123F-4565-9164-39C4925E467B}"]);
+        crate::diag::hide_console(&mut cmd);
+        if let Ok(out) = cmd.output() {
             let text = String::from_utf8_lossy(&out.stdout);
             for line in text.lines() {
                 if line.contains("REG_") {
@@ -2856,9 +2873,35 @@ mod updater_tests {
         assert!(script.contains("rolled-back-fingerprint.txt"));
         assert!(script.contains("ToUnixTimeSeconds() + 86400"));
         assert!(script.contains("Start-Process -FilePath $relaunch"));
+        // Silent installer must not leave a console window.
+        assert!(script.contains("-WindowStyle Hidden"));
         // Apostrophes in paths are PowerShell-escaped by doubling.
         assert!(script.contains(r"O''Brien"));
         assert!(!script.contains("__INSTALLER__"));
+    }
+
+    #[test]
+    fn every_windows_spawn_hides_its_console() {
+        // GUI app: a console child without CREATE_NO_WINDOW
+        // gets a visible console (stray empty cmd.exe). Every
+        // Windows Command::new in updater/diag must be paired
+        // with hide_console nearby.
+        for src in [include_str!("updater.rs"),
+                    include_str!("diag.rs")] {
+            let lines: Vec<&str> = src.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let windows_child = ["\"cmd\"", "\"reg\"",
+                    "\"powershell\"", "\"rundll32\""]
+                    .iter().any(|n| line.contains(
+                        &format!("Command::new({n})")));
+                if windows_child {
+                    let window = lines[i..(i + 14).min(lines.len())]
+                        .join("\n");
+                    assert!(window.contains("hide_console"),
+                        "unhidden spawn at line {}: {line}", i + 1);
+                }
+            }
+        }
     }
 
     #[test]

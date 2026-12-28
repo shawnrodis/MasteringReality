@@ -33,6 +33,22 @@ const PREF_FILE: &str = "diagnostics-logging.txt";
 const MAX_LINE_CHARS: usize = 600;
 const MAX_PENDING: usize = 512;
 
+/// No console window for any child process, ever: this is a GUI
+/// app (and a VST3 inside a DAW), so a console child spawned
+/// without CREATE_NO_WINDOW gets a brand-new visible console —
+/// the stray empty cmd.exe left open on the desktop. Every
+/// Windows spawn (cmd, reg, powershell, rundll32, installer
+/// helpers) goes through here; no-op elsewhere.
+pub(crate) fn hide_console(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Documents/Mastering Reality (same folder as user presets).
 /// MASTERING_REALITY_LOG_DIR overrides it (tests, support).
 pub fn log_dir() -> PathBuf {
@@ -519,8 +535,10 @@ pub fn os_version() -> String {
     #[cfg(windows)]
     {
         // `ver` prints e.g. "Microsoft Windows [Version 10.0.26100.1]".
-        if let Ok(out) = std::process::Command::new("cmd")
-            .args(["/c", "ver"]).output() {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/c", "ver"]);
+        hide_console(&mut cmd);
+        if let Ok(out) = cmd.output() {
             let text = String::from_utf8_lossy(&out.stdout);
             if let Some(v) = text.split_whitespace()
                 .find(|w| w.chars().next().map(|c| c.is_ascii_digit())
@@ -734,8 +752,12 @@ pub fn issue_url(repo: &str, app: &str, version: &str, log_text: &str) -> String
 /// (rundll32), so `&` in the query cannot split the command.
 pub fn open_browser(url: &str) -> Result<(), String> {
     #[cfg(windows)]
-    let spawned = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url]).spawn();
+    let spawned = {
+        let mut cmd = std::process::Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", url]);
+        hide_console(&mut cmd);
+        cmd.spawn()
+    };
     #[cfg(target_os = "macos")]
     let spawned = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]

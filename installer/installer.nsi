@@ -137,7 +137,8 @@ Section "Mastering Reality (standalone + VST3)"
   FileWrite $1 "}$\r$\n"
   FileWrite $1 "Write-Log 'Pending VST3 swap waiter timed out; the standalone will retry.'$\r$\n"
   FileClose $1
-  Exec 'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\pending-vst3\pending-vst3-swap.ps1"'
+  ; SW_HIDE + -WindowStyle Hidden: the waiter must never leave a console window behind.
+  ExecShell "" "powershell" '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\pending-vst3\pending-vst3-swap.ps1"' SW_HIDE
   vst3_done:
 SectionEnd
 
