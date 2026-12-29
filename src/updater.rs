@@ -776,9 +776,11 @@ pub const HELPER_NAME: &str = "MasteringRealityUpdateHelper.exe";
 
 /// Sanitized cache label for log lines (no profile path).
 pub fn cache_label(path: &Path) -> String {
-    format!("UpdateCache/{}",
-        path.file_name().map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default())
+    // Split on both separators so a Windows path labels
+    // correctly even when logged from another platform.
+    let text = path.to_string_lossy();
+    let name = text.rsplit(['\\', '/']).next().unwrap_or("");
+    format!("UpdateCache/{name}")
 }
 
 /// Download the installer to the update cache and verify it.
