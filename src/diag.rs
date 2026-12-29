@@ -312,6 +312,9 @@ fn startup_state_line() {
                 start_menu.is_file(), desktop.is_file());
             if !helper.is_file() {
                 log_line("defender-relevant: update helper exe                           missing beside the standalone                           (quarantine-suspected if it was                           installed); automatic install will                           use the cached copy or Manual".into());
+                let _ = export_to_downloads(
+                    env!("CARGO_PKG_VERSION"),
+                    "update helper exe missing (quarantine-suspected)");
             }
         }
     }
@@ -772,6 +775,109 @@ pub fn copy_payload(log_text: &str, timestamp: &str) -> CopyLog {
 /// Copy log button payload (flushes first).
 pub fn copy_log() -> CopyLog {
     copy_payload(&raw_log_text(), &timestamp_now())
+}
+
+/// Timestamped diagnostic export in the user's Downloads
+/// known folder (redirected Downloads honored, never
+/// hardcoded), for uploading when something misbehaves —
+/// treated like the crash logs: sanitized (paths/usernames,
+/// hosts, emails, IPs, tokens redacted), bounded (newest
+/// ~256 KiB of log), never overwriting, pruned to the
+/// newest 10 exports. Written on demand (Export log button)
+/// and automatically on update failure, a missing/
+/// quarantine-suspected exe or helper, and other
+/// Defender-relevant events; panics already write their
+/// crash report there. Returns the file name.
+pub fn export_to_downloads(version: &str, reason: &str)
+    -> Result<String, String>
+{
+    flush_force();
+    let dir = downloads_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!(
+        "could not create the Downloads folder: {e}"))?;
+    let tail = recent_log_tail(2000);
+    let tail = if tail.len() > 256 * 1024 {
+        tail[tail.len() - 256 * 1024..].to_string()
+    } else {
+        tail
+    };
+    let text = format!(
+        "Mastering Reality diagnostics export\n\
+         time: {}\n\
+         reason: {}\n\
+         version: v{version} build {BUILD} ({}/{})\n\
+         format: {}\n\
+         host: {}\n\
+         diagnostics logging: {}\n\n\
+         recent log (newest lines, sanitized):\n{}\n",
+        timestamp_now(),
+        sanitize(reason),
+        std::env::consts::OS, std::env::consts::ARCH,
+        format_label(), host_exe_name(),
+        if enabled() { "on" } else { "off" },
+        redact_for_issue(&tail));
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64).unwrap_or(0);
+    let ts = format_timestamp(secs);
+    let stamp: String = ts.chars()
+        .filter(|c| c.is_ascii_digit()).take(14).collect();
+    let (date, time) = stamp.split_at(8.min(stamp.len()));
+    let mut written = None;
+    for attempt in 0..100u32 {
+        let name = if attempt == 0 {
+            format!("MasteringReality-diagnostics-{date}-{time}.log")
+        } else {
+            format!("MasteringReality-diagnostics-{date}-{time}-{}-{attempt}.log",
+                    std::process::id())
+        };
+        match std::fs::OpenOptions::new().write(true)
+            .create_new(true).open(dir.join(&name))
+        {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                written = Some(name);
+                break;
+            }
+            Err(e) if e.kind()
+                == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!(
+                "could not write the diagnostics export: {e}")),
+        }
+    }
+    let name = written.ok_or(
+        "diagnostics export name collision")?;
+    prune_downloads_exports(&dir, 10);
+    log_line(format!(
+        "diagnostics export written to Downloads/{name} \
+         reason={}", sanitize(reason)));
+    flush_force();
+    Ok(name)
+}
+
+/// Keep only the newest `keep` diagnostic exports in
+/// Downloads (by modified time), like the crash-log prune.
+fn prune_downloads_exports(dir: &std::path::Path, keep: usize) {
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> =
+        std::fs::read_dir(dir).map(|rd| {
+            rd.flatten()
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy()
+                        .into_owned();
+                    n.starts_with("MasteringReality-diagnostics-")
+                        && n.ends_with(".log")
+                })
+                .filter_map(|e| {
+                    e.metadata().and_then(|m| m.modified()).ok()
+                        .map(|t| (t, e.path()))
+                })
+                .collect()
+        }).unwrap_or_default();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 // ---- Crash reports (Downloads) ----
@@ -1404,6 +1510,41 @@ mod tests {
         assert!(!out.contains("secret-log"), "{out}");
         assert!(!out.contains("someone"), "{out}");
         assert!(out.contains("helper.ps1"), "{out}");
+    }
+
+    #[test]
+    fn downloads_export_is_timestamped_and_pruned() {
+        let dir = std::env::temp_dir().join(format!(
+            "mr-export-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("MASTERING_REALITY_DOWNLOADS_DIR",
+                          &dir);
+        std::env::set_var("MASTERING_REALITY_LOG_DIR", &dir);
+        let name = export_to_downloads("0.2.5", "test export")
+            .unwrap();
+        assert!(name.starts_with(
+            "MasteringReality-diagnostics-"), "{name}");
+        assert!(name.ends_with(".log"));
+        let text = std::fs::read_to_string(dir.join(&name))
+            .unwrap();
+        assert!(text.contains("reason: test export"));
+        assert!(text.contains("version: v0.2.5"));
+        // Prune keeps the newest 10.
+        for i in 0..12 {
+            std::fs::write(dir.join(format!(
+                "MasteringReality-diagnostics-20260101-0000{i:02}.log")),
+                "x").unwrap();
+        }
+        prune_downloads_exports(&dir, 10);
+        let count = std::fs::read_dir(&dir).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy()
+                .starts_with("MasteringReality-diagnostics-"))
+            .count();
+        assert_eq!(count, 10);
+        std::env::remove_var("MASTERING_REALITY_DOWNLOADS_DIR");
+        std::env::remove_var("MASTERING_REALITY_LOG_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

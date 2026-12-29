@@ -179,6 +179,11 @@ and whether the exe, helper, and shortcuts are present,
 so a quarantined file shows up in the log), update-cache
 names, elevation/UAC outcomes, and Defender-relevant
 error classification (quarantined, blocked, declined).
+Export log to Downloads (Manual panel) saves a timestamped,
+sanitized diagnostics copy in your Downloads folder to
+upload, and one is written there automatically when an
+update fails or a file looks quarantined — crash reports
+already land there too.
 
 Patched 2026-12-28: the Windows installer now registers a
 proper uninstall entry with DisplayVersion and writes a

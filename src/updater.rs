@@ -874,6 +874,9 @@ fn spawn_update_helper(job: serde_json::Value, context: &str)
                  (quarantine-suspected if it was installed); \
                  automatic install unavailable, use Manual"
                     .into());
+            let _ = crate::diag::export_to_downloads(
+                env!("CARGO_PKG_VERSION"),
+                "update helper exe missing (quarantine-suspected)");
             return Err(
                 "update helper is missing; download the \
                  installer manually".into());

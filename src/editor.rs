@@ -1322,7 +1322,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
     ("Loudness targets", "Target LUFS knob snaps to platform values (verified 2026): -19 Spotify Quiet, -16 Apple Music, -15 Deezer, -14 Spotify / YouTube / Amazon / Tidal (default), -11 Spotify Loud, -9 CD/club. Turning the knob briefly shows the platform name. Ceiling -1.0 dBTP. Soft clip to target (off by default, next to Auto loudness): while Auto Loudness is learning, if the limiter ceiling is what keeps loudness below target, it raises soft-clip drive in small steps (max 6 dB) instead of only output gain — same idea as Leveling Reality. It never hard-clips and does nothing while Auto Loudness is off."),
     ("Presets", "Header selector: < > steps through presets, the dropdown groups them by genre (Metal, Deathcore, Rock, Pop, Hip-Hop, EDM, Country, Jazz, Classical, Acoustic, R&B, Punk, Indie, Cinematic, Podcast, plus Default/Flat and Spotify Ready). Every factory preset targets -14 LUFS / -1.0 dBTP ceiling (genre character is in EQ/compression/drive; Target knob stays adjustable after loading). Restore preset resets everything to the selected preset's saved values (undoing Interstellar Auto/manual changes). Save preset… stores every parameter (room corrector included) as a file in Documents/Mastering Reality/Presets; Delete removes a user preset. Works in the VST3 and standalone."),
-    ("Diagnostics log", "On by default. The toggle, Copy log, and Send log buttons are at the top of this Manual panel, in both the standalone and the VST3. The log is Documents/Mastering Reality/mastering-reality.log, next to your user presets; it rotates at about 1 MB (one backup kept). It records startup and host sample rate/block size, preset and reference loads, auto learn/lock events, Advisor requests (model and success/failure only), update checks, and errors. No audio is recorded. If something misbehaves, press Send log: it opens a prefilled GitHub issue in your browser with the recent log (paths and usernames redacted, truncated to fit) for you to review, edit, and submit — nothing is sent until you submit it. Or press Copy log and paste it wherever you are reporting the problem: it copies the newest part of the log (about 24,000 characters, whole lines, paths and usernames redacted) with a header saying how many lines it kept, so a paste that truncates still ends with the newest lines."),
+    ("Diagnostics log", "On by default. The toggle, Copy log, Export log to Downloads, and Send log buttons are at the top of this Manual panel, in both the standalone and the VST3. The log is Documents/Mastering Reality/mastering-reality.log, next to your user presets; it rotates at about 1 MB (one backup kept). It records startup and host sample rate/block size, preset and reference loads, auto learn/lock events, Advisor requests (model and success/failure only), update checks, and errors. No audio is recorded. If something misbehaves, press Send log: it opens a prefilled GitHub issue in your browser with the recent log (paths and usernames redacted, truncated to fit) for you to review, edit, and submit — nothing is sent until you submit it. Export log to Downloads saves a timestamped, sanitized copy (MasteringReality-diagnostics-<date>-<time>.log) in your Downloads folder to upload; one is also written there automatically if an update fails or a file looks quarantined, and crash reports land there too. Or press Copy log and paste it wherever you are reporting the problem: it copies the newest part of the log (about 24,000 characters, whole lines, paths and usernames redacted) with a header saying how many lines it kept, so a paste that truncates still ends with the newest lines."),
     ("Knobs", "Drag vertically. Shift = fine adjustment. Scroll wheel steps (Target steps between platform values). Double-click resets."),
 ];
 
@@ -2254,6 +2254,13 @@ pub fn create(
                         if let Some(note) = &failure {
                             diag::error(format!(
                                 "previous update install failed: {note}"));
+                            // A failed update leaves a
+                            // timestamped diagnostic export in
+                            // Downloads to upload, like a
+                            // crash log.
+                            let _ = diag::export_to_downloads(
+                                VERSION,
+                                "previous update install failed");
                         }
                         match updater::check_for_update(VERSION) {
                             Ok(outcome) if outcome.available() => {
@@ -3986,6 +3993,19 @@ pub fn create(
                                     egui::Id::new("mr_diag_msg"),
                                     format!("Copied newest {} of {} log lines.",
                                             copied.lines, copied.total_lines)));
+                            }
+                            if engaged_button(ui, "Export log to Downloads", false).clicked() {
+                                // Timestamped, sanitized copy in
+                                // the Downloads known folder,
+                                // ready to upload.
+                                let msg = match diag::export_to_downloads(
+                                    VERSION, "manual export") {
+                                    Ok(name) => format!(
+                                        "Saved {name} in Downloads — upload that file."),
+                                    Err(e) => e,
+                                };
+                                ctx.data_mut(|d| d.insert_temp(
+                                    egui::Id::new("mr_diag_msg"), msg));
                             }
                             if engaged_button(ui, "Send log", false).clicked() {
                                 // Opens a prefilled GitHub issue
@@ -5766,6 +5786,8 @@ mod title_font_tests {
         let src = include_str!("editor.rs").split("#[cfg(test)]")
             .next().unwrap();
         for needle in ["Diagnostics logging: ON", "\"Copy log\"", "\"Send log\"",
+                       "\"Export log to Downloads\"",
+                       "diag::export_to_downloads",
                        "diag::set_enabled", "diag::copy_log",
                        "diag::flush()"] {
             assert!(src.contains(needle), "editor missing {needle}");
