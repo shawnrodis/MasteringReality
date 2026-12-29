@@ -2961,6 +2961,9 @@ mod updater_tests {
         }
         for src in [include_str!("updater.rs"),
                     include_str!("diag.rs")] {
+            // Production code only: the tests below name the
+            // banned children in concat! strings.
+            let src = src.split("#[cfg(test)]").next().unwrap_or(src);
             let lines: Vec<&str> = src.lines().collect();
             for (i, line) in lines.iter().enumerate() {
                 if !line.contains(concat!("Command::", "new(")) {

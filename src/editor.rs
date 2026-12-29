@@ -5542,7 +5542,7 @@ mod title_font_tests {
         let upd = include_str!("updater.rs");
         for needle in ["standalone_from", "require_standalone()?",
                        "name|size|updated_at|digest",
-                       "verify_installer_bytes", "-Verb RunAs",
+                       "verify_installer_bytes", "spawn_update_helper",
                        "process::exit"] {
             // process::exit lives in the editor, not the updater.
             if needle == "process::exit" {
