@@ -33,3 +33,7 @@ codegen-units = 1
 [[bin]]
 name = "mastering_reality_standalone"
 path = "src/main.rs"
+
+[[bin]]
+name = "mastering_reality_update_helper"
+path = "src/bin/mastering_reality_update_helper.rs"

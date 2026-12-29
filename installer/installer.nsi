@@ -7,6 +7,15 @@ Name "${APP_NAME} ${APP_VERSION}"
 OutFile "MasteringReality-Setup-${APP_VERSION}.exe"
 Unicode True
 RequestExecutionLevel admin
+; VERSIONINFO for the installer itself: an unsigned,
+; versionless silent installer is a Defender heuristic.
+VIProductVersion "0.2.5.0"
+VIAddVersionKey "CompanyName" "Shawn Rodis"
+VIAddVersionKey "FileDescription" "Mastering Reality setup"
+VIAddVersionKey "FileVersion" "0.2.5"
+VIAddVersionKey "LegalCopyright" "Copyright (c) Shawn Rodis"
+VIAddVersionKey "ProductName" "Mastering Reality"
+VIAddVersionKey "ProductVersion" "0.2.5"
 SetCompressor /SOLID lzma
 
 ; Default install dir = standalone app; VST3 path chosen on components page via dir page 2
@@ -67,6 +76,11 @@ FunctionEnd
 Section "Mastering Reality (standalone + VST3)"
   SetOutPath "$INSTDIR"
   File "..\bundle\MasteringReality.exe"
+  ; Named, versioned update helper (replaces the old hidden
+  ; script helpers): the standalone copies it to its
+  ; LocalAppData update cache and spawns it for updates and
+  ; rollbacks; the pending-VST3 waiter below runs it too.
+  File "..\bundle\MasteringRealityUpdateHelper.exe"
   Delete "$INSTDIR\MasteringReality.ico"
   Delete "$INSTDIR\MasteringReality-icon-v2.ico"
   Delete "$INSTDIR\MasteringReality-icon-v3.ico"
@@ -136,31 +150,24 @@ Section "Mastering Reality (standalone + VST3)"
   FileOpen $1 "$INSTDIR\pending-vst3\pending-vst3.log" a
   FileWrite $1 "Pending VST3 swap staged: DAW has the plugin loaded or the target was locked. It completes automatically when the DAW closes.$\r$\n"
   FileClose $1
-  ; Elevated waiter: polls the lock every 30 s for up to
-  ; 7 days, copies the staged VST3 in, clears the record.
-  FileOpen $1 "$INSTDIR\pending-vst3\pending-vst3-swap.ps1" w
-  FileWrite $1 "$$ErrorActionPreference = 'Stop'$\r$\n"
-  FileWrite $1 "$$pending = '$INSTDIR\pending-vst3\MasteringReality.vst3'$\r$\n"
-  FileWrite $1 "$$target = '$0'$\r$\n"
-  FileWrite $1 "$$log = '$INSTDIR\pending-vst3\pending-vst3.log'$\r$\n"
-  FileWrite $1 "function Write-Log($$msg) { try { Add-Content -LiteralPath $$log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $$msg) -Encoding ASCII } catch { } }$\r$\n"
-  FileWrite $1 "Write-Log ('helper start: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=' + $$PID + ' flags=SW_HIDE+WindowStyleHidden parent_pid=installer args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ' + $$PSCommandPath + ']')$\r$\n"
-  FileWrite $1 "$$deadline = (Get-Date).AddDays(7)$\r$\n"
-  FileWrite $1 "while ((Get-Date) -lt $$deadline) {$\r$\n"
-  FileWrite $1 "  if (-not (Test-Path -LiteralPath $$pending)) { exit 0 }$\r$\n"
-  FileWrite $1 "  $$locked = $$false$\r$\n"
-  FileWrite $1 "  if (Test-Path -LiteralPath $$target) { try { $$stream = [IO.File]::Open($$target, 'Open', 'ReadWrite', 'None'); $$stream.Close() } catch { $$locked = $$true } }$\r$\n"
-  FileWrite $1 "  if (-not $$locked) { try { $$dir = Split-Path -Parent $$target; New-Item -ItemType Directory -Force -Path $$dir | Out-Null; Copy-Item -LiteralPath $$pending -Destination $$target -Force; Remove-Item -LiteralPath $$pending -Force; Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue; Write-Log 'Pending VST3 swap completed.'; Write-Log ('helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=' + $$PID + ' exit_code=0'); exit 0 } catch { Write-Log ('Pending VST3 swap attempt failed: ' + $$_.Exception.Message) } }$\r$\n"
-  FileWrite $1 "  Start-Sleep -Seconds 30$\r$\n"
-  FileWrite $1 "}$\r$\n"
-  FileWrite $1 "Write-Log 'Pending VST3 swap waiter timed out; the standalone will retry.'$\r$\n"
-  FileWrite $1 "Write-Log ('helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=' + $$PID + ' exit_code=timeout')$\r$\n"
-  FileClose $1
+  ; Elevated waiter: the shipped helper exe, copied into
+  ; pending-vst3 under its real name, polls the lock every
+  ; 30 s for up to 7 days, copies the staged VST3 in, and
+  ; clears the record. No generated script. If a previous
+  ; waiter is still running from that copy, the copy fails
+  ; and the running waiter completes the swap instead.
+  ClearErrors
+  CopyFiles /SILENT "$INSTDIR\MasteringRealityUpdateHelper.exe" "$INSTDIR\pending-vst3\MasteringRealityUpdateHelper.exe"
+  IfErrors waiter_running
   FileOpen $1 "$INSTDIR\pending-vst3\pending-vst3.log" a
-  FileWrite $1 "spawn: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=unknown flags=SW_HIDE+WindowStyleHidden parent_pid=installer args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $INSTDIR\pending-vst3\pending-vst3-swap.ps1]$\r$\n"
+  FileWrite $1 "spawn: app=Mastering Reality context=pending-vst3-waiter exe=MasteringRealityUpdateHelper.exe pid=unknown flags=SW_HIDE parent_pid=installer args=[--pending-vst3-waiter MasteringReality.vst3 MasteringReality.vst3 pending-vst3.log]$\r$\n"
   FileClose $1
-  ; SW_HIDE + -WindowStyle Hidden: the waiter must never leave a console window behind.
-  ExecShell "" "powershell" '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\pending-vst3\pending-vst3-swap.ps1"' SW_HIDE
+  ExecShell "" "$INSTDIR\pending-vst3\MasteringRealityUpdateHelper.exe" '--pending-vst3-waiter "$INSTDIR\pending-vst3\MasteringReality.vst3" "$0" "$INSTDIR\pending-vst3\pending-vst3.log"' SW_HIDE
+  Goto vst3_done
+  waiter_running:
+  FileOpen $1 "$INSTDIR\pending-vst3\pending-vst3.log" a
+  FileWrite $1 "Pending VST3 waiter already running; it will complete this swap.$\r$\n"
+  FileClose $1
   vst3_done:
 SectionEnd
 
@@ -174,7 +181,9 @@ Section "Uninstall"
   Delete "$INSTDIR\MasteringReality-icon-v4.ico"
   Delete "$INSTDIR\MasteringReality-icon-v5.ico"
   Delete "$INSTDIR\MasteringReality-icon-v6.ico"
+  Delete "$INSTDIR\MasteringRealityUpdateHelper.exe"
   Delete "$INSTDIR\pending-vst3\MasteringReality.vst3"
+  Delete "$INSTDIR\pending-vst3\MasteringRealityUpdateHelper.exe"
   Delete "$INSTDIR\pending-vst3\pending-vst3-swap.ps1"
   Delete "$INSTDIR\pending-vst3\pending-vst3.log"
   RMDir "$INSTDIR\pending-vst3"

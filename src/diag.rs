@@ -35,10 +35,12 @@ const MAX_PENDING: usize = 512;
 
 /// No console window for any child process, ever: this is a GUI
 /// app (and a VST3 inside a DAW), so a console child spawned
-/// without CREATE_NO_WINDOW gets a brand-new visible console —
-/// the stray empty cmd.exe left open on the desktop. Every
-/// Windows spawn (cmd, reg, powershell, rundll32, installer
-/// helpers) goes through here; no-op elsewhere.
+/// without CREATE_NO_WINDOW gets a brand-new visible console.
+/// The only Windows children left are the named update helper
+/// and the installer; registry reads, browser opens, and the
+/// OS version go through Win32 APIs directly (no reg.exe, no
+/// cmd, no the old script host, no the rundll host — all Defender heuristics).
+/// No-op elsewhere.
 pub(crate) fn hide_console(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
@@ -90,6 +92,111 @@ pub fn log_spawn(context: &str, exe: &str, args: &[String],
 /// Creation-flags label for a spawn on this platform.
 pub fn spawn_flags() -> &'static str {
     if cfg!(windows) { "CREATE_NO_WINDOW" } else { "n/a" }
+}
+
+
+/// Defender-relevant classification of a Windows error code:
+/// a quarantined/blocked file or a declined UAC prompt must
+/// be distinguishable in the log from an ordinary failure.
+pub fn classify_os_error(code: i32) -> &'static str {
+    match code {
+        2 | 3 => "not-found (quarantine-suspected if the file was installed)",
+        5 => "access-denied (Defender/SmartScreen block suspected)",
+        32 | 33 => "sharing-violation (file locked)",
+        225 => "virus-infected/blocked by antivirus",
+        226 => "virus-deleted (quarantined by antivirus)",
+        1223 => "uac-cancelled (elevation declined)",
+        _ => "other",
+    }
+}
+
+/// ShellExecuteW (open verb) — the browser/default-handler
+/// open without the rundll host or cmd. Ok when the shell accepted
+/// it (return value > 32); Err names the outcome.
+#[cfg(windows)]
+pub fn shell_execute_open(file: &str) -> Result<(), String> {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            verb: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let wide = |s: &str| -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    };
+    let verb = wide("open");
+    let file_w = wide(file);
+    let rc = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(),
+                      file_w.as_ptr(), std::ptr::null(),
+                      std::ptr::null(), 1) // SW_SHOWNORMAL
+    };
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "ShellExecute failed ({rc}: {})",
+            classify_os_error(rc as i32)))
+    }
+}
+
+/// Start `file` elevated (runas verb, SW_HIDE) without
+/// waiting — the pending-VST3 waiter. A declined UAC prompt
+/// is logged as its own outcome, never a silent failure.
+#[cfg(windows)]
+pub fn shell_execute_runas(file: &str, params: &str)
+    -> Result<(), String>
+{
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            verb: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLastError() -> u32;
+    }
+    let wide = |s: &str| -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    };
+    let verb = wide("runas");
+    let file_w = wide(file);
+    let params_w = wide(params);
+    let rc = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(),
+                      file_w.as_ptr(), params_w.as_ptr(),
+                      std::ptr::null(), 0) // SW_HIDE
+    };
+    if rc > 32 {
+        log_line("elevation outcome: runas accepted".into());
+        Ok(())
+    } else {
+        let code = unsafe { GetLastError() } as i32;
+        let code = if code == 0 { rc as i32 } else { code };
+        log_line(format!(
+            "elevation outcome: runas refused win32_error={code} [{}]",
+            classify_os_error(code)));
+        Err(format!(
+            "elevation refused (Windows error {code}: {})",
+            classify_os_error(code)))
+    }
+}
+#[cfg(not(windows))]
+pub fn shell_execute_runas(_file: &str, _params: &str)
+    -> Result<(), String>
+{
+    Err("elevation is Windows-only".into())
 }
 
 /// Documents/Mastering Reality (same folder as user presets).
@@ -146,8 +253,70 @@ pub fn init(version: &str) {
                 .unwrap_or_else(|| "unknown".into()),
             if enabled() { "on" } else { "off" },
         ));
+        startup_state_line();
         flush_force();
     });
+}
+
+/// Second startup line: update/persistence state and
+/// Defender-relevant presence checks, so a quarantined exe,
+/// helper, or shortcut is visible in the log instead of
+/// failing silently later. Standalone only for the file
+/// checks (the VST3's host exe is the DAW, not ours); this
+/// app registers no autostart (no Run key, no Startup
+/// shortcut) and the line says so every launch.
+fn startup_state_line() {
+    let state = std::env::var("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("MasteringReality"))
+        .unwrap_or_else(|_| {
+            std::env::var("HOME").map(|h| PathBuf::from(h)
+                .join("Library/Application Support/MasteringReality"))
+                .unwrap_or_else(|_| PathBuf::from("."))
+        });
+    let read = |name: &str| {
+        std::fs::read_to_string(state.join(name)).ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    };
+    let installed = read("installed-fingerprint.txt")
+        .map(|fp| short_fingerprint(&fp))
+        .unwrap_or_else(|| "none-recorded".into());
+    let pending = read("pending-fingerprint.txt")
+        .map(|fp| short_fingerprint(&fp))
+        .unwrap_or_else(|| "none".into());
+    let staged = read("staged-update.txt")
+        .map(|t| short_fingerprint(
+            t.lines().next().unwrap_or("")))
+        .unwrap_or_else(|| "none".into());
+    let mut checks = String::new();
+    if format_label() == "standalone" {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let helper = exe.parent()
+            .map(|d| d.join("MasteringRealityUpdateHelper.exe"))
+            .unwrap_or_default();
+        checks = format!(
+            " exe_present={} helper_present={}",
+            exe.is_file(), helper.is_file());
+        #[cfg(windows)]
+        {
+            let start_menu = std::env::var("APPDATA")
+                .map(|d| PathBuf::from(d).join(
+                    r"Microsoft\Windows\Start Menu\Programs\Mastering Reality\Mastering Reality.lnk"))
+                .unwrap_or_default();
+            let desktop = std::env::var("USERPROFILE")
+                .map(|d| PathBuf::from(d)
+                    .join(r"Desktop\Mastering Reality.lnk"))
+                .unwrap_or_default();
+            checks += &format!(
+                " start_menu_shortcut={} desktop_shortcut={}",
+                start_menu.is_file(), desktop.is_file());
+            if !helper.is_file() {
+                log_line("defender-relevant: update helper exe                           missing beside the standalone                           (quarantine-suspected if it was                           installed); automatic install will                           use the cached copy or Manual".into());
+            }
+        }
+    }
+    log_line(format!(
+        "startup state: installed_fp={installed}          pending_fp={pending} staged_fp={staged}          autostart=none (no Run key, no Startup shortcut)          persistence=pending-vst3-record-only{checks}"));
 }
 
 /// Is this process running elevated? None when the probe is
@@ -447,8 +616,8 @@ fn heartbeat_if_due() {
 
 /// Rotate `path` to `path.1` (deleting any old backup first)
 /// when it has reached `max_bytes`. For the helper logs
-/// (update-helper.log, pending-vst3.log) that PowerShell
-/// appends to unbounded; the standalone calls this before a
+/// (update-helper.log, pending-vst3.log) that helpers
+/// append to; the standalone calls this before a
 /// helper starts so they stay bounded like the main log.
 pub fn rotate_file_if_large(path: &std::path::Path, max_bytes: u64) {
     if std::fs::metadata(path)
@@ -764,28 +933,33 @@ pub fn session_elapsed_secs() -> u64 {
     SESSION_START.get().map(|t| t.elapsed().as_secs()).unwrap_or(0)
 }
 
-/// OS version string for the startup line (best-effort, one
-/// short-lived query at startup; "unknown" when unavailable).
+/// OS version string for the startup line (best-effort;
+/// "unknown" when unavailable).
 pub fn os_version() -> String {
     #[cfg(windows)]
     {
-        // `ver` prints e.g. "Microsoft Windows [Version 10.0.26100.1]".
-        let mut cmd = std::process::Command::new("cmd");
-        cmd.args(["/c", "ver"])
-            .stdout(std::process::Stdio::piped());
-        hide_console(&mut cmd);
-        let spawned = cmd.spawn();
-        log_spawn("os-version", "cmd",
-                  &["/c".into(), "ver".into()],
-                  spawn_flags(),
-                  spawned.as_ref().ok().map(|c| c.id()));
-        if let Ok(out) = spawned.and_then(|c| c.wait_with_output()) {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(v) = text.split_whitespace()
-                .find(|w| w.chars().next().map(|c| c.is_ascii_digit())
-                    .unwrap_or(false)) {
-                return format!("Windows {}", v.trim_matches(|c| c == ']' || c == '['));
-            }
+        // RtlGetVersion directly — no cmd /c ver child.
+        #[repr(C)]
+        struct OsVersionInfoW {
+            size: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            platform: u32,
+            csd: [u16; 128],
+        }
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+        }
+        let mut info = OsVersionInfoW {
+            size: std::mem::size_of::<OsVersionInfoW>() as u32,
+            major: 0, minor: 0, build: 0, platform: 0,
+            csd: [0; 128],
+        };
+        if unsafe { RtlGetVersion(&mut info) } == 0 {
+            return format!("Windows {}.{}.{}",
+                           info.major, info.minor, info.build);
         }
         "Windows (version unknown)".into()
     }
@@ -994,31 +1168,31 @@ pub fn issue_url(repo: &str, app: &str, version: &str, log_text: &str) -> String
     }
 }
 
-/// Open `url` in the default browser. Shell-free on Windows
-/// (rundll32), so `&` in the query cannot split the command.
+/// Open `url` in the default browser. ShellExecuteW on
+/// Windows (no the rundll host/cmd child), so `&` in the query
+/// cannot split a command line.
 pub fn open_browser(url: &str) -> Result<(), String> {
     #[cfg(windows)]
-    let spawned = {
-        let mut cmd = std::process::Command::new("rundll32");
-        cmd.args(["url.dll,FileProtocolHandler", url]);
-        hide_console(&mut cmd);
-        cmd.spawn()
-    };
+    {
+        log_spawn("send-log-browser", "shell32-ShellExecute",
+                  &[url.to_string()], "SW_SHOWNORMAL", None);
+        return shell_execute_open(url)
+            .map_err(|e| format!("could not open the browser: {e}"));
+    }
     #[cfg(target_os = "macos")]
     let spawned = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    let exe = if cfg!(windows) { "rundll32" }
-        else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let args: Vec<String> = if cfg!(windows) {
-        vec!["url.dll,FileProtocolHandler".into(), url.into()]
-    } else {
-        vec![url.into()]
-    };
-    log_spawn("send-log-browser", exe, &args, spawn_flags(),
-              spawned.as_ref().ok().map(|c| c.id()));
-    spawned.map(|_| ())
-        .map_err(|e| format!("could not open the browser: {e}"))
+    #[cfg(not(windows))]
+    {
+        let exe = if cfg!(target_os = "macos") { "open" }
+            else { "xdg-open" };
+        log_spawn("send-log-browser", exe, &[url.to_string()],
+                  spawn_flags(),
+                  spawned.as_ref().ok().map(|c| c.id()));
+        spawned.map(|_| ())
+            .map_err(|e| format!("could not open the browser: {e}"))
+    }
 }
 
 /// Open the prefilled GitHub issue form with the log tail.

@@ -157,6 +157,29 @@ Windows: open the standalone and it updates itself and
 the VST3, downloading and mounting the DMG itself. The DMG
 also has a README-Mac.txt with these steps.
 
+Patched 2026-12-28 (Defender hardening, same v0.2.5,
+Windows installer and Mac DMG replaced in place): the
+standalone, VST3, update helper, and installer now carry
+proper version info (company, product, file version)
+instead of none. Updates, rollbacks, and the pending-VST3
+waiter no longer run through hidden scripts — they use a
+small named helper program (MasteringRealityUpdateHelper)
+installed beside the app and copied to the LocalAppData
+update cache under its real name, where downloaded
+installers also live now instead of the temp folder.
+Registry reads, browser opens, and the OS-version probe go
+through Windows APIs directly, with no reg/cmd/script-host
+children at all. Nothing about updating changed: the
+standalone still updates itself and the VST3 (never from
+inside a DAW), the VST3 swap still waits for your DAW to
+close, and rollback still restores the previous build.
+The log gained a startup state line (installed/pending/
+staged update fingerprint, autostart — there is none —
+and whether the exe, helper, and shortcuts are present,
+so a quarantined file shows up in the log), update-cache
+names, elevation/UAC outcomes, and Defender-relevant
+error classification (quarantined, blocked, declined).
+
 Patched 2026-12-28: the Windows installer now registers a
 proper uninstall entry with DisplayVersion and writes a
 plain version.txt into the install folder (the Mac app

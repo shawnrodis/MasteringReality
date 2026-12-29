@@ -335,7 +335,7 @@ fn catalog_state_suffix() -> String {
 
 fn fetch_release_url(url: &str) -> Result<ReleaseInfo, String> {
     // Bound the helper logs before any helper can append to
-    // them again (they are PowerShell-appended, unbounded).
+    // them again (helpers append to them).
     crate::diag::rotate_file_if_large(
         &state_dir().join("update-helper.log"),
         crate::diag::MAX_LOG_BYTES);
@@ -762,8 +762,27 @@ pub fn verify_installer_bytes(info: &ReleaseInfo,
     Ok(())
 }
 
-/// Download the installer to temp and verify it. Nothing is
-/// launched from here.
+/// Where downloaded installers and the update helper live:
+/// %LOCALAPPDATA%\MasteringReality\UpdateCache on Windows
+/// (state_dir/UpdateCache elsewhere), always under their real
+/// release/helper names. Never %TEMP%, never a hash- or
+/// pid-named exe: Defender heuristics flag executables
+/// spawned from temp under generated names.
+pub fn update_cache_dir() -> PathBuf {
+    state_dir().join("UpdateCache")
+}
+
+pub const HELPER_NAME: &str = "MasteringRealityUpdateHelper.exe";
+
+/// Sanitized cache label for log lines (no profile path).
+pub fn cache_label(path: &Path) -> String {
+    format!("UpdateCache/{}",
+        path.file_name().map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
+}
+
+/// Download the installer to the update cache and verify it.
+/// Nothing is launched from here.
 pub fn download_installer(info: &ReleaseInfo) -> Result<PathBuf, String> {
     require_standalone()?;
     // Fail closed before downloading anything unverifiable.
@@ -791,9 +810,15 @@ pub fn download_installer(info: &ReleaseInfo) -> Result<PathBuf, String> {
         .map_err(|e| format!("update download read failed [{}]: {e}",
             crate::diag::io_error_code(&e)))?;
     verify_installer_bytes(info, &bytes)?;
-    let path = std::env::temp_dir().join(&info.installer_name);
-    let part = std::env::temp_dir()
-        .join(format!("{}.part", info.installer_name));
+    let cache = update_cache_dir();
+    std::fs::create_dir_all(&cache).map_err(|e| format!(
+        "update cache could not be created [{}]: {e}",
+        crate::diag::io_error_code(&e)))?;
+    let path = cache.join(&info.installer_name);
+    let part = cache.join(format!("{}.part", info.installer_name));
+    crate::diag::log_line(format!(
+        "update cache: installer staged as {} ({} bytes)",
+        cache_label(&path), bytes.len()));
     std::fs::write(&part, &bytes)
         .map_err(|e| format!("update staging write failed [{}]: {e}",
             crate::diag::io_error_code(&e)))?;
@@ -804,127 +829,144 @@ pub fn download_installer(info: &ReleaseInfo) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
 
-/// The install helper: a hidden, non-elevated PowerShell script
-/// that waits for this app to exit, runs the verified installer
-/// silently and elevated (UAC prompt; the installer writes to
-/// Program Files / Common Files\VST3), records the installed
-/// fingerprint only on success, then relaunches the app
-/// non-elevated. On any failure (UAC declined, VST3 locked by a
-/// DAW, installer error) it leaves a failure note for the next
-/// opening and relaunches the old copy, so the user is never
-/// left with no app and no explanation.
-pub fn helper_script(installer: &Path, relaunch: &Path, dir: &Path,
-                     fingerprint: &str, pid: u32,
-                     release_url: &str) -> String {
-    const TEMPLATE: &str = r#"$ErrorActionPreference = 'Stop'
-$installer = __INSTALLER__
-$relaunch = __RELAUNCH__
-$stateDir = __STATE_DIR__
-$fingerprint = __FINGERPRINT__
-$releaseUrl = __RELEASE_URL__
-$appPid = __PID__
-$helperLog = Join-Path $stateDir 'update-helper.log'
-function Write-HelperLog($msg) {
-  try { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null; Add-Content -LiteralPath $helperLog -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding ASCII } catch { }
-}
-Write-HelperLog "helper start: app=Mastering Reality context=update-helper exe=powershell.exe pid=$PID flags=WindowStyleHidden parent_pid=$appPid args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $PSCommandPath]"
-$started = Get-Date
-$closed = $false
-try {
-  $deadline = (Get-Date).AddSeconds(120)
-  while ((Get-Process -Id $appPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 250 }
-  if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw 'Mastering Reality did not close, so the update was not installed.' }
-  $closed = $true
-  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Verb RunAs -Wait -PassThru -WindowStyle Hidden
-  Write-HelperLog "spawn: app=Mastering Reality context=update-installer exe=$(Split-Path -Leaf $installer) pid=$($proc.Id) flags=RunAs+WindowStyleHidden parent_pid=$PID args=[/S] exit_code=$($proc.ExitCode)"
-  $code = $null
-  try { $code = $proc.ExitCode } catch { $code = $null }
-  if (($null -ne $code) -and ($code -ne 0)) { throw "The installer exited with code $code." }
-  if (-not (Test-Path -LiteralPath $relaunch)) { throw 'The installer finished but the app was not found to reopen.' }
-  if ($null -eq $code) {
-    $written = (Get-Item -LiteralPath $relaunch).LastWriteTime
-    if ($written -lt $started.AddMinutes(-2)) { throw 'Could not confirm the installer replaced the app.' }
-  }
-  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-  Set-Content -LiteralPath (Join-Path $stateDir 'installed-fingerprint.txt') -Value $fingerprint -NoNewline -Encoding ASCII
-  Remove-Item -LiteralPath (Join-Path $stateDir 'pending-fingerprint.txt') -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath (Join-Path $stateDir 'staged-update.txt') -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath (Join-Path $stateDir 'update-failure.txt') -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath (Join-Path $stateDir 'update-backoff.txt') -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath (Join-Path $stateDir 'rolled-back-fingerprint.txt') -Force -ErrorAction SilentlyContinue
-} catch {
-  try {
-    New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-    $note = 'Automatic update did not finish: ' + $_.Exception.Message + ' Close your DAW (the VST3 may be in use), then use Reinstall / patch or Manual to download it yourself: ' + $releaseUrl
-    Set-Content -LiteralPath (Join-Path $stateDir 'update-failure.txt') -Value $note -Encoding ASCII
-    $until = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 86400
-    Set-Content -LiteralPath (Join-Path $stateDir 'update-backoff.txt') -Value @($fingerprint, $until) -Encoding ASCII
-  } catch { }
-}
-try {
-  if ($closed -and (Test-Path -LiteralPath $relaunch)) {
-    $relaunchProc = Start-Process -FilePath $relaunch -PassThru
-    Write-HelperLog "spawn: app=Mastering Reality context=relaunch exe=$(Split-Path -Leaf $relaunch) pid=$($relaunchProc.Id) flags=none parent_pid=$PID args=[]"
-  }
-} catch { }
-Write-HelperLog "helper exit: app=Mastering Reality context=update-helper exe=powershell.exe pid=$PID"
-"#;
-    TEMPLATE
-        .replace("__INSTALLER__", &ps_quote(&installer.to_string_lossy()))
-        .replace("__RELAUNCH__", &ps_quote(&relaunch.to_string_lossy()))
-        .replace("__STATE_DIR__", &ps_quote(&dir.to_string_lossy()))
-        .replace("__FINGERPRINT__", &ps_quote(fingerprint))
-        .replace("__RELEASE_URL__", &ps_quote(release_url))
-        .replace("__PID__", &pid.to_string())
-}
-
-/// Parse one value out of `reg query` output. Values may contain
-/// spaces (C:\Program Files\...), so split on the REG_ type tag.
-pub fn parse_reg_value(text: &str, value_name: &str) -> Option<String> {
-    for line in text.lines() {
-        if !line.contains(value_name) {
-            continue;
-        }
-        for tag in ["REG_EXPAND_SZ", "REG_SZ"] {
-            if let Some(idx) = line.find(tag) {
-                let raw = line[idx + tag.len()..].trim();
-                if !raw.is_empty() {
-                    return Some(expand_env(raw));
-                }
+/// Copy the shipped helper exe into the update cache under
+/// its real name and spawn it with a job JSON. The helper
+/// (GUI subsystem, VERSIONINFO + icon) replaces the old
+/// hidden the old script host scripts. A missing helper is logged as
+/// Defender-relevant (quarantine-suspected) and the caller
+/// falls back to the manual installer path.
+#[cfg(windows)]
+fn spawn_update_helper(job: serde_json::Value, context: &str)
+    -> Result<u32, String>
+{
+    let cache = update_cache_dir();
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let installed = relaunch_path().parent()
+        .map(|d| d.join(HELPER_NAME))
+        .unwrap_or_else(|| PathBuf::from(HELPER_NAME));
+    let beside_me = std::env::current_exe().ok()
+        .and_then(|e| e.parent().map(|d| d.join(HELPER_NAME)));
+    let source = [Some(installed), beside_me].into_iter().flatten()
+        .find(|p| p.is_file());
+    let cached = cache.join(HELPER_NAME);
+    match source {
+        Some(src) => {
+            if std::fs::copy(&src, &cached).is_err()
+                && !cached.is_file()
+            {
+                return Err(
+                    "update helper could not be staged in the \
+                     update cache".into());
             }
         }
+        None if cached.is_file() => {
+            crate::diag::log_line(
+                "defender-relevant: installed update helper \
+                 missing (quarantine-suspected); using the \
+                 cached copy".into());
+        }
+        None => {
+            crate::diag::error(
+                "defender-relevant: update helper exe missing \
+                 (quarantine-suspected if it was installed); \
+                 automatic install unavailable, use Manual"
+                    .into());
+            return Err(
+                "update helper is missing; download the \
+                 installer manually".into());
+        }
     }
-    None
+    let job_path = cache.join("update-job.json");
+    std::fs::write(&job_path, job.to_string())
+        .map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(&cached);
+    cmd.arg(&job_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::diag::hide_console(&mut cmd);
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000 | 0x0000_0008);
+    }
+    let child = cmd.spawn().map_err(|e| format!(
+        "could not start the update helper: {e} [{}]",
+        crate::diag::classify_os_error(
+            e.raw_os_error().unwrap_or(-1))))?;
+    crate::diag::log_spawn(context, HELPER_NAME,
+        &[cache_label(&job_path)],
+        "CREATE_NO_WINDOW|DETACHED_PROCESS", Some(child.id()));
+    crate::diag::log_line(format!(
+        "update cache: helper {} job {}",
+        cache_label(&cached), cache_label(&job_path)));
+    Ok(child.id())
 }
 
-/// `reg query` with the spawn logged (pid/flags/args) like
-/// every other console-capable child. Windows only.
+/// Read one registry string value through advapi32 directly.
+/// No reg.exe child: spawning reg.exe to read/write Run keys
+/// and shell verbs is a classic Defender trojan heuristic,
+/// and this app has no autostart to register anyway.
 #[cfg(windows)]
-fn reg_query(args: &[&str]) -> Option<std::process::Output> {
-    let mut cmd = std::process::Command::new("reg");
-    cmd.arg("query").args(args)
-        .stdout(std::process::Stdio::piped());
-    crate::diag::hide_console(&mut cmd);
-    let spawned = cmd.spawn();
-    let mut logged: Vec<String> = vec!["query".into()];
-    logged.extend(args.iter().map(|a| a.to_string()));
-    crate::diag::log_spawn("registry-query", "reg", &logged,
-        crate::diag::spawn_flags(),
-        spawned.as_ref().ok().map(|c| c.id()));
-    spawned.ok()?.wait_with_output().ok()
+fn registry_read(hive: usize, subkey: &str, name: &str)
+    -> Option<String>
+{
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            key: *mut std::ffi::c_void,
+            sub: *const u16,
+            value: *const u16,
+            flags: u32,
+            ty: *mut u32,
+            data: *mut std::ffi::c_void,
+            len: *mut u32,
+        ) -> i32;
+    }
+    let wide = |s: &str| -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    };
+    let sub = wide(subkey);
+    let val = wide(name);
+    // RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND
+    let flags = 0x0002 | 0x0004 | 0x1000_0000;
+    unsafe {
+        let mut len: u32 = 0;
+        let rc = RegGetValueW(
+            hive as *mut std::ffi::c_void, sub.as_ptr(),
+            val.as_ptr(), flags, std::ptr::null_mut(),
+            std::ptr::null_mut(), &mut len);
+        if rc != 0 || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (len as usize) / 2 + 1];
+        let mut len2 = (buf.len() * 2) as u32;
+        let rc = RegGetValueW(
+            hive as *mut std::ffi::c_void, sub.as_ptr(),
+            val.as_ptr(), flags, std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut std::ffi::c_void, &mut len2);
+        if rc != 0 {
+            return None;
+        }
+        let text = String::from_utf16_lossy(&buf);
+        let text = text.trim_end_matches('\0').trim().to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(expand_env(&text))
+        }
+    }
 }
+
+const HKLM: usize = 0x8000_0002;
+const HKCU: usize = 0x8000_0001;
 
 fn registry_install_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        let out = reg_query(&[r"HKLM\Software\MasteringReality",
-                              "/v", "InstallDir"])?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        return parse_reg_value(&text, "InstallDir").map(PathBuf::from);
+        return registry_read(
+            HKLM, r"Software\\MasteringReality", "InstallDir")
+            .map(PathBuf::from);
     }
     #[cfg(not(windows))]
     {
@@ -1194,25 +1236,18 @@ fn install_downloaded(info: &ReleaseInfo, installer: &Path)
     {
         let dir = state_dir();
         record_pending_in(&dir, info)?;
-        let script = helper_script(installer, &relaunch_path(), &dir,
-                                   &info.fingerprint(),
-                                   std::process::id(), &info.html_url);
-        let script_path = std::env::temp_dir()
-            .join(format!("MasteringReality-update-{}.ps1", info.version));
-        std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
-        let mut cmd = std::process::Command::new("powershell");
-        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass",
-                  "-WindowStyle", "Hidden", "-File"])
-            .arg(&script_path);
-        crate::diag::hide_console(&mut cmd);
-        let child = cmd.spawn()
-            .map_err(|e| format!("could not start the update helper: {e}"))?;
-        crate::diag::log_spawn("update-helper", "powershell",
-            &["-NoProfile".into(), "-ExecutionPolicy".into(),
-              "Bypass".into(), "-WindowStyle".into(),
-              "Hidden".into(), "-File".into(),
-              script_path.to_string_lossy().into_owned()],
-            "CREATE_NO_WINDOW+WindowStyleHidden", Some(child.id()));
+        let job = serde_json::json!({
+            "mode": "update",
+            "pid": std::process::id(),
+            "installer": installer.to_string_lossy(),
+            "relaunch": relaunch_path().to_string_lossy(),
+            "state_dir": dir.to_string_lossy(),
+            "fingerprint": info.fingerprint(),
+            "release_url": info.html_url,
+            "log": dir.join("update-helper.log")
+                .to_string_lossy(),
+        });
+        spawn_update_helper(job, "update-helper")?;
         Ok(())
     }
 }
@@ -1570,29 +1605,7 @@ pub fn open_changelog(version: &str) -> Result<(), String> {
 }
 
 fn open_url(url: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    let spawned = {
-        let mut cmd = std::process::Command::new("rundll32");
-        cmd.args(["url.dll,FileProtocolHandler", url]);
-        crate::diag::hide_console(&mut cmd);
-        cmd.spawn()
-    };
-    #[cfg(target_os = "macos")]
-    let spawned = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    let exe = if cfg!(windows) { "rundll32" }
-        else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let args: Vec<String> = if cfg!(windows) {
-        vec!["url.dll,FileProtocolHandler".into(), url.into()]
-    } else {
-        vec![url.into()]
-    };
-    crate::diag::log_spawn("browser-open", exe, &args,
-        crate::diag::spawn_flags(),
-        spawned.as_ref().ok().map(|c| c.id()));
-    spawned.map(|_| ()).map_err(|e| format!(
-        "could not open the browser ({e}); download it manually: {url}"))
+    crate::diag::open_browser(url)
 }
 
 // Rollback: before an update installs, a rollback copy of
@@ -1954,153 +1967,6 @@ fn prepare_rollback(current: &str, target: &ReleaseInfo) {
     }
 }
 
-/// Same-version files rollback, as (outer, inner) PowerShell.
-/// The outer script (non-elevated) waits for this process to
-/// exit, runs the inner script elevated (one UAC prompt, like
-/// the installer), records the restored fingerprint only on
-/// success, and relaunches. The inner script copies the
-/// backed-up standalone over the patched one and restores
-/// the VST3 — staged through the pending-swap waiter when a
-/// DAW has it loaded, never swapped under the DAW. The
-/// rolled-back suppression record is deliberately left in
-/// place so the crashed patch is not auto-installed again.
-pub fn files_rollback_scripts(
-    marker: &FirstLaunchMarker,
-    dir: &Path,
-    swap_script: &Path,
-    inner_script: &Path,
-    pid: u32,
-) -> (String, String) {
-    let backup = PathBuf::from(&marker.rollback_installer);
-    let standalone_dest =
-        PathBuf::from(&marker.rollback_standalone_dest);
-    let install_dir = standalone_dest.parent()
-        .map(|p| p.to_path_buf()).unwrap_or_default();
-    let pending_dir = install_dir.join("pending-vst3");
-    let inner = r#"$ErrorActionPreference = 'Stop'
-$backupExe = __BACKUP_EXE__
-$standaloneDest = __STANDALONE_DEST__
-$backupVst3 = __BACKUP_VST3__
-$vst3Dest = __VST3_DEST__
-$pendingDir = __PENDING_DIR__
-$swapScript = __SWAP_SCRIPT__
-$stateDir = __STATE_DIR__
-$helperLog = Join-Path $stateDir 'update-helper.log'
-function Write-HelperLog($msg) {
-  try { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null; Add-Content -LiteralPath $helperLog -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding ASCII } catch { }
-}
-Write-HelperLog "helper start: app=Mastering Reality context=rollback-inner exe=powershell.exe pid=$PID flags=RunAs+WindowStyleHidden parent_pid=unknown args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $PSCommandPath]"
-try {
-  Copy-Item -LiteralPath $backupExe -Destination $standaloneDest -Force
-  if ($vst3Dest -ne '') {
-    $locked = $false
-    if (Test-Path -LiteralPath $vst3Dest) {
-      try {
-        $stream = [IO.File]::Open($vst3Dest, 'Open', 'ReadWrite', 'None')
-        $stream.Close()
-      } catch { $locked = $true }
-    }
-    if ($locked) {
-      # DAW has the plugin loaded: stage the restored VST3
-      # and let the pending-swap waiter finish once it closes.
-      New-Item -ItemType Directory -Force -Path $pendingDir | Out-Null
-      Copy-Item -LiteralPath $backupVst3 -Destination (Join-Path $pendingDir 'MasteringReality.vst3') -Force
-      Copy-Item -LiteralPath $swapScript -Destination (Join-Path $pendingDir 'pending-vst3-swap.ps1') -Force
-      New-Item -Path 'HKLM:\Software\MasteringReality' -Force | Out-Null
-      Set-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Value $vst3Dest
-      $waiterProc = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $pendingDir 'pending-vst3-swap.ps1')
-      Write-HelperLog "spawn: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$($waiterProc.Id) flags=WindowStyleHidden parent_pid=$PID args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $(Join-Path $pendingDir 'pending-vst3-swap.ps1')]"
-    } else {
-      $vst3Dir = Split-Path -Parent $vst3Dest
-      New-Item -ItemType Directory -Force -Path $vst3Dir | Out-Null
-      Copy-Item -LiteralPath $backupVst3 -Destination $vst3Dest -Force
-      Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue
-    }
-  }
-  Write-HelperLog "helper exit: app=Mastering Reality context=rollback-inner exe=powershell.exe pid=$PID exit_code=0"
-  exit 0
-} catch {
-  Write-HelperLog "helper exit: app=Mastering Reality context=rollback-inner exe=powershell.exe pid=$PID exit_code=1"
-  exit 1
-}
-"#
-    .replace("__BACKUP_EXE__",
-             &ps_quote(&backup.join("MasteringReality.exe")
-                 .to_string_lossy()))
-    .replace("__STANDALONE_DEST__",
-             &ps_quote(&standalone_dest.to_string_lossy()))
-    .replace("__BACKUP_VST3__",
-             &ps_quote(&backup.join("MasteringReality.vst3")
-                 .to_string_lossy()))
-    .replace("__VST3_DEST__",
-             &ps_quote(&marker.rollback_vst3_dest))
-    .replace("__PENDING_DIR__",
-             &ps_quote(&pending_dir.to_string_lossy()))
-    .replace("__SWAP_SCRIPT__",
-             &ps_quote(&swap_script.to_string_lossy()))
-    .replace("__STATE_DIR__", &ps_quote(&dir.to_string_lossy()));
-    let outer = r#"$ErrorActionPreference = 'Stop'
-$inner = __INNER__
-$stateDir = __STATE_DIR__
-$relaunch = __RELAUNCH__
-$restoredFingerprint = __RESTORED_FP__
-$releaseUrl = __RELEASE_URL__
-$backupDir = __BACKUP_DIR__
-$appPid = __PID__
-$helperLog = Join-Path $stateDir 'update-helper.log'
-function Write-HelperLog($msg) {
-  try { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null; Add-Content -LiteralPath $helperLog -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding ASCII } catch { }
-}
-Write-HelperLog "helper start: app=Mastering Reality context=rollback-helper exe=powershell.exe pid=$PID flags=WindowStyleHidden parent_pid=$appPid args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $PSCommandPath]"
-$closed = $false
-$restored = $false
-try {
-  $deadline = (Get-Date).AddSeconds(120)
-  while ((Get-Process -Id $appPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 250 }
-  if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw 'Mastering Reality did not close, so the rollback was not restored.' }
-  $closed = $true
-  $proc = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$inner
-  Write-HelperLog "spawn: app=Mastering Reality context=rollback-inner exe=powershell.exe pid=$($proc.Id) flags=RunAs+WindowStyleHidden parent_pid=$PID args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $inner] exit_code=$($proc.ExitCode)"
-  if ($proc.ExitCode -ne 0) { throw 'The rollback copy could not be restored.' }
-  $restored = $true
-  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-  if ($restoredFingerprint -ne '') {
-    Set-Content -LiteralPath (Join-Path $stateDir 'installed-fingerprint.txt') -Value $restoredFingerprint -NoNewline -Encoding ASCII
-  } else {
-    Remove-Item -LiteralPath (Join-Path $stateDir 'installed-fingerprint.txt') -Force -ErrorAction SilentlyContinue
-  }
-  Remove-Item -LiteralPath (Join-Path $stateDir 'pending-fingerprint.txt') -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath (Join-Path $stateDir 'staged-update.txt') -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
-} catch {
-  try {
-    New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-    $note = 'The patched build crashed on its first launch and the rollback did not finish: ' + $_.Exception.Message + ' Use Reinstall / patch or Manual to download it yourself: ' + $releaseUrl
-    Set-Content -LiteralPath (Join-Path $stateDir 'update-failure.txt') -Value $note -Encoding ASCII
-  } catch { }
-}
-try {
-  if ($closed -and (Test-Path -LiteralPath $relaunch)) {
-    $relaunchProc = Start-Process -FilePath $relaunch -PassThru
-    Write-HelperLog "spawn: app=Mastering Reality context=relaunch exe=$(Split-Path -Leaf $relaunch) pid=$($relaunchProc.Id) flags=none parent_pid=$PID args=[]"
-  }
-} catch { }
-Write-HelperLog "helper exit: app=Mastering Reality context=rollback-helper exe=powershell.exe pid=$PID"
-"#
-    .replace("__INNER__",
-             &ps_quote(&inner_script.to_string_lossy()))
-    .replace("__STATE_DIR__", &ps_quote(&dir.to_string_lossy()))
-    .replace("__RELAUNCH__",
-             &ps_quote(&standalone_dest.to_string_lossy()))
-    .replace("__RESTORED_FP__",
-             &ps_quote(&marker.rollback_fingerprint))
-    .replace("__RELEASE_URL__", &ps_quote(&marker.rollback_url))
-    .replace("__BACKUP_DIR__",
-             &ps_quote(&backup.to_string_lossy()))
-    .replace("__PID__", &pid.to_string());
-    (outer, inner)
-}
-
 /// Launch the same-version files rollback. Returns true when
 /// the helper was spawned and the caller must exit. The
 /// backup is re-verified (present, PE magic) before anything
@@ -2165,52 +2031,20 @@ fn launch_files_rollback(marker: &FirstLaunchMarker,
             crate::diag::error(
                 "update: rollback VST3 copy missing; restoring the standalone only".into());
         }
-        let install_dir =
-            PathBuf::from(&marker.rollback_standalone_dest)
-                .parent().map(|p| p.to_path_buf())
-                .unwrap_or_default();
-        let pending = install_dir.join("pending-vst3")
-            .join("MasteringReality.vst3");
-        let log = install_dir.join("pending-vst3")
-            .join("pending-vst3.log");
-        let swap_script = std::env::temp_dir()
-            .join("MasteringReality-rollback-vst3-swap.ps1");
-        let inner_script = std::env::temp_dir()
-            .join("MasteringReality-rollback-inner.ps1");
-        let outer_script = std::env::temp_dir()
-            .join("MasteringReality-rollback.ps1");
-        let (outer, inner) = files_rollback_scripts(
-            marker, dir, &swap_script, &inner_script,
-            std::process::id());
-        let swap = pending_swap_script(
-            &pending,
-            Path::new(&marker.rollback_vst3_dest),
-            &log);
-        let launched = std::fs::write(&swap_script, swap)
-            .and_then(|()| std::fs::write(&inner_script, inner))
-            .and_then(|()| std::fs::write(&outer_script, outer))
-            .map_err(|e| e.to_string())
-            .and_then(|()| {
-                let mut cmd = std::process::Command::new("powershell");
-                cmd.args(["-NoProfile", "-ExecutionPolicy",
-                          "Bypass", "-WindowStyle", "Hidden",
-                          "-File"])
-                    .arg(&outer_script);
-                crate::diag::hide_console(&mut cmd);
-                cmd.spawn()
-                    .map(|child| crate::diag::log_spawn(
-                        "rollback-helper", "powershell",
-                        &["-NoProfile".into(),
-                          "-ExecutionPolicy".into(), "Bypass".into(),
-                          "-WindowStyle".into(), "Hidden".into(),
-                          "-File".into(),
-                          outer_script.to_string_lossy().into_owned()],
-                        "CREATE_NO_WINDOW+WindowStyleHidden",
-                        Some(child.id())))
-                    .map_err(|e| e.to_string())
-            });
-        return match launched {
-            Ok(()) => true,
+        let job = serde_json::json!({
+            "mode": "rollback",
+            "pid": std::process::id(),
+            "backup_dir": backup.to_string_lossy(),
+            "standalone_dest": marker.rollback_standalone_dest,
+            "vst3_dest": marker.rollback_vst3_dest,
+            "state_dir": dir.to_string_lossy(),
+            "restored_fingerprint": marker.rollback_fingerprint,
+            "release_url": marker.rollback_url,
+            "log": dir.join("update-helper.log")
+                .to_string_lossy(),
+        });
+        return match spawn_update_helper(job, "rollback-helper") {
+            Ok(_) => true,
             Err(e) => {
                 crate::diag::error(format!(
                     "update: rollback helper failed to start ({e}); staying on the patched build"));
@@ -2452,10 +2286,8 @@ pub fn file_locked(path: &Path) -> bool {
 fn registry_value(name: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        let out = reg_query(&[r"HKLM\Software\MasteringReality",
-                              "/v", name])?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        return parse_reg_value(&text, name);
+        return registry_read(
+            HKLM, r"Software\MasteringReality", name);
     }
     #[cfg(not(windows))]
     {
@@ -2476,54 +2308,6 @@ pub fn pending_vst3_swap() -> Option<(PathBuf, PathBuf)> {
     } else {
         None
     }
-}
-
-/// The elevated swap script, shared shape with the one the
-/// installer writes: wait for the target to unlock, copy the
-/// staged VST3 over it, clear the pending record, log it.
-pub fn pending_swap_script(pending: &Path, target: &Path,
-                           log: &Path) -> String {
-    const TEMPLATE: &str = r#"$ErrorActionPreference = 'Stop'
-$pending = __PENDING__
-$target = __TARGET__
-$log = __LOG__
-function Write-Log($msg) {
-  try { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding ASCII } catch { }
-}
-Write-Log "helper start: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$PID flags=WindowStyleHidden parent_pid=unknown args=[-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $PSCommandPath]"
-$deadline = (Get-Date).AddDays(7)
-while ((Get-Date) -lt $deadline) {
-  if (-not (Test-Path -LiteralPath $pending)) { Write-Log "helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$PID exit_code=0 (nothing pending)"; exit 0 }
-  $locked = $false
-  if (Test-Path -LiteralPath $target) {
-    try {
-      $stream = [IO.File]::Open($target, 'Open', 'ReadWrite', 'None')
-      $stream.Close()
-    } catch { $locked = $true }
-  }
-  if (-not $locked) {
-    try {
-      $dir = Split-Path -Parent $target
-      New-Item -ItemType Directory -Force -Path $dir | Out-Null
-      Copy-Item -LiteralPath $pending -Destination $target -Force
-      Remove-Item -LiteralPath $pending -Force
-      Remove-ItemProperty -Path 'HKLM:\Software\MasteringReality' -Name 'PendingVST3' -Force -ErrorAction SilentlyContinue
-      Write-Log 'Pending VST3 swap completed.'
-      Write-Log "helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$PID exit_code=0"
-      exit 0
-    } catch {
-      Write-Log ('Pending VST3 swap attempt failed: ' + $_.Exception.Message)
-    }
-  }
-  Start-Sleep -Seconds 30
-}
-Write-Log 'Pending VST3 swap waiter timed out; the standalone will retry.'
-Write-Log "helper exit: app=Mastering Reality context=pending-vst3-waiter exe=powershell.exe pid=$PID exit_code=timeout"
-"#;
-    TEMPLATE
-        .replace("__PENDING__", &ps_quote(&pending.to_string_lossy()))
-        .replace("__TARGET__", &ps_quote(&target.to_string_lossy()))
-        .replace("__LOG__", &ps_quote(&log.to_string_lossy()))
 }
 
 /// Backstop check from the standalone (opening + every
@@ -2584,46 +2368,39 @@ pub fn complete_pending_vst3_swap() -> Option<String> {
             let log = pending.parent()
                 .map(|d| d.join("pending-vst3.log"))
                 .unwrap_or_else(|| PathBuf::from("pending-vst3.log"));
-            let script = pending_swap_script(&pending, &target, &log);
-            let script_path = std::env::temp_dir()
-                .join("MasteringReality-pending-vst3-swap.ps1");
-            let launched = std::fs::write(&script_path, script)
-                .map_err(|e| e.to_string())
-                .and_then(|()| {
-                    #[cfg(windows)]
-                    {
-                        let mut cmd =
-                            std::process::Command::new("powershell");
-                        cmd.args(["-NoProfile", "-ExecutionPolicy",
-                                  "Bypass", "-WindowStyle", "Hidden",
-                                  "-Command",
-                                  &format!(
-                                      "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
-                                      script_path.to_string_lossy()
-                                          .replace('\'', "''"))]);
-                        crate::diag::hide_console(&mut cmd);
-                        cmd.spawn()
-                            .map(|child| crate::diag::log_spawn(
-                                "pending-vst3-swap-launcher",
-                                "powershell",
-                                &["-NoProfile".into(),
-                                  "-ExecutionPolicy".into(),
-                                  "Bypass".into(),
-                                  "-WindowStyle".into(),
-                                  "Hidden".into(),
-                                  "-Command".into(),
-                                  "Start-Process powershell -Verb RunAs -WindowStyle Hidden -File".into(),
-                                  script_path.to_string_lossy()
-                                      .into_owned()],
-                                "CREATE_NO_WINDOW+WindowStyleHidden",
-                                Some(child.id())))
-                            .map_err(|e| e.to_string())
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        Err("pending VST3 swap is Windows-only".into())
-                    }
-                });
+            // Elevated waiter: the shipped helper exe (copied
+            // to the update cache under its real name) started
+            // with the runas verb — one UAC prompt, no script.
+            let launched = (|| -> Result<(), String> {
+                let cache = update_cache_dir();
+                std::fs::create_dir_all(&cache)
+                    .map_err(|e| e.to_string())?;
+                let cached = cache.join(HELPER_NAME);
+                let installed = relaunch_path().parent()
+                    .map(|d| d.join(HELPER_NAME))
+                    .unwrap_or_else(|| PathBuf::from(HELPER_NAME));
+                if installed.is_file() {
+                    let _ = std::fs::copy(&installed, &cached);
+                }
+                if !cached.is_file() {
+                    crate::diag::error(
+                        "defender-relevant: update helper exe                          missing (quarantine-suspected); pending                          VST3 swap cannot complete".into());
+                    return Err("update helper missing".into());
+                }
+                let params = format!(
+                    "--pending-vst3-waiter \"{}\" \"{}\" \"{}\"",
+                    pending.display(), target.display(),
+                    log.display());
+                crate::diag::log_spawn(
+                    "pending-vst3-swap-launcher", HELPER_NAME,
+                    &["--pending-vst3-waiter".into(),
+                      "MasteringReality.vst3".into(),
+                      "MasteringReality.vst3".into(),
+                      "pending-vst3.log".into()],
+                    "runas+SW_HIDE", None);
+                crate::diag::shell_execute_runas(
+                    &cached.to_string_lossy(), &params)
+            })();
             match launched {
                 Ok(()) => {
                     crate::diag::log_line(
@@ -2662,8 +2439,8 @@ pub fn open_release_page(info: &ReleaseInfo) -> Result<(), String> {
 /// The real Downloads folder (registry-resolved on Windows, since it
 /// may be redirected), falling back to the profile default.
 pub fn downloads_dir() -> PathBuf {
-    // Cached: the Windows path spawns `reg query`, and the
-    // Downloads folder does not move within a session.
+    // Cached: the Downloads folder does not move within a
+    // session.
     static CACHED: std::sync::OnceLock<PathBuf> =
         std::sync::OnceLock::new();
     CACHED.get_or_init(downloads_dir_uncached).clone()
@@ -2672,20 +2449,13 @@ pub fn downloads_dir() -> PathBuf {
 fn downloads_dir_uncached() -> PathBuf {
     #[cfg(windows)]
     {
-        if let Some(out) = reg_query(&[
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
-            "/v", "{374DE290-123F-4565-9164-39C4925E467B}"]) {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                if line.contains("REG_") {
-                    if let Some(idx) = line.rfind("    ") {
-                        let raw = line[idx..].trim();
-                        let expanded = expand_env(raw);
-                        if !expanded.is_empty() {
-                            return PathBuf::from(expanded);
-                        }
-                    }
-                }
+        if let Some(dir) = registry_read(
+            HKCU,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            "{374DE290-123F-4565-9164-39C4925E467B}")
+        {
+            if !dir.is_empty() {
+                return PathBuf::from(dir);
             }
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -3132,37 +2902,39 @@ mod updater_tests {
     }
 
     #[test]
-    fn helper_script_is_silent_elevated_and_relaunches() {
-        let script = helper_script(
-            Path::new(r"C:\Temp\MasteringReality-Setup-0.2.3.exe"),
-            Path::new(r"C:\Program Files\Mastering Reality\MasteringReality.exe"),
-            Path::new(r"C:\Users\O'Brien\AppData\Local\MasteringReality"),
-            "MasteringReality-Setup-0.2.3.exe|100|t|sha256:aaa",
-            4242,
-            "https://github.com/shawnrodis/MasteringReality/releases/tag/v0.2.3");
-        assert!(script.contains("-ArgumentList '/S' -Verb RunAs -Wait"));
-        assert!(script.contains("Get-Process -Id $appPid"));
-        assert!(script.contains("$appPid = 4242"));
-        assert!(script.contains("installed-fingerprint.txt"));
-        assert!(script.contains("update-failure.txt"));
-        // Failure backs the exact asset off for a day;
-        // success clears both auto-install guards.
-        assert!(script.contains("update-backoff.txt"));
-        assert!(script.contains("rolled-back-fingerprint.txt"));
-        assert!(script.contains("ToUnixTimeSeconds() + 86400"));
-        assert!(script.contains("Start-Process -FilePath $relaunch"));
-        // Silent installer must not leave a console window.
-        assert!(script.contains("-WindowStyle Hidden"));
-        // Apostrophes in paths are PowerShell-escaped by doubling.
-        assert!(script.contains(r"O''Brien"));
-        // Spawn instrumentation: helper start/exit and the
-        // installer/relaunch spawns land in update-helper.log.
-        assert!(script.contains("helper start: app=Mastering Reality context=update-helper"));
-        assert!(script.contains("helper exit: app=Mastering Reality context=update-helper"));
-        assert!(script.contains("context=update-installer"));
-        assert!(script.contains("context=relaunch"));
-        assert!(script.contains("update-helper.log"));
-        assert!(!script.contains("__INSTALLER__"));
+    fn no_defender_heuristic_children() {
+        // The 2026-12-28 Defender hardening: no the old script host,
+        // reg.exe, cmd, or the rundll host children anywhere in the
+        // app, helper, or installer; updates run through the
+        // named helper exe from the LocalAppData cache.
+        for src in [include_str!("updater.rs"),
+                    include_str!("diag.rs"),
+                    include_str!("bin/mastering_reality_update_helper.rs"),
+                    include_str!("../installer/installer.nsi")] {
+            for bad in [concat!("Execution", "Policy"),
+                        concat!("power", "shell"),
+                        concat!("rundll", "32"),
+                        concat!("Command::new(\"", "reg\""),
+                        concat!("Command::new(\"", "cmd\"")] {
+                assert!(!src.to_lowercase().contains(
+                    &bad.to_lowercase()),
+                    "Defender-heuristic child found: {bad}");
+            }
+        }
+        // Cache paths are real names under UpdateCache.
+        assert_eq!(HELPER_NAME,
+                   "MasteringRealityUpdateHelper.exe");
+        assert!(update_cache_dir().ends_with("UpdateCache"));
+        assert_eq!(cache_label(
+            Path::new(r"C:\Users\x\AppData\Local\MasteringReality\UpdateCache\MasteringReality-Setup-0.2.5.exe")),
+            "UpdateCache/MasteringReality-Setup-0.2.5.exe");
+        // VERSIONINFO ships in the exe/dll/helper resource.
+        let rc = include_str!("../assets/app.rc");
+        for want in ["VERSIONINFO", "CompanyName",
+                     "Shawn Rodis", "FileDescription",
+                     "ProductName", "FileVersion"] {
+            assert!(rc.contains(want), "app.rc missing {want}");
+        }
     }
 
     #[test]
@@ -3194,10 +2966,10 @@ mod updater_tests {
                 if !line.contains(concat!("Command::", "new(")) {
                     continue;
                 }
-                let windows_child = ["\"cmd\"", "\"reg\"",
-                    "\"powershell\"", "\"rundll32\""]
-                    .iter().any(|n| line.contains(
-                        &format!(concat!("Command::", "new({})"), n)));
+                // The only Windows child is the named update
+                // helper, spawned by path variable.
+                let windows_child = line.contains(
+                    concat!("Command::", "new(&cached)"));
                 // The only other children are non-Windows
                 // (open/xdg-open/sw_vers//bin/sh, cfg-gated).
                 let non_windows_child = ["\"open\"", "\"xdg-open\"",
@@ -3399,22 +3171,10 @@ mod updater_tests {
         std::fs::write(&exe, b"not a binary").unwrap();
         assert!(backup_current_files_in(&dir, &exe, None)
             .is_err());
-        // Rollback scripts: elevated restore, VST3 staged
-        // when locked, suppression record kept.
-        let (outer, inner) = files_rollback_scripts(
-            &marker, &dir,
-            Path::new(r"C:\Temp\swap.ps1"),
-            Path::new(r"C:\Temp\inner.ps1"), 4242);
-        assert!(outer.contains("-Verb RunAs"));
-        assert!(outer.contains("Get-Process -Id $appPid"));
-        assert!(outer.contains("installed-fingerprint.txt"));
-        assert!(!outer.contains("rolled-back-fingerprint"));
-        assert!(!inner.contains("rolled-back-fingerprint"));
-        assert!(inner.contains("Copy-Item -LiteralPath $backupExe"));
-        assert!(inner.contains("PendingVST3"));
-        assert!(inner.contains("pending-vst3-swap.ps1"));
-        assert!(!outer.contains("__"));
-        assert!(!inner.contains("__"));
+        // Rollback runs through the helper exe job, not a
+        // script; the marker carries everything it needs.
+        assert_eq!(marker.rollback_kind, "files");
+        assert!(!marker.rollback_standalone_dest.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&src);
     }
@@ -3526,16 +3286,8 @@ mod updater_tests {
         assert!(!file_locked(&f));
         std::fs::write(&f, b"MZ").unwrap();
         assert!(!file_locked(&f));
-        // Swap script waits, copies, clears, logs.
-        let script = pending_swap_script(
-            Path::new(r"C:\Program Files\Mastering Reality\pending-vst3\MasteringReality.vst3"),
-            Path::new(r"C:\Program Files\Common Files\VST3\MasteringReality.vst3\Contents\x86_64-win\MasteringReality.vst3"),
-            Path::new(r"C:\Program Files\Mastering Reality\pending-vst3\pending-vst3.log"));
-        assert!(script.contains("Start-Sleep -Seconds 30"));
-        assert!(script.contains("Copy-Item -LiteralPath $pending"));
-        assert!(script.contains("PendingVST3"));
-        assert!(script.contains("Pending VST3 swap completed."));
-        assert!(!script.contains("__PENDING__"));
+        // The waiter is the helper exe, staged under its
+        // real name (see no_defender_heuristic_children).
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3611,10 +3363,13 @@ mod updater_tests {
     }
 
     #[test]
-    fn reg_value_parsing_keeps_spaces() {
-        let text = "\r\nHKEY_LOCAL_MACHINE\\Software\\MasteringReality\r\n    InstallDir    REG_SZ    C:\\Program Files\\Mastering Reality\r\n    VST3Dir    REG_SZ    C:\\Program Files\\Common Files\\VST3\r\n";
-        assert_eq!(parse_reg_value(text, "InstallDir").as_deref(),
-                   Some(r"C:\Program Files\Mastering Reality"));
-        assert_eq!(parse_reg_value(text, "Missing"), None);
+    fn defender_error_classification() {
+        assert!(crate::diag::classify_os_error(226)
+            .contains("quarantined"));
+        assert!(crate::diag::classify_os_error(1223)
+            .contains("uac-cancelled"));
+        assert!(crate::diag::classify_os_error(5)
+            .contains("block suspected"));
     }
+
 }
