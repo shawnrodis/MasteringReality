@@ -103,8 +103,8 @@ for Apple signing and notarization for a free hobby plugin.
 ## Updates
 
 **To update, open the standalone app.** Updates are automatic by
-default, no button press: it checks on every opening and every
-6 hours while it stays open, including same-version patches, then
+default, no button press: it checks on every opening and about
+every 6 hours while it stays open, including same-version patches, then
 downloads, verifies, installs, and reopens itself with your knob
 settings restored. If audio is playing when an update is found, it
 is staged instead and installs at the next idle moment — audio
@@ -122,7 +122,11 @@ rolls back automatically and logs it, and a failed download or
 verification simply leaves the current version running. The App
 section always shows a status line with the version, last check
 time, and result, and after an update a dismissible note offers
-the changelog. The manual buttons are still there: **Check for
+the changelog. If Launching Reality is keeping a fresh update
+catalog that already covers this app, the background check defers
+to it and skips its own GitHub request; **Check for updates** and
+**Reinstall / patch** always check GitHub directly. The manual
+buttons are still there: **Check for
 updates**, **Update now** (installs a staged update immediately),
 **Dismiss**, **Manual**, and **Reinstall / patch**. The VST3 never
 checks and never updates itself, but updating through the

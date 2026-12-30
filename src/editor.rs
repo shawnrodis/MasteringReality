@@ -1316,7 +1316,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Front End", "Low cut removes sub rumble (30 Hz default). Low-pass is your GLow replacement — Gain / Cut Off / Resonance, wide open by default. The curve shows the combined response live."),
     ("Multiband + Glue + Soft Clip", "Multiband compresses four bands separately; Glue is the bus compressor for cohesion; Soft Clip shaves transients smoothly for loudness without hard clipping. The Interstellar Auto switch (Reference Match) learns all of it; the individual Auto suggest buttons learn just their section. Everything auto learns during playthrough and locks when settled — no one-shot guesses, no continuous riding. Touching multiband/glue knobs during Interstellar Auto learning switches it off for manual control."),
     ("Room Corrector", "Off by default. Power button plus Frequency / Gain / Q knobs below it (defaults 120 Hz / -15 dB / Q 10, your TB EQ notch). Corrects your room while you mix and master — monitor only. It auto-bypasses during offline render, so it never prints into your bounce. Presets include these settings."),
-    ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Updates are automatic by default, no button press: the standalone checks on every opening and every 6 hours while it stays open, including same-version patches, then downloads, verifies, installs silently (one permission prompt on Windows), and reopens itself with your knob settings restored. If audio is playing when an update is found, it is staged instead and installs at the next idle moment — audio quiet for a minute, nothing fullscreen — or on the next opening; it never cuts a session off mid-playback. During a fullscreen game the download and verification still happen silently in the background with no focus steal or prompt; only the restart waits for a safe moment. A verified rollback copy of the current build is kept before installing (same-version patches included): if a new build crashes on its first launch, the next launch rolls back automatically and logs it, that exact build is not auto-installed again for a day (a patched build still is, and Reinstall / patch forces it), and a failed download or verification simply leaves the current version running. Declining the permission prompt pauses automatic install of that build for a day; Update now bypasses the pause. The App section always shows a status line with the version, last check time, and result, and after an update a dismissible note offers the changelog. The manual buttons stay: Check for updates checks now, Update now installs a staged update immediately, Dismiss hides the offer (the automatic install still happens when quiet or on next opening), Manual opens the release page, and Reinstall / patch forces the latest build (never downgrades). Updates live in the standalone only — the VST3 never updates itself, but updating through the standalone also updates the VST3. If your DAW has the plugin loaded during an update, the standalone updates first and the VST3 file is never swapped under the DAW: it is staged and swapped in automatically once the DAW closes, no button press. To update at all, open the standalone app. On Mac this is a beta build: same features, VST3 hosts only — Logic needs AU and is not supported."),
+    ("Standalone app", "Screenshot captures a set to Downloads: mastering-reality.png (main), mastering-reality-advisor.png, mastering-reality-manual.png, overwritten each run. Updates are automatic by default, no button press: the standalone checks on every opening and about every 6 hours while it stays open, including same-version patches, then downloads, verifies, installs silently (one permission prompt on Windows), and reopens itself with your knob settings restored. If Launching Reality is keeping a fresh update catalog that already covers this app, the background check defers to it and skips its own GitHub request; Check for updates and Reinstall / patch always check GitHub directly. If audio is playing when an update is found, it is staged instead and installs at the next idle moment — audio quiet for a minute, nothing fullscreen — or on the next opening; it never cuts a session off mid-playback. During a fullscreen game the download and verification still happen silently in the background with no focus steal or prompt; only the restart waits for a safe moment. A verified rollback copy of the current build is kept before installing (same-version patches included): if a new build crashes on its first launch, the next launch rolls back automatically and logs it, that exact build is not auto-installed again for a day (a patched build still is, and Reinstall / patch forces it), and a failed download or verification simply leaves the current version running. Declining the permission prompt pauses automatic install of that build for a day; Update now bypasses the pause. The App section always shows a status line with the version, last check time, and result, and after an update a dismissible note offers the changelog. The manual buttons stay: Check for updates checks now, Update now installs a staged update immediately, Dismiss hides the offer (the automatic install still happens when quiet or on next opening), Manual opens the release page, and Reinstall / patch forces the latest build (never downgrades). Updates live in the standalone only — the VST3 never updates itself, but updating through the standalone also updates the VST3. If your DAW has the plugin loaded during an update, the standalone updates first and the VST3 file is never swapped under the DAW: it is staged and swapped in automatically once the DAW closes, no button press. To update at all, open the standalone app. On Mac this is a beta build: same features, VST3 hosts only — Logic needs AU and is not supported."),
     ("Presets vs reference", "Preset = starting point; reference = target. Loading a reference changes nothing by itself. Flipping Interstellar Auto on overrides the preset's EQ with the reference match (Amount blends how much) and nudges compressor settings from wherever the preset put them. Loading a preset keeps Interstellar Auto/auto-loudness state and the locked loudness gain. Remove reference clears the reference curve/A-B; settings stay."),
     ("Advisor (optional) — how to use", "Off by default and fully optional: no polling, no startup cost, nothing happens until you press Advisor in the header and then Ask advisor. It needs Ollama running locally (127.0.0.1:11434 — same setup as File Namer AI); if it isn't reachable, the panel just says so and everything else works. Type a question (or leave it blank for a general read), pick from your installed models in the Model picker (remembered between sessions; a saved model that isn't installed is switched to one that is), and press Ask advisor. It reads the measurements — curve difference vs reference, compressor gain reduction, LUFS/true peak, current settings, preset — and suggests concrete tweaks in plain language. Limits: it cannot hear your audio, only the numbers; it proposes a settings list under its answer — nothing changes until you press Apply advisor suggestions (guardrail-clamped, Undo snapshot taken first); answers take as long as your local model takes. Typing: click the question box first. Spaces are rescued even when the DAW grabs the spacebar for transport; if other keystrokes still go missing, enable the DAW's send-all-keyboard-input-to-plugin option for this plugin (REAPER: right-click the plugin in the FX chain; FL Studio: wrapper keyboard-focus option). Same applies to the preset-name and node value fields."),
     ("Dynamic EQ / codec / album", "Dynamic EQ: select a section, set Dyn thr + range (range 0 = off; negative range tames the band when it exceeds threshold). Codec preview (App): rough streaming-encode approximation, monitor only, never prints. Album: save each track's loudness snapshot, Album check reports spread across tracks. Master report exports LUFS/true peak/settings to Downloads."),
@@ -2220,6 +2220,8 @@ pub fn create(
             let params2 = params.clone();
             std::thread::spawn(move || {
                 let mut first = true;
+                let mut last_lr_log: Option<i64> = None;
+                let mut cycle: u64 = 0;
                 loop {
                     let when = if first { "on opening" } else { "periodic" };
                     // A manual check/install already running
@@ -2244,10 +2246,29 @@ pub fn create(
                             updater::catalog_last_success_epoch()));
                     }
                     if !busy {
-                        diag::log_line(format!(
-                            "update check ({when}): started"));
+                        // Reconcile the previous install before
+                        // reporting anything: installed_fp ==
+                        // pending_fp means it landed, so a
+                        // leftover failure note is stale (a
+                        // second instance raced the helper) —
+                        // clear it as success, with no failure
+                        // status and no diagnostics export.
                         let failure = if first {
-                            updater::take_failure_note()
+                            match updater::reconcile_previous_install() {
+                                updater::PreviousInstall::Landed(fp) => {
+                                    diag::log_line(format!(
+                                        "previous update install landed \
+                                         (installed_fp == pending_fp, {}); \
+                                         pending record and any stale \
+                                         failure note cleared, no \
+                                         diagnostics export",
+                                        diag::short_fingerprint(&fp)));
+                                    None
+                                }
+                                updater::PreviousInstall::Failed(note) =>
+                                    Some(note),
+                                updater::PreviousInstall::None => None,
+                            }
                         } else {
                             None
                         };
@@ -2262,6 +2283,44 @@ pub fn create(
                                 VERSION,
                                 "previous update install failed");
                         }
+                        // Launching Reality catalog authority:
+                        // a fresh published state covering this
+                        // app as current/owed owns the catalog,
+                        // so this background check skips GitHub.
+                        // Absent/stale/unknown defers nothing.
+                        // Explicit Check / Reinstall presses
+                        // never come through here and always
+                        // ask GitHub.
+                        let deferred = updater::lr_deferral(VERSION);
+                        if let Some(deferral) = &deferred {
+                            let now = updater::unix_now();
+                            if updater::lr_log_due(last_lr_log, now) {
+                                last_lr_log = Some(now);
+                                diag::log_line(format!(
+                                    "update check ({when}): deferred to \
+                                     Launching Reality catalog \
+                                     (state={}, latest={}, \
+                                     generated_age_s={}, \
+                                     catalog_age_s={}); skipping \
+                                     GitHub check",
+                                    deferral.update_state,
+                                    deferral.latest_version.as_deref()
+                                        .unwrap_or("unknown"),
+                                    deferral.generated_age_secs,
+                                    deferral.catalog_age_secs));
+                            }
+                            let line = record_check(&shared2,
+                                if deferral.update_state == "owed" {
+                                    "update owed (Launching Reality)"
+                                } else {
+                                    "up to date (Launching Reality)"
+                                });
+                            set_update_state(&shared2, false, None,
+                                failure.clone().unwrap_or(line));
+                        }
+                        if deferred.is_none() {
+                        diag::log_line(format!(
+                            "update check ({when}): started"));
                         match updater::check_for_update(VERSION) {
                             Ok(outcome) if outcome.available() => {
                                 diag::log_line(format!(
@@ -2335,16 +2394,27 @@ pub fn create(
                                 }
                             }
                         }
+                        }
                     }
                     first = false;
+                    cycle = cycle.wrapping_add(1);
                     // Sleep until the next periodic check in
                     // one-minute chunks, completing a pending
                     // VST3 swap (DAW had the plugin loaded
                     // during the update) at the first safe
                     // moment. One registry/file probe a
-                    // minute: negligible load.
+                    // minute: negligible load. The interval
+                    // carries up to ~5 minutes of jitter so
+                    // the fleet does not check in lockstep.
+                    let interval = updater::jittered_periodic_interval(
+                        (std::process::id() as u64)
+                            .wrapping_mul(2_654_435_761)
+                            ^ (updater::unix_now() as u64)
+                            ^ cycle.wrapping_mul(0x9E37_79B9));
+                    debug_assert!(
+                        interval >= updater::UPDATE_CHECK_INTERVAL);
                     let mut waited = std::time::Duration::ZERO;
-                    while waited < updater::UPDATE_CHECK_INTERVAL {
+                    while waited < interval {
                         if let Some(status) =
                             updater::complete_pending_vst3_swap() {
                             let line = record_check(&shared2, &status);

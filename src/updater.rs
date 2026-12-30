@@ -73,7 +73,24 @@
 //! asset or a newer version still installs, Reinstall /
 //! patch forces it, and a successful install clears the
 //! record), and a declined/failed install backs that exact
-//! asset off for a day (Update now bypasses).
+//! asset off for a day (Update now bypasses). If the
+//! installed fingerprint already equals the pending one, the
+//! install landed (a second instance can race the helper's
+//! bookkeeping and leave a stale failure note behind): that
+//! is success, the pending record is claimed and cleared
+//! atomically, and no failure note or diagnostics export is
+//! produced for it.
+//!
+//! Launching Reality catalog authority: when Launching
+//! Reality publishes a fresh catalog state (Documents/
+//! Launching Reality/state.json, LAUNCHING_REALITY_DIR
+//! overrides the folder) that already covers this app as
+//! current or owed, the background opening/periodic check
+//! skips its own GitHub request and lets the launcher own
+//! the catalog. Absent, stale, or unknown state changes
+//! nothing: the standalone check runs exactly as before.
+//! Explicit Check for updates / Reinstall / patch presses
+//! always go to GitHub; only the background check defers.
 
 use std::path::{Path, PathBuf};
 
@@ -99,6 +116,16 @@ pub const GUARD_MAX_SECS: i64 = 24 * 60 * 60;
 /// thread: negligible CPU, network, and battery.
 pub const UPDATE_CHECK_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(6 * 60 * 60);
+
+/// Periodic interval with up to ~5 minutes of jitter added
+/// (never subtracted, so checks never get more frequent
+/// than the base cadence). Spreads the fleet's background
+/// GitHub checks out instead of landing them together.
+/// Pure: the caller supplies the seed.
+pub fn jittered_periodic_interval(seed: u64) -> std::time::Duration {
+    UPDATE_CHECK_INTERVAL
+        + std::time::Duration::from_secs(seed % 301)
+}
 
 /// How long audio must stay quiet before a staged update
 /// installs itself mid-session.
@@ -533,17 +560,124 @@ pub fn record_installed_in(dir: &Path, fingerprint: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Atomically claim a state file by renaming it to a unique
+/// sibling: exactly one instance wins the rename, every
+/// other instance (and every repeat call) sees it already
+/// gone. Returns the claimed contents, trimmed, or None
+/// when the file was absent or already claimed. The claimed
+/// file is always removed, so claiming is idempotent and
+/// leaves nothing behind.
+fn claim_state_file(dir: &Path, name: &str) -> Option<String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let claimed = dir.join(format!(
+        "{name}.claimed-{}-{}",
+        std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    if std::fs::rename(dir.join(name), &claimed).is_err() {
+        return None;
+    }
+    let contents = read_trimmed(&claimed);
+    let _ = std::fs::remove_file(&claimed);
+    contents
+}
+
 /// Read (and clear) the failure note the install helper left, so
 /// a declined UAC prompt or a locked VST3 is explained on the
-/// next opening instead of failing silently.
+/// next opening instead of failing silently. The claim is
+/// atomic, so a second instance never reports the same note.
 pub fn take_failure_note_in(dir: &Path) -> Option<String> {
-    let note = read_trimmed(&dir.join(FAILURE_FILE))?;
-    let _ = std::fs::remove_file(dir.join(FAILURE_FILE));
-    Some(note)
+    claim_state_file(dir, FAILURE_FILE)
 }
 
 pub fn take_failure_note() -> Option<String> {
     take_failure_note_in(&state_dir())
+}
+
+/// What a previous install attempt left behind, reconciled
+/// once on opening before any failure is reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviousInstall {
+    /// Nothing pending and no failure note.
+    None,
+    /// The pending build is the installed build: the install
+    /// landed. Any failure note was stale (a second instance
+    /// raced the helper's bookkeeping) and has been cleared
+    /// with the pending record — success, no diagnostics
+    /// export, no failure status.
+    Landed(String),
+    /// A real failure note from the install helper.
+    Failed(String),
+}
+
+/// Pure landed test: both fingerprints recorded, non-empty,
+/// and exactly equal.
+pub fn installed_matches_pending(installed: Option<&str>,
+                                 pending: Option<&str>) -> bool {
+    match (installed.map(str::trim), pending.map(str::trim)) {
+        (Some(i), Some(p)) => !i.is_empty() && i == p,
+        _ => false,
+    }
+}
+
+/// Reconcile the previous install attempt in `dir`.
+///
+/// installed_fp == pending_fp means the pending install
+/// landed, whatever a leftover failure note claims: claim
+/// and clear the pending record, the stale failure note,
+/// and both auto-install guards (a success clears them,
+/// same as `record_installed_in`), plus a staged record
+/// naming that same fingerprint, and report success. Every
+/// clear is an atomic claim, so two instances reconciling
+/// at once — or one instance reconciling twice — clear
+/// each record exactly once and never resurrect it.
+///
+/// Otherwise a failure note, if any, is claimed and
+/// returned once for the caller to report; the pending
+/// record stays for `apply_check_in` to re-offer from.
+pub fn reconcile_previous_install_in(dir: &Path) -> PreviousInstall {
+    let installed = read_trimmed(&dir.join(INSTALLED_FILE));
+    let pending = read_trimmed(&dir.join(PENDING_FILE));
+    if installed_matches_pending(installed.as_deref(),
+                                 pending.as_deref()) {
+        let fp = installed.unwrap_or_default();
+        // Claim the pending record; a second instance may
+        // already have claimed it, which is the same success.
+        // If the claimed record names a different build, a
+        // newer install started between the read and the
+        // claim: put its pending record back (unless one is
+        // already there) and fall through to the failure
+        // path instead of clearing the new attempt's state.
+        if let Some(claimed) = claim_state_file(dir, PENDING_FILE) {
+            if claimed != fp {
+                if !dir.join(PENDING_FILE).exists() {
+                    let _ = write_state(dir, PENDING_FILE, &claimed);
+                }
+                return match take_failure_note_in(dir) {
+                    Some(note) => PreviousInstall::Failed(note),
+                    None => PreviousInstall::None,
+                };
+            }
+        }
+        let _ = claim_state_file(dir, FAILURE_FILE);
+        let _ = claim_state_file(dir, BACKOFF_FILE);
+        let _ = claim_state_file(dir, ROLLED_BACK_FILE);
+        // A staging of the build that just landed is spent.
+        let staged_fp = std::fs::read_to_string(dir.join(STAGED_FILE))
+            .ok()
+            .and_then(|t| t.lines().next().map(|l| l.trim().to_string()));
+        if staged_fp.as_deref() == Some(fp.as_str()) {
+            let _ = claim_state_file(dir, STAGED_FILE);
+        }
+        return PreviousInstall::Landed(fp);
+    }
+    match take_failure_note_in(dir) {
+        Some(note) => PreviousInstall::Failed(note),
+        None => PreviousInstall::None,
+    }
+}
+
+pub fn reconcile_previous_install() -> PreviousInstall {
+    reconcile_previous_install_in(&state_dir())
 }
 
 /// Where the editor writes the pre-install parameter snapshot
@@ -634,10 +768,276 @@ pub fn apply_check_in(dir: &Path, current: &str,
 }
 
 /// On-opening / manual update check. Standalone only.
+/// Never gated by the Launching Reality deferral below:
+/// an explicit Check press always asks GitHub.
 pub fn check_for_update(current: &str) -> Result<CheckOutcome, String> {
     require_standalone()?;
     let info = fetch_latest()?;
     Ok(apply_check_in(&state_dir(), current, info))
+}
+
+// ---- Launching Reality catalog authority ----
+//
+// Launching Reality publishes its fleet catalog to
+// <Documents>/Launching Reality/state.json
+// (LAUNCHING_REALITY_DIR overrides that folder):
+//   { "generated_at": <epoch|RFC3339>,
+//     "catalog": { "last_success_at": <epoch|RFC3339>,
+//                  "stale_reason": null | "..." },
+//     "apps": [ { "id": "...", "label": "...",
+//                 "installed_version": "...",
+//                 "latest_version": "...",
+//                 "update_state": "current|owed|unknown" } ] }
+// A fresh state (generated within ~20 minutes, catalog
+// last successful within ~30 minutes, no stale reason)
+// covering this app as current or owed is authoritative
+// for the background check: skip the GitHub request.
+// Anything absent, stale, malformed, or unknown defers
+// nothing — the standalone check runs unchanged.
+
+/// Freshness window for the state file itself.
+pub const LR_GENERATED_MAX_AGE_SECS: i64 = 20 * 60;
+/// Freshness window for the catalog's last success.
+pub const LR_CATALOG_MAX_AGE_SECS: i64 = 30 * 60;
+/// Clock-skew allowance for timestamps slightly ahead.
+const LR_FUTURE_SKEW_SECS: i64 = 120;
+/// Minimum spacing between deferral log lines in one
+/// process, so a long-running standalone does not repeat
+/// the same skip line every cycle.
+pub const LR_LOG_THROTTLE_SECS: i64 = 30 * 60;
+
+/// A fresh Launching Reality verdict for this app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LrDeferral {
+    /// "current" or "owed", as published.
+    pub update_state: String,
+    pub latest_version: Option<String>,
+    pub generated_age_secs: i64,
+    pub catalog_age_secs: i64,
+}
+
+/// Whether a deferral may be logged again yet (pure).
+pub fn lr_log_due(last_logged_epoch: Option<i64>, now: i64) -> bool {
+    match last_logged_epoch {
+        None => true,
+        Some(last) => now - last >= LR_LOG_THROTTLE_SECS,
+    }
+}
+
+/// Where Launching Reality publishes state.json. The
+/// override names the folder holding it (a path already
+/// ending in state.json is taken as the file itself).
+pub fn lr_state_path_from(override_dir: Option<&str>,
+                          documents: &Path) -> PathBuf {
+    if let Some(dir) = override_dir.map(str::trim)
+        .filter(|d| !d.is_empty()) {
+        let path = PathBuf::from(dir);
+        if path.file_name().map(|n| n == "state.json")
+            .unwrap_or(false) {
+            return path;
+        }
+        return path.join("state.json");
+    }
+    documents.join("Launching Reality").join("state.json")
+}
+
+fn documents_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        // The real Documents folder (registry-resolved, it
+        // may be redirected), same as Downloads.
+        if let Some(dir) = registry_read(
+            HKCU,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            "Personal")
+        {
+            if !dir.is_empty() {
+                return PathBuf::from(dir);
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            return PathBuf::from(profile).join("Documents");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join("Documents");
+    }
+    PathBuf::from(".").join("Documents")
+}
+
+pub fn lr_state_path() -> PathBuf {
+    lr_state_path_from(
+        std::env::var("LAUNCHING_REALITY_DIR").ok().as_deref(),
+        &documents_dir())
+}
+
+/// Parse a published timestamp: epoch seconds (or
+/// milliseconds) as a number or numeric string, or an
+/// RFC3339 date-time. Anything else is unknown.
+fn parse_epoch_value(value: &serde_json::Value) -> Option<i64> {
+    if let Some(n) = value.as_i64() {
+        return Some(epoch_seconds(n));
+    }
+    if let Some(f) = value.as_f64() {
+        if f.is_finite() {
+            return Some(epoch_seconds(f as i64));
+        }
+        return None;
+    }
+    let text = value.as_str()?.trim();
+    if let Ok(n) = text.parse::<i64>() {
+        return Some(epoch_seconds(n));
+    }
+    parse_rfc3339(text)
+}
+
+fn epoch_seconds(n: i64) -> i64 {
+    // Milliseconds since the epoch are ~1.7e12 today,
+    // seconds ~1.7e9; split well clear of both.
+    if n.abs() > 100_000_000_000 { n / 1000 } else { n }
+}
+
+fn parse_rfc3339(text: &str) -> Option<i64> {
+    // YYYY-MM-DD[T ]HH:MM:SS(.frac)?(Z|±HH:MM|±HHMM)?
+    let bytes = text.as_bytes();
+    if bytes.len() < 19
+        || bytes[4] != b'-' || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b't'
+            && bytes[10] != b' ')
+        || bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let num = |from: usize, len: usize| -> Option<i64> {
+        text.get(from..from + len)?.parse().ok()
+    };
+    let (year, month, day) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (hour, minute, second) =
+        (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day)
+        || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut rest = &text[19..];
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits = frac.len()
+            - frac.trim_start_matches(|c: char| c.is_ascii_digit())
+                .len();
+        if digits == 0 {
+            return None;
+        }
+        rest = &frac[digits..];
+    }
+    let offset_secs = if rest.is_empty()
+        || rest.eq_ignore_ascii_case("z") {
+        0
+    } else {
+        let (sign, digits) = match rest.as_bytes()[0] {
+            b'+' => (1i64, &rest[1..]),
+            b'-' => (-1i64, &rest[1..]),
+            _ => return None,
+        };
+        let digits: String = digits.chars()
+            .filter(|c| *c != ':').collect();
+        if digits.len() != 4
+            || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let oh: i64 = digits[..2].parse().ok()?;
+        let om: i64 = digits[2..].parse().ok()?;
+        if oh > 23 || om > 59 {
+            return None;
+        }
+        sign * (oh * 3600 + om * 60)
+    };
+    Some(days_from_civil(year, month, day) * 86_400
+        + hour * 3600 + minute * 60 + second - offset_secs)
+}
+
+fn fresh_age(now: i64, then: i64, max_age: i64) -> Option<i64> {
+    let age = now - then;
+    if (-LR_FUTURE_SKEW_SECS..=max_age).contains(&age) {
+        Some(age.max(0))
+    } else {
+        None
+    }
+}
+
+fn normalize_app_key(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn is_this_app(app: &serde_json::Value) -> bool {
+    ["id", "label"].iter().any(|key| {
+        app[key].as_str()
+            .map(|s| normalize_app_key(s)
+                .contains("masteringreality"))
+            .unwrap_or(false)
+    })
+}
+
+/// Pure deferral decision over a parsed state.json.
+/// Some only when the state is fresh, the catalog is
+/// fresh with no stale reason, and this app is published
+/// current or owed (with an installed version matching
+/// this copy, when one is published). Every other shape
+/// — absent fields, stale, unknown, another app — is
+/// None and the standalone check runs unchanged.
+pub fn lr_deferral_decision(state: &serde_json::Value,
+                            current_version: &str,
+                            now: i64) -> Option<LrDeferral> {
+    let generated_age = fresh_age(
+        now, parse_epoch_value(&state["generated_at"])?,
+        LR_GENERATED_MAX_AGE_SECS)?;
+    let catalog = &state["catalog"];
+    if !catalog.is_object() {
+        return None;
+    }
+    match &catalog["stale_reason"] {
+        serde_json::Value::Null => {}
+        serde_json::Value::String(s) if s.trim().is_empty() => {}
+        _ => return None,
+    }
+    let catalog_age = fresh_age(
+        now, parse_epoch_value(&catalog["last_success_at"])?,
+        LR_CATALOG_MAX_AGE_SECS)?;
+    let app = state["apps"].as_array()?
+        .iter().find(|a| is_this_app(a))?;
+    let update_state = app["update_state"].as_str()?
+        .trim().to_ascii_lowercase();
+    if update_state != "current" && update_state != "owed" {
+        return None;
+    }
+    if let Some(installed) = app["installed_version"].as_str()
+        .map(str::trim).filter(|s| !s.is_empty()) {
+        let installed = installed.strip_prefix('v')
+            .unwrap_or(installed);
+        if installed != current_version {
+            // The catalog entry is for a different copy;
+            // it says nothing authoritative about this one.
+            return None;
+        }
+    }
+    Some(LrDeferral {
+        update_state,
+        latest_version: app["latest_version"].as_str()
+            .map(str::trim).filter(|s| !s.is_empty())
+            .map(|s| s.strip_prefix('v').unwrap_or(s).to_string()),
+        generated_age_secs: generated_age,
+        catalog_age_secs: catalog_age,
+    })
+}
+
+/// The current Launching Reality deferral for this copy,
+/// if a fresh authoritative state is published. A missing
+/// or unreadable file is simply no deferral.
+pub fn lr_deferral(current_version: &str) -> Option<LrDeferral> {
+    let text = std::fs::read_to_string(lr_state_path()).ok()?;
+    let state: serde_json::Value =
+        serde_json::from_str(&text).ok()?;
+    lr_deferral_decision(&state, current_version, unix_now())
 }
 
 /// SHA-256 (FIPS 180-4), implemented here so installer
@@ -2860,6 +3260,175 @@ mod updater_tests {
     }
 
     #[test]
+    fn landed_install_clears_stale_failure_as_success() {
+        // Second-instance race: the install landed
+        // (installed_fp == pending_fp) but a stale failure
+        // note, both guards, and a spent staging survive.
+        // Reconciling is success: everything stale is
+        // claimed and cleared, nothing is reported failed.
+        let dir = temp_state_dir();
+        let rel = info("0.2.5", 100, "t1", "sha256:aaa");
+        write_state(&dir, INSTALLED_FILE, &rel.fingerprint()).unwrap();
+        record_pending_in(&dir, &rel).unwrap();
+        write_state(&dir, FAILURE_FILE, "stale failure").unwrap();
+        write_state(&dir, BACKOFF_FILE, "x").unwrap();
+        write_state(&dir, ROLLED_BACK_FILE, "x").unwrap();
+        record_staged_in(&dir, &rel, &dir.join("setup.exe")).unwrap();
+        assert_eq!(reconcile_previous_install_in(&dir),
+                   PreviousInstall::Landed(rel.fingerprint()));
+        for name in [PENDING_FILE, FAILURE_FILE, BACKOFF_FILE,
+                     ROLLED_BACK_FILE, STAGED_FILE] {
+            assert!(!dir.join(name).exists(), "{name} not cleared");
+        }
+        // The installed baseline stays; no claimed leftovers.
+        assert_eq!(read_trimmed(&dir.join(INSTALLED_FILE)).as_deref(),
+                   Some(rel.fingerprint().as_str()));
+        assert!(std::fs::read_dir(&dir).unwrap()
+            .all(|e| !e.unwrap().file_name()
+                .to_string_lossy().contains(".claimed-")));
+        // Idempotent: a second instance / second call sees
+        // nothing to report — no failure, no dump trigger.
+        assert_eq!(reconcile_previous_install_in(&dir),
+                   PreviousInstall::None);
+        assert_eq!(take_failure_note_in(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unlanded_install_still_reports_failure_once() {
+        let dir = temp_state_dir();
+        let old = info("0.2.5", 100, "t1", "sha256:aaa");
+        let new = info("0.2.5", 101, "t2", "sha256:bbb");
+        write_state(&dir, INSTALLED_FILE, &old.fingerprint()).unwrap();
+        record_pending_in(&dir, &new).unwrap();
+        write_state(&dir, FAILURE_FILE, "declined").unwrap();
+        assert_eq!(reconcile_previous_install_in(&dir),
+                   PreviousInstall::Failed("declined".into()));
+        // Pending stays for apply_check_in to re-offer from,
+        // and the note is reported exactly once.
+        assert_eq!(read_trimmed(&dir.join(PENDING_FILE)).as_deref(),
+                   Some(new.fingerprint().as_str()));
+        assert_eq!(reconcile_previous_install_in(&dir),
+                   PreviousInstall::None);
+        // Empty/absent fingerprints never read as landed.
+        assert!(!installed_matches_pending(Some(""), Some("")));
+        assert!(!installed_matches_pending(None, Some("x")));
+        assert!(!installed_matches_pending(Some("x"), None));
+        assert!(installed_matches_pending(Some(" x "), Some("x")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn lr_state(generated: serde_json::Value,
+                last_success: serde_json::Value,
+                stale_reason: serde_json::Value,
+                update_state: &str) -> serde_json::Value {
+        serde_json::json!({
+            "generated_at": generated,
+            "catalog": {
+                "last_success_at": last_success,
+                "stale_reason": stale_reason,
+            },
+            "apps": [
+                {"id": "homestead", "label": "Homestead",
+                 "installed_version": "1.0.0",
+                 "latest_version": "1.0.0",
+                 "update_state": "current"},
+                {"id": "mastering-reality",
+                 "label": "Mastering Reality",
+                 "installed_version": "0.2.5",
+                 "latest_version": "0.2.5",
+                 "update_state": update_state},
+            ],
+        })
+    }
+
+    #[test]
+    fn lr_fresh_current_or_owed_defers_background_check() {
+        let now = 1_800_000_000;
+        for state in ["current", "owed"] {
+            let got = lr_deferral_decision(
+                &lr_state(now.into(), now.into(),
+                          serde_json::Value::Null, state),
+                "0.2.5", now).unwrap();
+            assert_eq!(got.update_state, state);
+            assert_eq!(got.latest_version.as_deref(), Some("0.2.5"));
+            assert_eq!(got.generated_age_secs, 0);
+            assert_eq!(got.catalog_age_secs, 0);
+        }
+        // Boundary ages still defer; one second past, not.
+        let edge = lr_state(
+            (now - LR_GENERATED_MAX_AGE_SECS).into(),
+            (now - LR_CATALOG_MAX_AGE_SECS).into(),
+            serde_json::Value::Null, "current");
+        assert!(lr_deferral_decision(&edge, "0.2.5", now).is_some());
+        let past = lr_state(
+            (now - LR_GENERATED_MAX_AGE_SECS - 1).into(),
+            now.into(), serde_json::Value::Null, "current");
+        assert!(lr_deferral_decision(&past, "0.2.5", now).is_none());
+        let past = lr_state(
+            now.into(),
+            (now - LR_CATALOG_MAX_AGE_SECS - 1).into(),
+            serde_json::Value::Null, "current");
+        assert!(lr_deferral_decision(&past, "0.2.5", now).is_none());
+        // RFC3339, epoch-ms, and numeric-string timestamps
+        // all read as the same fresh instant.
+        let rfc = lr_state(
+            "2027-01-15T08:00:00Z".into(),
+            "2027-01-15T03:00:00-05:00".into(),
+            serde_json::Value::Null, "current");
+        assert!(lr_deferral_decision(
+            &rfc, "0.2.5", now).is_some(), "{rfc}");
+        let ms = lr_state(
+            (now * 1000).into(), now.to_string().into(),
+            "".into(), "owed");
+        assert!(lr_deferral_decision(&ms, "0.2.5", now).is_some());
+    }
+
+    #[test]
+    fn lr_stale_unknown_or_absent_never_defers() {
+        let now = 1_800_000_000;
+        // Stale reason, unknown state, garbage timestamps,
+        // and far-future timestamps all stand aside.
+        for state in [
+            lr_state(now.into(), now.into(),
+                     "catalog fetch failed".into(), "current"),
+            lr_state(now.into(), now.into(),
+                     serde_json::Value::Null, "unknown"),
+            lr_state("soon".into(), now.into(),
+                     serde_json::Value::Null, "current"),
+            lr_state((now + 3600).into(), now.into(),
+                     serde_json::Value::Null, "current"),
+            serde_json::json!({}),
+            serde_json::json!({"generated_at": now,
+                               "catalog": {"last_success_at": now},
+                               "apps": []}),
+        ] {
+            assert!(lr_deferral_decision(&state, "0.2.5", now)
+                    .is_none(), "{state}");
+        }
+        // An entry for a different installed copy is not
+        // authoritative for this one.
+        let other = lr_state(now.into(), now.into(),
+                             serde_json::Value::Null, "current");
+        assert!(lr_deferral_decision(&other, "0.2.6", now).is_none());
+        // Log throttle: first line, then held for 30 min.
+        assert!(lr_log_due(None, now));
+        assert!(!lr_log_due(Some(now), now + 60));
+        assert!(lr_log_due(Some(now), now + LR_LOG_THROTTLE_SECS));
+        // Path: Documents default, folder override, and a
+        // full state.json override.
+        let docs = Path::new("/docs");
+        assert_eq!(lr_state_path_from(None, docs),
+                   docs.join("Launching Reality/state.json"));
+        assert_eq!(lr_state_path_from(Some("/lr"), docs),
+                   Path::new("/lr/state.json"));
+        assert_eq!(lr_state_path_from(Some("/lr/state.json"), docs),
+                   Path::new("/lr/state.json"));
+        assert_eq!(lr_state_path_from(Some("  "), docs),
+                   docs.join("Launching Reality/state.json"));
+    }
+
+    #[test]
     fn sha256_matches_standard_vectors() {
         assert_eq!(sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
@@ -3002,6 +3571,16 @@ mod updater_tests {
         // wait a full minute.
         assert_eq!(UPDATE_CHECK_INTERVAL,
                    std::time::Duration::from_secs(6 * 60 * 60));
+        // Jitter adds 0..=~5 minutes, never subtracts.
+        for seed in [0u64, 1, 300, 301, u64::MAX] {
+            let got = jittered_periodic_interval(seed);
+            assert!(got >= UPDATE_CHECK_INTERVAL
+                    && got <= UPDATE_CHECK_INTERVAL
+                        + std::time::Duration::from_secs(300),
+                    "seed {seed}: {got:?}");
+        }
+        assert_eq!(jittered_periodic_interval(0),
+                   UPDATE_CHECK_INTERVAL);
         assert_eq!(STAGED_QUIET,
                    std::time::Duration::from_secs(60));
         // Silence (-70) installs immediately; audio above
