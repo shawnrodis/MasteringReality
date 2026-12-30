@@ -83,9 +83,9 @@
 //!
 //! Launching Reality catalog authority: when Launching
 //! Reality publishes a fresh catalog state (Documents/
-//! Launching Reality/state.json; on macOS, Library/
-//! Application Support/Launching Reality/state.json first,
-//! Documents only as fallback; LAUNCHING_REALITY_DIR
+//! Launching Reality/state.json on Windows; on macOS
+//! only ~/Library/Application Support/Launching Reality/
+//! state.json, never Documents; LAUNCHING_REALITY_DIR
 //! overrides the folder) that already covers this app as
 //! current or owed, the background opening/periodic check
 //! skips its own GitHub request and lets the launcher own
@@ -783,10 +783,10 @@ pub fn check_for_update(current: &str) -> Result<CheckOutcome, String> {
 // ---- Launching Reality catalog authority ----
 //
 // Launching Reality publishes its fleet catalog to
-// <Documents>/Launching Reality/state.json — on macOS to
-// ~/Library/Application Support/Launching Reality/
-// state.json, with Documents kept only as a fallback for
-// older installs (LAUNCHING_REALITY_DIR overrides):
+// <Documents>/Launching Reality/state.json on Windows —
+// on macOS only ~/Library/Application Support/Launching
+// Reality/state.json, never Documents (LAUNCHING_REALITY_DIR
+// overrides):
 //   { "generated_at": <epoch|RFC3339>,
 //     "catalog": { "last_success_at": <epoch|RFC3339>,
 //                  "stale_reason": null | "..." },
@@ -834,8 +834,8 @@ pub fn lr_log_due(last_logged_epoch: Option<i64>, now: i64) -> bool {
 /// override names the folder holding it (a path already
 /// ending in state.json is taken as the file itself) and
 /// is exclusive. With an Application Support folder
-/// (macOS) that location comes first and Documents is
-/// only a fallback; without one, Documents only.
+/// (macOS) that is the only location; without one,
+/// Documents only.
 pub fn lr_state_candidates_from(
     override_dir: Option<&str>,
     documents: &Path,
@@ -850,21 +850,22 @@ pub fn lr_state_candidates_from(
         }
         return vec![path.join("state.json")];
     }
-    let mut candidates = Vec::new();
+    // Application Support is passed only on macOS, and
+    // there it is the ONLY candidate: no Documents
+    // fallback, so a missing/stale AppSupport state is
+    // reported honestly instead of reading a stale
+    // Documents copy (and never TCC-prompts).
     if let Some(support) = app_support {
-        candidates.push(support.join("Launching Reality")
-            .join("state.json"));
+        return vec![support.join("Launching Reality")
+            .join("state.json")];
     }
-    candidates.push(documents.join("Launching Reality")
-        .join("state.json"));
-    candidates
+    vec![documents.join("Launching Reality")
+        .join("state.json")]
 }
 
-/// First candidate that exists, else the last (fallback)
-/// candidate. Probing stops at the first hit, so on
-/// macOS the Documents fallback is never touched — even
-/// a stat there can raise a TCC prompt — while the
-/// Application Support file is present.
+/// First candidate that exists, else the last candidate.
+/// On macOS the list holds only the Application Support
+/// path, so Documents is never probed at all.
 pub fn pick_lr_state_path(
     candidates: &[PathBuf],
     exists: impl Fn(&Path) -> bool,
@@ -903,11 +904,11 @@ fn documents_dir() -> PathBuf {
 }
 
 pub fn lr_state_path() -> PathBuf {
-    // macOS moved to Application Support (Documents draws
-    // TCC prompts); documents_dir() only builds a path —
-    // the fallback is probed solely when the new location
-    // has no file. Other platforms: Documents only.
-    let app_support = if cfg!(target_os = "macos") {
+    // macOS: Application Support only; documents_dir()
+    // is not even called, so no Documents path is
+    // constructed. Other platforms: Documents only.
+    let is_macos = cfg!(target_os = "macos");
+    let app_support = if is_macos {
         std::env::var("HOME").ok().map(|home| {
             PathBuf::from(home)
                 .join("Library/Application Support")
@@ -915,9 +916,14 @@ pub fn lr_state_path() -> PathBuf {
     } else {
         None
     };
+    let documents = if is_macos {
+        PathBuf::new()
+    } else {
+        documents_dir()
+    };
     let candidates = lr_state_candidates_from(
         std::env::var("LAUNCHING_REALITY_DIR").ok().as_deref(),
-        &documents_dir(),
+        &documents,
         app_support.as_deref());
     pick_lr_state_path(&candidates, |path| path.exists())
 }
@@ -1085,10 +1091,49 @@ pub fn lr_deferral_decision(state: &serde_json::Value,
 /// if a fresh authoritative state is published. A missing
 /// or unreadable file is simply no deferral.
 pub fn lr_deferral(current_version: &str) -> Option<LrDeferral> {
-    let text = std::fs::read_to_string(lr_state_path()).ok()?;
+    let path = lr_state_path();
+    log_lr_selection(&path);
+    let text = std::fs::read_to_string(&path).ok()?;
     let state: serde_json::Value =
         serde_json::from_str(&text).ok()?;
     lr_deferral_decision(&state, current_version, unix_now())
+}
+
+/// Log the chosen LR state source + age on selection
+/// change only (source/path/age-bucket), warning when
+/// absent or stale (>3600s) with the reason. No spam.
+fn log_lr_selection(path: &std::path::Path) {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+    let age = std::fs::metadata(path)
+        .and_then(|m| m.modified()).ok()
+        .and_then(|t| std::time::SystemTime::now()
+            .duration_since(t).ok())
+        .map(|d| d.as_secs());
+    let bucket = match age {
+        None => "absent",
+        Some(a) if a <= 20 * 60 => "fresh",
+        Some(a) if a <= 3600 => "aging",
+        Some(_) => "stale",
+    };
+    let source = crate::diag::app_dir_source(path);
+    let key = format!("{}|{source}|{bucket}", path.display());
+    let changed = LAST.lock().map(|mut last| {
+        let changed = last.as_deref() != Some(key.as_str());
+        if changed { *last = Some(key); }
+        changed
+    }).unwrap_or(false);
+    if !changed { return; }
+    crate::diag::log_line(format!(
+        "lr-state selection source={source} path={} state_age={} bucket={bucket} purpose=update-deferral{}",
+        path.display(),
+        age.map(|a| format!("{a}s"))
+            .unwrap_or_else(|| "absent".into()),
+        match bucket {
+            "absent" => " stale_reason=no state.json in the chosen base; standalone check runs (macOS never falls back to ~/Documents)",
+            "stale" => " stale_reason=state.json older than 3600s; LR heartbeat/catalog not refreshing it",
+            _ => "",
+        }));
 }
 
 /// SHA-256 (FIPS 180-4), implemented here so installer
@@ -3480,7 +3525,7 @@ mod updater_tests {
         assert!(!lr_log_due(Some(now), now + 60));
         assert!(lr_log_due(Some(now), now + LR_LOG_THROTTLE_SECS));
         // Paths: Documents only off macOS; Application
-        // Support first with Documents fallback on macOS;
+        // Support ONLY on macOS (no Documents fallback);
         // the override (folder or full state.json path) is
         // exclusive either way, blank means no override.
         let docs = Path::new("/docs");
@@ -3495,7 +3540,7 @@ mod updater_tests {
         assert_eq!(
             lr_state_candidates_from(
                 None, docs, Some(support)),
-            vec![support_state.clone(), docs_state.clone()]);
+            vec![support_state.clone()]);
         assert_eq!(
             lr_state_candidates_from(
                 Some("/lr"), docs, Some(support)),
@@ -3507,10 +3552,13 @@ mod updater_tests {
         assert_eq!(
             lr_state_candidates_from(
                 Some("  "), docs, Some(support)),
-            vec![support_state.clone(), docs_state.clone()]);
-        // Pick: first existing wins and probing stops
-        // there, so the Documents fallback is untouched
-        // while the Application Support file exists.
+            vec![support_state.clone()]);
+        // Guard: no macOS candidate is a Documents path.
+        assert!(lr_state_candidates_from(
+            None, docs, Some(support)).iter().all(|p|
+            !p.components().any(|c|
+                c.as_os_str() == "Documents")));
+        // Pick: first existing wins, probing stops there.
         let both = vec![support_state.clone(),
                         docs_state.clone()];
         let probes = AtomicUsize::new(0);
@@ -3524,8 +3572,8 @@ mod updater_tests {
         assert_eq!(
             pick_lr_state_path(&both, |p| p == docs_state),
             docs_state);
-        // None existing: the fallback candidate, whose
-        // read simply fails like a missing file always did.
+        // None existing: the last candidate, whose read
+        // simply fails like a missing file always did.
         assert_eq!(
             pick_lr_state_path(&both, |_| false),
             docs_state);

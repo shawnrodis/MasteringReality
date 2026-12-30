@@ -12,8 +12,11 @@
 //! - No audio content is ever logged: event names, settings
 //!   state, file names, and measurements only.
 //! - On by default; the toggle lives in the Manual panel and
-//!   persists in Documents/Mastering Reality, next to the user
-//!   presets. The log rotates at about 1 MB (one backup kept).
+//!   persists next to the user presets: Documents/Mastering
+//!   Reality on Windows, ~/Library/Application Support/
+//!   Mastering Reality on macOS (Documents is TCC-protected
+//!   there and is never touched). The log rotates at about
+//!   1 MB (one backup kept).
 //! - A panic (standalone or plugin) also writes a timestamped
 //!   crash report to the real Downloads folder, best-effort,
 //!   never overwriting an earlier one, and chains to whatever
@@ -199,7 +202,51 @@ pub fn shell_execute_runas(_file: &str, _params: &str)
     Err("elevation is Windows-only".into())
 }
 
-/// Documents/Mastering Reality (same folder as user presets).
+/// Pure app-dir decision: macOS is ~/Library/Application
+/// Support/Mastering Reality and Documents is never even
+/// constructed; other platforms keep Documents/Mastering
+/// Reality exactly as before.
+pub fn app_dir_for(is_macos: bool,
+                   home: Option<&std::path::Path>,
+                   userprofile: Option<&std::path::Path>)
+    -> PathBuf {
+    if is_macos {
+        return home.map(|h| h.join("Library")
+                .join("Application Support")
+                .join("Mastering Reality"))
+            .unwrap_or_else(|| PathBuf::from("Library")
+                .join("Application Support")
+                .join("Mastering Reality"));
+    }
+    let docs = userprofile.map(|p| p.join("Documents"))
+        .or_else(|| home.map(|h| h.join("Documents")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    docs.join("Mastering Reality")
+}
+
+pub fn app_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from)
+        .filter(|h| !h.as_os_str().is_empty());
+    let profile = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .filter(|h| !h.as_os_str().is_empty());
+    app_dir_for(cfg!(target_os = "macos"),
+        home.as_deref(), profile.as_deref())
+}
+
+/// Source label for the chosen app dir (pure).
+pub fn app_dir_source(path: &std::path::Path) -> &'static str {
+    if path.components().any(|c| c.as_os_str() == "Documents") {
+        "documents"
+    } else if path.components().any(|c|
+        c.as_os_str() == "Application Support") {
+        "application_support"
+    } else {
+        "other"
+    }
+}
+
+/// Log dir = app dir (same folder as user presets).
 /// MASTERING_REALITY_LOG_DIR overrides it (tests, support).
 pub fn log_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("MASTERING_REALITY_LOG_DIR") {
@@ -207,11 +254,7 @@ pub fn log_dir() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    let docs = std::env::var("USERPROFILE")
-        .map(|p| PathBuf::from(p).join("Documents"))
-        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join("Documents")))
-        .unwrap_or_else(|_| PathBuf::from("."));
-    docs.join("Mastering Reality")
+    app_dir()
 }
 
 pub fn log_path() -> PathBuf {
@@ -253,6 +296,13 @@ pub fn init(version: &str) {
                 .unwrap_or_else(|| "unknown".into()),
             if enabled() { "on" } else { "off" },
         ));
+        log_line(format!(
+            "paths: source={} app_dir={} purpose=log/presets/prefs{}",
+            app_dir_source(&app_dir()),
+            app_dir().display(),
+            if cfg!(target_os = "macos") {
+                " legacy=~/Documents/Mastering Reality purpose=pre-move log/presets decision=never statted/read/written/scanned"
+            } else { "" }));
         startup_state_line();
         flush_force();
     });
@@ -1805,4 +1855,20 @@ mod tests {
         let again = w.observe(2.5, 80.0).unwrap();
         assert!(again.contains("2 more stall(s)"), "{again}");
     }
+    #[test]
+    fn macos_app_dir_never_documents() {
+        let home = std::path::Path::new("/home/example");
+        let mac = app_dir_for(true, Some(home), Some(home));
+        assert_eq!(mac, PathBuf::from(
+            "/home/example/Library/Application Support/Mastering Reality"));
+        assert!(!mac.components().any(|c|
+            c.as_os_str() == "Documents"));
+        assert_eq!(app_dir_source(&mac), "application_support");
+        assert_eq!(app_dir_for(false, Some(home), Some(home)),
+            PathBuf::from(
+                "/home/example/Documents/Mastering Reality"));
+        assert!(!app_dir_for(true, None, None)
+            .components().any(|c| c.as_os_str() == "Documents"));
+    }
+
 }

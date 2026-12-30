@@ -55,7 +55,7 @@ Roughly in signal order:
 - **Presets.** Genre starting points (rock, pop, hip-hop, EDM, jazz,
   classical, podcast, a long list of metal subgenres, and more), all
   targeting -14 LUFS / -1.0 dBTP. Your own presets save as JSON in
-  `Documents/Mastering Reality/Presets`.
+  `Mastering Reality/Presets (Documents on Windows, ~/Library/Application Support on Mac)`.
 
 There are also guardrails throughout: capped auto corrections,
 warnings for deep gain reduction or excess drive, an INPUT LEVEL
@@ -285,7 +285,7 @@ panel, in the standalone and the VST3) records startup/build,
 host sample rate/block size, preset/reference loads, auto
 learn/lock timings, Advisor and update events, ceiling/clip
 summaries, and errors — no audio. It lives in
-`Documents/Mastering Reality/mastering-reality.log` and rotates
+`Mastering Reality/mastering-reality.log (Documents on Windows, ~/Library/Application Support on Mac)` and rotates
 at about 1 MB. If it crashes, a timestamped
 `MasteringReality-crash-….log` report (version/build, host,
 panic, backtrace, recent log) is written to your Downloads

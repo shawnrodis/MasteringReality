@@ -1,5 +1,5 @@
 //! Preset system: factory presets for all major genres plus user
-//! presets saved as JSON in Documents/Mastering Reality/Presets.
+//! presets saved as JSON in Mastering Reality/Presets (Documents on Windows, ~/Library/Application Support on macOS).
 //! Values are plain parameter values keyed by parameter id; applying
 //! a preset first resets every parameter to its default, then sets
 //! the preset's values (room corrector included — it's Shawn's room).
@@ -249,13 +249,11 @@ pub fn factory_presets() -> Vec<Preset> {
     ]
 }
 
-/// Documents/Mastering Reality/Presets (per-user, standard location).
+/// Mastering Reality/Presets under the app dir: Documents
+/// on Windows, ~/Library/Application Support on macOS
+/// (never Documents there — TCC-protected).
 pub fn user_preset_dir() -> PathBuf {
-    let docs = std::env::var("USERPROFILE")
-        .map(|p| PathBuf::from(p).join("Documents"))
-        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join("Documents")))
-        .unwrap_or_else(|_| PathBuf::from("."));
-    docs.join("Mastering Reality").join("Presets")
+    crate::diag::app_dir().join("Presets")
 }
 
 pub fn list_user_presets() -> Vec<Preset> {
