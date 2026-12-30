@@ -4063,7 +4063,20 @@ pub fn create(
                             d.insert_temp(q_id, question);
                         });
                     });
-                    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                    // Static panel: repaint at the idle cadence
+                    // unless a request/model-list load is in
+                    // flight (typing repaints on input events).
+                    // This was a flat 33 ms — 30 fps forever
+                    // while the advisor sat open.
+                    let advisor_busy = shared.lock()
+                        .map(|sh| sh.advisor_busy
+                            || sh.advisor_models_state == 1)
+                        .unwrap_or(false);
+                    ctx.request_repaint_after(
+                        std::time::Duration::from_millis(
+                            repaint_ms(false,
+                                advisor_busy || update_busy,
+                                false)));
                     return;
                 }
 
@@ -4149,7 +4162,11 @@ pub fn create(
                             }
                         });
                     });
-                    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                    // Static text: idle cadence, not 30 fps
+                    // while the manual sits open.
+                    ctx.request_repaint_after(
+                        std::time::Duration::from_millis(
+                            repaint_ms(false, update_busy, false)));
                     return;
                 }
 
