@@ -309,6 +309,14 @@ fn stored_progress(ctx: &egui::Context, start_key: &str,
     }
 }
 
+/// Seconds since a stored learn/render start temp, for the
+/// transition log line that ends it. Editor thread only.
+fn elapsed_since(ctx: &egui::Context, start_key: &str) -> f64 {
+    let now = ctx.input(|i| i.time);
+    ctx.data(|d| d.get_temp::<f64>(egui::Id::new(start_key)))
+        .map(|start| (now - start).max(0.0)).unwrap_or(0.0)
+}
+
 /// Per-knob gesture state, persisted across frames in egui temp
 /// data (keyed by parameter name). `raw` is the unsnapped
 /// normalized position.
@@ -2517,11 +2525,18 @@ pub fn create(
                 if let Some(prev) = ctx.data(|d|
                     d.get_temp::<(bool, bool, bool, bool)>(state_id)) {
                     if prev.0 != state.0 {
-                        diag::log_line(if state.0 {
-                            "host mode: offline render (room corrector + codec preview bypassed, learning frozen)".into()
+                        if state.0 {
+                            ctx.data_mut(|d| d.insert_temp(
+                                egui::Id::new("mr_offline_since"),
+                                now));
+                            diag::log_line(
+                                "host mode: offline render (room corrector + codec preview bypassed, learning frozen)".into());
                         } else {
-                            "host mode: realtime".into()
-                        });
+                            diag::log_line(format!(
+                                "host mode: realtime (offline render lasted {:.1}s)",
+                                elapsed_since(ctx,
+                                    "mr_offline_since")));
+                        }
                     }
                     if prev.1 != state.1 {
                         diag::log_line(format!("room corrector {}",
@@ -4466,7 +4481,10 @@ pub fn create(
                             setter.end_set_parameter(&params.auto_on);
                             if !on {
                                 diag::log_line(format!(
-                                    "{} switched off by user", auto_name()));
+                                    "{} switched off by user after {:.1}s learning",
+                                    auto_name(),
+                                    elapsed_since(ctx,
+                                        "mr_auto_learn_start")));
                                 if let Ok(mut s) = shared.lock() {
                                     s.status = format!("{} off — manual control. Settings stay where they are.", auto_name());
                                 }
@@ -4517,9 +4535,14 @@ pub fn create(
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
-                            diag::log_line(format!(
-                                "Auto match {}", if learning { "stopped by user" }
-                                else { "learning started" }));
+                            if learning {
+                                diag::log_line(format!(
+                                    "Auto match stopped by user after {:.1}s learning",
+                                    elapsed_since(ctx, "mr_learn_eq_start")));
+                            } else {
+                                diag::log_line(
+                                    "Auto match learning started".into());
+                            }
                             let learn_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let on = !learning;
@@ -4782,9 +4805,14 @@ pub fn create(
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
-                            diag::log_line(format!(
-                                "Multiband auto suggest {}", if learning { "stopped by user" }
-                                else { "learning started" }));
+                            if learning {
+                                diag::log_line(format!(
+                                    "Multiband auto suggest stopped by user after {:.1}s learning",
+                                    elapsed_since(ctx, "mr_learn_mb_start")));
+                            } else {
+                                diag::log_line(
+                                    "Multiband auto suggest learning started".into());
+                            }
                             let learn_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let on = !learning;
@@ -4868,9 +4896,14 @@ pub fn create(
                                 if stack.len() > 20 { stack.remove(0); }
                                 ctx.data_mut(|d| d.insert_temp(undo_id, stack));
                             }
-                            diag::log_line(format!(
-                                "Glue auto suggest {}", if learning { "stopped by user" }
-                                else { "learning started" }));
+                            if learning {
+                                diag::log_line(format!(
+                                    "Glue auto suggest stopped by user after {:.1}s learning",
+                                    elapsed_since(ctx, "mr_learn_glue_start")));
+                            } else {
+                                diag::log_line(
+                                    "Glue auto suggest learning started".into());
+                            }
                             let learn_now = ctx.input(|i| i.time);
                             ctx.data_mut(|d| {
                                 let on = !learning;
