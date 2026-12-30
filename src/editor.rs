@@ -1667,6 +1667,7 @@ fn audio_is_active(shared: &Arc<Mutex<Shared>>) -> bool {
 fn set_update_state(shared: &Arc<Mutex<Shared>>, busy: bool,
                     available: Option<updater::ReleaseInfo>,
                     status: String) {
+    diag::set_update_status(&status);
     let was_busy = shared.lock().map(|s| s.update_busy)
         .unwrap_or(false);
     if let Ok(mut s) = shared.lock() {
@@ -2448,11 +2449,30 @@ pub fn create(
             {
                 let now = ctx.input(|i| i.time);
                 let gap_id = egui::Id::new("mr_diag_last_frame");
-                if let Some(prev) = ctx.data(|d| d.get_temp::<f64>(gap_id)) {
-                    if now - prev > 5.0 {
-                        diag::log_line(format!(
-                            "editor frame gap {:.1}s (sleep/wake, host stall, or editor hidden)",
-                            now - prev));
+                // UI freeze watchdog, standalone editor only:
+                // this closure is the UI thread (never the
+                // audio thread), and a hidden VST3 editor in a
+                // DAW legitimately goes frameless for minutes,
+                // so the plugin gets no stall lines.
+                let standalone_now = shared.lock()
+                    .map(|s| s.standalone).unwrap_or(false);
+                if standalone_now {
+                    if let Some(prev) =
+                        ctx.data(|d| d.get_temp::<f64>(gap_id))
+                    {
+                        let wd_id =
+                            egui::Id::new("mr_diag_stall_watchdog");
+                        let mut watchdog = ctx.data(|d| d
+                            .get_temp::<diag::FrameStallWatchdog>(
+                                wd_id))
+                            .unwrap_or_default();
+                        if let Some(line) =
+                            watchdog.observe(now - prev, now)
+                        {
+                            diag::log_line(line);
+                        }
+                        ctx.data_mut(|d|
+                            d.insert_temp(wd_id, watchdog));
                     }
                 }
                 ctx.data_mut(|d| d.insert_temp(gap_id, now));
@@ -2686,6 +2706,9 @@ pub fn create(
                  live_spectrum, live_modes, recent_lufs,
                  input_peak_db, _input_rms_db, correlation,
                  live_input_peak_db, live_input_rms_db) = snap;
+            // Keep the health line's update status current
+            // even for direct status assignments.
+            diag::set_update_status(&update_status);
 
             // Screenshot set state machine (Shawn: capture every
             // aspect incl. advisor + manual): stage 1 main,

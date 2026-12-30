@@ -384,6 +384,7 @@ fn fetch_release_url(url: &str) -> Result<ReleaseInfo, String> {
     let resp = match req.call() {
         Ok(r) => r,
         Err(ureq::Error::Status(code, r)) => {
+            crate::diag::record_clock_skew(r.header("date"));
             // No Retry-After / X-RateLimit-Reset means the
             // reset is unknown (a bare 403 may not even be a
             // rate limit): log it as unknown, not as a wait.
@@ -404,6 +405,7 @@ fn fetch_release_url(url: &str) -> Result<ReleaseInfo, String> {
             "update check transport error: {other} \
              catalog_state=unknown {}", catalog_state_suffix())),
     };
+    crate::diag::record_clock_skew(resp.header("date"));
     if resp.status() == 304 {
         return match cache {
             Some(mut c) => {
@@ -1254,6 +1256,12 @@ pub fn download_installer(info: &ReleaseInfo) -> Result<PathBuf, String> {
                 format!("update download HTTP {code}"),
             other => format!("update download transport error: {other}"),
         })?;
+    // Before the body downloads: free disk on the cache
+    // volume + clock skew vs GitHub's Date header.
+    crate::diag::log_update_preflight(&update_cache_dir(),
+        info.size, resp.header("date"));
+    crate::diag::set_update_status(&format!(
+        "downloading update v{}", info.version));
     let limit = if info.size > 0 { info.size + 1 } else { 200_000_000 };
     let mut bytes = Vec::new();
     use std::io::Read;
@@ -1735,6 +1743,13 @@ pub fn install_update(info: &ReleaseInfo) -> Result<(), String> {
 pub fn install_staged(info: &ReleaseInfo, installer: &Path)
     -> Result<(), String> {
     require_standalone()?;
+    // No download here: free disk + last known clock skew
+    // before the staged installer runs.
+    crate::diag::log_update_preflight(
+        installer.parent().unwrap_or(&update_cache_dir()),
+        info.size, None);
+    crate::diag::set_update_status(&format!(
+        "installing staged update v{}", info.version));
     let bytes = std::fs::read(installer).map_err(|e| format!(
         "staged installer could not be read ({e}); \
          use Manual to download it yourself: {}", info.html_url))?;
