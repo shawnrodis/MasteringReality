@@ -40,7 +40,7 @@ jobs:
       - name: Log cache state and start build clock
         run: |
           echo "BUILD_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-          echo "ci-cache: event=${{ github.event_name }} rust_hit=${{ steps.cache-rust.outputs.cache-hit }} rust_key=${{ runner.os }}-${{ runner.arch }}-rust-stable-aarch64+x86_64-apple-darwin-${{ hashFiles('Cargo.lock', '.github/workflows/macos.yml') }}"
+          echo "ci-cache: event=${{ github.event_name }} rust_hit=${{ steps.cache-rust.outputs.cache-hit || 'miss' }} rust_key=${{ runner.os }}-${{ runner.arch }}-rust-stable-aarch64+x86_64-apple-darwin-${{ hashFiles('Cargo.lock', '.github/workflows/macos.yml') }}"
           rustc --version
           xcodebuild -version | head -2
       - name: Layout tests (headless, multiple window sizes)
@@ -145,7 +145,7 @@ jobs:
           SHA=$(shasum -a 256 "$DMG" | cut -d' ' -f1)
           SIZE=$(stat -f%z "$DMG")
           ELAPSED=$(( $(date +%s) - BUILD_START_EPOCH ))
-          echo "ci-verify: version=$VERSION asset=$(basename "$DMG") bytes=$SIZE sha256=$SHA build_duration_s=$ELAPSED rust_cache_hit=${{ steps.cache-rust.outputs.cache-hit }}"
+          echo "ci-verify: version=$VERSION asset=$(basename "$DMG") bytes=$SIZE sha256=$SHA build_duration_s=$ELAPSED rust_cache_hit=${{ steps.cache-rust.outputs.cache-hit || 'miss' }}"
           python3 -m venv /tmp/delta-venv
           /tmp/delta-venv/bin/pip install --quiet bsdiff4
           /tmp/delta-venv/bin/python tools/make_delta.py --app masteringreality --version "$VERSION" --platform macos --asset "$DMG" --out-dir delta-out --repo shawnrodis/MasteringReality --previous-pattern 'MasteringReality-macOS-v*.dmg'

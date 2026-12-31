@@ -35,7 +35,7 @@ jobs:
         run: |
           $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           "BUILD_START_EPOCH=$now" >> $env:GITHUB_ENV
-          Write-Host "ci-cache: event=${{ github.event_name }} rust_hit=${{ steps.cache-rust.outputs.cache-hit }} rust_key=${{ runner.os }}-${{ runner.arch }}-rust-stable-x86_64-pc-windows-msvc-${{ hashFiles('Cargo.lock', '.github/workflows/windows.yml') }}"
+          Write-Host "ci-cache: event=${{ github.event_name }} rust_hit=${{ steps.cache-rust.outputs.cache-hit || 'miss' }} rust_key=${{ runner.os }}-${{ runner.arch }}-rust-stable-x86_64-pc-windows-msvc-${{ hashFiles('Cargo.lock', '.github/workflows/windows.yml') }}"
           rustc --version
       - name: Layout tests (headless, multiple window sizes)
         run: cargo test --lib
@@ -114,7 +114,7 @@ jobs:
           if ($size -le 0) { throw "installer is empty" }
           $sha = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
           $elapsed = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$env:BUILD_START_EPOCH
-          Write-Host "ci-verify: version=$version asset=$(Split-Path $installer -Leaf) bytes=$size sha256=$sha build_duration_s=$elapsed rust_cache_hit=${{ steps.cache-rust.outputs.cache-hit }} pub_cache_hit=n/a"
+          Write-Host "ci-verify: version=$version asset=$(Split-Path $installer -Leaf) bytes=$size sha256=$sha build_duration_s=$elapsed rust_cache_hit=${{ steps.cache-rust.outputs.cache-hit || 'miss' }} pub_cache_hit=n/a"
           python -m pip install --quiet bsdiff4
           if ($LASTEXITCODE -ne 0) { throw 'bsdiff4 install failed' }
           python tools/make_delta.py --app masteringreality --version $version --platform windows --asset $installer --out-dir delta-out --repo shawnrodis/MasteringReality --previous-pattern 'MasteringReality-Setup-*.exe'
