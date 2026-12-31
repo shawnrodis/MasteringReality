@@ -4,6 +4,7 @@
 //! room correction (monitor only, auto-bypassed on offline render).
 
 mod analysis;
+mod delta;
 pub mod diag;
 mod dsp;
 mod editor;

@@ -102,7 +102,7 @@ for Apple signing and notarization for a free hobby plugin.
 
 ## Updates
 
-The standalone app checks GitHub on opening and installs verified updates itself; the VST3 does not update from inside a DAW. Same-version patches count too. Check for updates / Reinstall are in the standalone. A diagnostics log (on by default) records startup, editor, update, and render events; Copy log / Send log are in Settings, and nothing is sent unless you submit it. Latest is v0.2.5, patched 2026-12-30 for update-proof, Mac Application Support, and render/learn timing logs. Full notes are on the [Releases page](https://github.com/shawnrodis/MasteringReality/releases).
+The standalone app checks GitHub on opening and installs verified updates itself; the VST3 does not update from inside a DAW. Same-version patches count too. Check for updates / Reinstall are in the standalone. A diagnostics log (on by default) records startup, editor, update, and render events; Copy log / Send log are in Settings, and nothing is sent unless you submit it. Latest is v0.2.5. Patched 2026-12-31: the standalone downloads a small delta against the cached previous installer when one matches, verified by hash with a full-download fallback (the VST3 still never updates inside a DAW), and CI builds use exact-key caches with a weekly cold build. Patched 2026-12-30 for update-proof, Mac Application Support, and render/learn timing logs. Full notes are on the [Releases page](https://github.com/shawnrodis/MasteringReality/releases).
 
 ## Requirements
 

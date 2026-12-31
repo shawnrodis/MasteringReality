@@ -1279,6 +1279,72 @@ pub fn cache_label(path: &Path) -> String {
     format!("UpdateCache/{name}")
 }
 
+/// One bounded delta attempt (standalone only; the caller
+/// enforced that). Ok = reconstructed installer bytes,
+/// already hash-verified; Err = fallback reason.
+fn try_delta_download(
+    agent: &ureq::Agent,
+    info: &ReleaseInfo,
+) -> Result<Vec<u8>, String> {
+    require_standalone()?;
+    let (base, asset_name) = info.installer_url
+        .rsplit_once('/')
+        .ok_or("installer URL has no asset name")?;
+    if asset_name != info.installer_name {
+        return Err("installer URL asset name mismatch".into());
+    }
+    let full_sha = required_sha256(info)?;
+    let fetch = |url: &str, limit: u64| -> Result<Vec<u8>, String> {
+        let resp = agent.get(url)
+            .set("User-Agent", "MasteringReality")
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) =>
+                    format!("HTTP {code}"),
+                other => format!("transport error: {other}"),
+            })?;
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        resp.into_reader().take(limit + 1).read_to_end(&mut bytes)
+            .map_err(|e| format!("read failed: {e}"))?;
+        if bytes.len() as u64 > limit {
+            return Err("response over its size cap".into());
+        }
+        Ok(bytes)
+    };
+    let manifest_bytes = fetch(
+        &format!("{base}/delta-manifest.json"), 1024 * 1024)
+        .map_err(|e| format!("manifest fetch: {e}"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&manifest_bytes)
+            .map_err(|_| "manifest is not valid JSON".to_string())?;
+    let platform = if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "windows"
+    };
+    let cache = update_cache_dir();
+    let _ = std::fs::create_dir_all(&cache);
+    let plan = crate::delta::plan(
+        &manifest, "masteringreality", &info.version, platform,
+        asset_name, &full_sha, info.size, &cache,
+        "MasteringReality-")?;
+    let delta_bytes = fetch(
+        &format!("{base}/{}", plan.delta_asset), plan.delta_size)
+        .map_err(|e| format!("delta fetch: {e}"))?;
+    let from_bytes = std::fs::read(&plan.from_path)
+        .map_err(|e| format!("cached installer unreadable: {e}"))?;
+    let bytes = crate::delta::reconstruct(
+        &from_bytes, &delta_bytes, &plan, &full_sha, info.size)?;
+    crate::diag::log_line(format!(
+        "delta: path=delta asset={asset_name} delta_bytes={} \
+         full_bytes={} saved_bytes={} from_sha256={}",
+        plan.delta_size, info.size,
+        info.size.saturating_sub(plan.delta_size),
+        &plan.from_sha256[..12]));
+    Ok(bytes)
+}
+
 /// Download the installer to the update cache and verify it.
 /// Nothing is launched from here.
 pub fn download_installer(info: &ReleaseInfo) -> Result<PathBuf, String> {
@@ -1293,26 +1359,44 @@ pub fn download_installer(info: &ReleaseInfo) -> Result<PathBuf, String> {
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(std::time::Duration::from_secs(120))
         .build();
-    let resp = agent.get(&info.installer_url)
-        .set("User-Agent", "MasteringReality")
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) =>
-                format!("update download HTTP {code}"),
-            other => format!("update download transport error: {other}"),
-        })?;
-    // Before the body downloads: free disk on the cache
-    // volume + clock skew vs GitHub's Date header.
-    crate::diag::log_update_preflight(&update_cache_dir(),
-        info.size, resp.header("date"));
-    crate::diag::set_update_status(&format!(
-        "downloading update v{}", info.version));
-    let limit = if info.size > 0 { info.size + 1 } else { 200_000_000 };
-    let mut bytes = Vec::new();
-    use std::io::Read;
-    resp.into_reader().take(limit).read_to_end(&mut bytes)
-        .map_err(|e| format!("update download read failed [{}]: {e}",
-            crate::diag::io_error_code(&e)))?;
+    // Delta first (patched 2026-12-31), standalone only:
+    // download_installer already refused non-standalone
+    // above, so the VST3 in a DAW never reaches this. Any
+    // delta failure falls back to the full download, and
+    // reconstructed bytes pass the same verify gate.
+    let bytes = match try_delta_download(&agent, info) {
+        Ok(bytes) => bytes,
+        Err(reason) => {
+            crate::diag::log_line(format!(
+                "delta: path=full fallback_reason={}",
+                reason.chars().take(160).collect::<String>()));
+            let resp = agent.get(&info.installer_url)
+                .set("User-Agent", "MasteringReality")
+                .call()
+                .map_err(|e| match e {
+                    ureq::Error::Status(code, _) =>
+                        format!("update download HTTP {code}"),
+                    other => format!(
+                        "update download transport error: {other}"),
+                })?;
+            crate::diag::log_update_preflight(
+                &update_cache_dir(), info.size, resp.header("date"));
+            crate::diag::set_update_status(&format!(
+                "downloading update v{}", info.version));
+            let limit = if info.size > 0 {
+                info.size + 1
+            } else {
+                200_000_000
+            };
+            let mut bytes = Vec::new();
+            use std::io::Read;
+            resp.into_reader().take(limit).read_to_end(&mut bytes)
+                .map_err(|e| format!(
+                    "update download read failed [{}]: {e}",
+                    crate::diag::io_error_code(&e)))?;
+            bytes
+        }
+    };
     verify_installer_bytes(info, &bytes)?;
     let cache = update_cache_dir();
     std::fs::create_dir_all(&cache).map_err(|e| format!(

@@ -3,6 +3,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Weekly cold build: same steps with the caches skipped,
+  # so a stale-toolchain or cache-poisoned build cannot hide
+  # behind a warm cache. Builds an artifact only.
+  schedule:
+    - cron: "17 6 * * 1"
 permissions:
   contents: read
 jobs:
@@ -16,6 +21,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      # Exact-key caches only (patched 2026-12-31): OS/arch/
+      # toolchain/target + lockfile/workflow hash (the
+      # workflow hash covers the Xcode selection), and no
+      # partial restore-keys for compiled artifacts. The
+      # weekly schedule run skips both caches as the
+      # cold-build baseline.
+      - name: Cache Rust build (exact key)
+        id: cache-rust
+        if: github.event_name != 'schedule'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-stable-aarch64+x86_64-apple-darwin-${{ hashFiles('Cargo.lock', '.github/workflows/macos.yml') }}
+      - name: Log cache state and start build clock
+        run: |
+          echo "BUILD_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          echo "ci-cache: event=${{ github.event_name }} rust_hit=${{ steps.cache-rust.outputs.cache-hit }} rust_key=${{ runner.os }}-${{ runner.arch }}-rust-stable-aarch64+x86_64-apple-darwin-${{ hashFiles('Cargo.lock', '.github/workflows/macos.yml') }}"
+          rustc --version
+          xcodebuild -version | head -2
       - name: Layout tests (headless, multiple window sizes)
         run: cargo test --lib
       - name: Build plugin + standalone (universal)
@@ -104,8 +131,29 @@ jobs:
           lipo -info "$MNT/MasteringReality.vst3/Contents/MacOS/MasteringReality"
           hdiutil detach "$MNT"
           shasum -a 256 "dist/$DMG"
+      # Fail closed on version/hash, then produce the delta
+      # manifest + delta against the currently published
+      # DMG (patched 2026-12-31).
+      - name: Verify DMG and build delta assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          DMG="dist/MasteringReality-macOS-v${VERSION}.dmg"
+          test -s "$DMG"
+          SHA=$(shasum -a 256 "$DMG" | cut -d' ' -f1)
+          SIZE=$(stat -f%z "$DMG")
+          ELAPSED=$(( $(date +%s) - BUILD_START_EPOCH ))
+          echo "ci-verify: version=$VERSION asset=$(basename "$DMG") bytes=$SIZE sha256=$SHA build_duration_s=$ELAPSED rust_cache_hit=${{ steps.cache-rust.outputs.cache-hit }}"
+          python3 -m venv /tmp/delta-venv
+          /tmp/delta-venv/bin/pip install --quiet bsdiff4
+          /tmp/delta-venv/bin/python tools/make_delta.py --app masteringreality --version "$VERSION" --platform macos --asset "$DMG" --out-dir delta-out --repo shawnrodis/MasteringReality --previous-pattern 'MasteringReality-macOS-v*.dmg'
       - uses: actions/upload-artifact@v4
         with:
           name: mastering-reality-macos
-          path: dist/MasteringReality-macOS-v*.dmg
+          path: |
+            dist/MasteringReality-macOS-v*.dmg
+            delta-out/delta-manifest.json
+            delta-out/*.delta
           if-no-files-found: error
